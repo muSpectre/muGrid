@@ -453,15 +453,11 @@ namespace muGrid {
                                               DynGridIndex(this->offset_)};
         const CcoordOps::Pixels grid_pixels{nb_grid_pts};
 
-        // For SoA storage order, we need total element counts
+        // For SoA storage order, the pixel axis is the contiguous one
         Index_t total_pixels = 1;
         for (auto dim : nb_grid_pts) {
             total_pixels *= dim;
         }
-        const Index_t total_nodal_elements = total_pixels *
-                                             this->nb_pixel_input_components_;
-        const Index_t total_quad_elements = total_pixels *
-                                            this->nb_quad_pts_ * this->nb_output_components_;
 
         // First pass: count non-zero entries
         const Real zero_threshold{this->zero_threshold()};
@@ -505,24 +501,27 @@ namespace muGrid {
 
                                 Index_t index_diff_nodal, index_diff_quad;
                                 if constexpr (storage_order == StorageOrder::ArrayOfStructures) {
-                                    // AoS: (pixel_offset * pts + pt) * comps + comp
+                                    // axes:  [pixel_count, i_node,                     i_component]
+                                    // sizes: [nb pixels,   nb_pixel_input_components_, nb_nodal_components]
+                                    // combined from the left: the last axis is contiguous
                                     index_diff_nodal = (pixel_count * this->nb_pixel_input_components_ + i_node)
                                                        * nb_nodal_components + i_component;
+                                    // axes:  [pixel (added by the kernel), i_quad,       i_operator,            i_component]
+                                    // sizes: [nb pixels,                   nb_quad_pts_, nb_output_components_, nb_nodal_components]
+                                    // combined from the left: the last axis is contiguous
                                     index_diff_quad = (i_quad * this->nb_output_components_ + i_operator)
                                                       * nb_nodal_components + i_component;
                                 } else {
-                                    // SoA: pixels are consecutive within each component/subpoint plane
-                                    // Layout: [comp0_op0_quad0_pixels..., comp0_op0_quad1_pixels..., ...]
-                                    // index = comp * total_quad_elements
-                                    //       + op * (total_pixels * nb_quad_pts)
-                                    //       + quad * total_pixels
-                                    //       + pixel_offset (added by kernel)
-                                    // nodal: every nodal sub-point is its own plane of total_pixels
-                                    index_diff_nodal = i_component * total_nodal_elements
-                                                       + i_node * total_pixels + pixel_count;
-                                    index_diff_quad = i_component * total_quad_elements
-                                                      + i_operator * (total_pixels * this->nb_quad_pts_)
-                                                      + i_quad * total_pixels;
+                                    // axes:  [i_component,         i_node,                     pixel_count]
+                                    // sizes: [nb_nodal_components, nb_pixel_input_components_, total_pixels]
+                                    // combined from the left: the last axis is contiguous
+                                    index_diff_nodal = (i_component * this->nb_pixel_input_components_ + i_node)
+                                                       * total_pixels + pixel_count;
+                                    // axes:  [i_component,         i_operator,            i_quad,       pixel (added by the kernel)]
+                                    // sizes: [nb_nodal_components, nb_output_components_, nb_quad_pts_, total_pixels]
+                                    // combined from the left: the last axis is contiguous
+                                    index_diff_quad = ((i_component * this->nb_output_components_ + i_operator)
+                                                       * this->nb_quad_pts_ + i_quad) * total_pixels;
                                 }
 
                                 // Add the entry (use [] for Array access). entry_idx only
@@ -564,15 +563,11 @@ namespace muGrid {
                                               DynGridIndex(this->offset_)};
         const CcoordOps::Pixels grid_pixels{nb_grid_pts};
 
-        // For SoA storage order, we need total element counts
+        // For SoA storage order, the pixel axis is the contiguous one
         Index_t total_pixels = 1;
         for (auto dim : nb_grid_pts) {
             total_pixels *= dim;
         }
-        const Index_t total_nodal_elements = total_pixels *
-                                             this->nb_pixel_input_components_;
-        const Index_t total_quad_elements = total_pixels *
-                                            this->nb_quad_pts_ * this->nb_output_components_;
 
         // First pass: count non-zero entries
         const Real zero_threshold{this->zero_threshold()};
@@ -615,24 +610,29 @@ namespace muGrid {
                                 const auto pixel_count{grid_pixels.get_index(stencil_offset)};
 
                                 Index_t index_diff_nodal, index_diff_quad;
+                                // NOTE: pixel_count is negated for the transpose (it reads from p - s)
                                 if constexpr (storage_order == StorageOrder::ArrayOfStructures) {
-                                    // AoS: (pixel_offset * pts + pt) * comps + comp
-                                    // NOTE: pixel_count is negated for transpose (inverse mapping)
-                                    index_diff_quad = ((-pixel_count * this->nb_quad_pts_ + i_quad) *
-                                                       this->nb_output_components_ + i_operator) *
-                                                      nb_nodal_components + i_component;
+                                    // axes:  [-pixel_count, i_quad,       i_operator,            i_component]
+                                    // sizes: [nb pixels,    nb_quad_pts_, nb_output_components_, nb_nodal_components]
+                                    // combined from the left: the last axis is contiguous
+                                    index_diff_quad = ((-pixel_count * this->nb_quad_pts_ + i_quad)
+                                                       * this->nb_output_components_ + i_operator)
+                                                      * nb_nodal_components + i_component;
+                                    // axes:  [pixel (added by the kernel), i_node,                     i_component]
+                                    // sizes: [nb pixels,                   nb_pixel_input_components_, nb_nodal_components]
+                                    // combined from the left: the last axis is contiguous
                                     index_diff_nodal = i_node * nb_nodal_components + i_component;
                                 } else {
-                                    // SoA: pixels are consecutive within each component/subpoint plane
-                                    // NOTE: pixel_count is negated for transpose (inverse mapping)
-                                    // We read from quad at the stencil offset position
-                                    index_diff_quad = i_component * total_quad_elements
-                                                      + i_operator * (total_pixels * this->nb_quad_pts_)
-                                                      + i_quad * total_pixels
-                                                      - pixel_count;
-                                    // nodal: every nodal sub-point is its own plane of total_pixels
-                                    index_diff_nodal = i_component * total_nodal_elements
-                                                       + i_node * total_pixels;
+                                    // axes:  [i_component,         i_operator,            i_quad,       -pixel_count]
+                                    // sizes: [nb_nodal_components, nb_output_components_, nb_quad_pts_, total_pixels]
+                                    // combined from the left: the last axis is contiguous
+                                    index_diff_quad = ((i_component * this->nb_output_components_ + i_operator)
+                                                       * this->nb_quad_pts_ + i_quad) * total_pixels - pixel_count;
+                                    // axes:  [i_component,         i_node,                     pixel (added by the kernel)]
+                                    // sizes: [nb_nodal_components, nb_pixel_input_components_, total_pixels]
+                                    // combined from the left: the last axis is contiguous
+                                    index_diff_nodal = (i_component * this->nb_pixel_input_components_ + i_node)
+                                                       * total_pixels;
                                 }
 
                                 // Add the entry (use [] for Array access)
