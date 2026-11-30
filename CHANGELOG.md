@@ -19,6 +19,8 @@ Change log for µGrid
 v1.6.2 (13Nov26)
 ----------------
 
+- BUG: Convolution operators with more than one nodal point per pixel (e.g. biquadratic
+  elements) gave wrong results on a GPU; one nodal point per pixel was not affected
 - BUILD: Wheels bundle NetCDF 4.10.1 (was 4.9.3)
 - PERF: The hybrid preconditioner's interface solve sends half as much data per exchange,
   stores a third less per level, and on a GPU runs each reduction level as one kernel
