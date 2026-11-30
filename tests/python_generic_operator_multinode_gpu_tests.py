@@ -96,3 +96,21 @@ def test_transpose_multinode(device, nb_nodes, nb_quad, nb_comp, weighted):
 
     np.testing.assert_allclose(_to_host(nodal.s, device), expected,
                                rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("device", get_test_devices())
+@pytest.mark.parametrize("transpose", [False, True])
+@pytest.mark.parametrize("field_nodes, field_quad, stencil_nodes, stencil_quad",
+                         [(1, 4, 4, 4), (4, 4, 1, 4), (2, 9, 4, 9),   # nodal
+                          (4, 4, 4, 9), (4, 9, 4, 4)])                 # quadrature
+def test_sub_point_mismatch_raises(device, transpose, field_nodes, field_quad,
+                                   stencil_nodes, stencil_quad):
+    """Fields whose sub-points per pixel differ from the operator's are rejected"""
+    skip_if_gpu_unavailable(device)
+    fft, nodal, quad = _setup(device, field_nodes, field_quad, 2)
+    op = GenericLinearOperator([0, 0], np.ones((2, stencil_quad, stencil_nodes, 2, 2)))
+    with pytest.raises(RuntimeError, match="Sub-point mismatch"):
+        if transpose:
+            op.transpose(quadrature_point_field=quad, nodal_field=nodal)
+        else:
+            op.apply(nodal_field=nodal, quadrature_point_field=quad)

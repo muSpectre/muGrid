@@ -48,6 +48,38 @@
 
 namespace muGrid {
 
+    namespace {
+        /**
+         * The kernels address the nodal field with nb_pixel_input_components
+         * sub-points per pixel and the quadrature field with nb_quad_pts
+         * sub-points per pixel. A field with a different number of sub-points
+         * would be read and written with the wrong strides (and, with fewer
+         * sub-points, past its end), so reject it.
+         */
+        void check_nb_sub_pts(const Field & nodal_field, const Field & quad_field,
+                              const Index_t nb_pixel_input_components,
+                              const Index_t nb_quad_pts) {
+            if (nodal_field.get_nb_sub_pts() != nb_pixel_input_components) {
+                std::stringstream err_msg{};
+                err_msg << "Sub-point mismatch: the operator reads "
+                        << nb_pixel_input_components
+                        << " nodal sub-point(s) per pixel, but nodal_field '"
+                        << nodal_field.get_name() << "' has "
+                        << nodal_field.get_nb_sub_pts() << " sub-point(s) per pixel.";
+                throw RuntimeError{err_msg.str()};
+            }
+            if (quad_field.get_nb_sub_pts() != nb_quad_pts) {
+                std::stringstream err_msg{};
+                err_msg << "Sub-point mismatch: the operator writes "
+                        << nb_quad_pts
+                        << " quadrature point(s) per pixel, but quadrature_point_field '"
+                        << quad_field.get_name() << "' has "
+                        << quad_field.get_nb_sub_pts() << " sub-point(s) per pixel.";
+                throw RuntimeError{err_msg.str()};
+            }
+        }
+    }  // namespace
+
     /* ---------------------------------------------------------------------- */
     GenericLinearOperator::GenericLinearOperator(
         const Shape_t & offset, std::span<const Real> coefficients,
@@ -112,6 +144,10 @@ namespace muGrid {
         // get_apply_ghost_requirement() / get_transpose_ghost_requirement().
         this->check_ghost_requirement(collection, is_transpose,
                                       "GenericLinearOperator");
+
+        // number of sub-points per pixel must be those of the operator
+        check_nb_sub_pts(nodal_field, quad_field,
+                         this->nb_pixel_input_components_, this->nb_quad_pts_);
 
         // number of components in the fields
         Index_t nb_nodal_components{nodal_field.get_nb_components()};
@@ -212,6 +248,10 @@ namespace muGrid {
                 throw RuntimeError{err_msg.str()};
             }
         }
+
+        // number of sub-points per pixel must be those of the operator
+        check_nb_sub_pts(nodal_field, quad_field,
+                         this->nb_pixel_input_components_, this->nb_quad_pts_);
 
         // number of components in the fields
         Index_t nb_nodal_components{nodal_field.get_nb_components()};
