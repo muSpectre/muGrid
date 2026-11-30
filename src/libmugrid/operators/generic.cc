@@ -485,7 +485,12 @@ namespace muGrid {
                                                       + i_quad * total_pixels;
                                 }
 
-                                // Add the entry (use [] for Array access)
+                                // Add the entry (use [] for Array access). entry_idx only
+                                // counts the non-zeros: the quadrature point is already part
+                                // of the offset index_diff_quad. quad_pt_indices is not read
+                                // by the apply kernels; it is kept so that apply and transpose
+                                // operators have the same layout (the transpose kernels use it
+                                // to look up the per-quadrature-point weights).
                                 sparse_op.quad_indices[entry_idx] = index_diff_quad;
                                 sparse_op.nodal_indices[entry_idx] = index_diff_nodal;
                                 sparse_op.values[entry_idx] = op_value;
