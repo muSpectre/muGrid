@@ -53,7 +53,8 @@ class EnergyErrorEstimate:
     initial_error_sq                    # Σ_j Δ_j, the estimate of ‖x − x₀‖²_A
 
 def conjugate_gradients_energy(comm, fc, b, x, hessp, prec=None, rtol=1e-6, d_min=0,
-                               tau=0.25, maxiter=1000, callback=None, timer=None):
+                               tau=0.25, maxiter=1000, callback=None, timer=None,
+                               verify=None):
     """PCG, stopped when the estimated energy error is below rtol · ‖x‖_A. Returns x."""
 ```
 
@@ -100,10 +101,15 @@ implementation `cg_energy.py`.
   solution, not of the start vector (above). Iteration counts of warm starts therefore differ from
   the reference unless the start vector has the energy of the solution.
 - float32: the scalars are accumulated in double. Past the attainable accuracy of float32 the
-  recursive scalars no longer describe the true error; the docstring says so, and `rtol` below
+  recursive scalars no longer describe the true error, so a float32 solve is verified before it
+  returns (`verify`, default: float32 only). When the estimate meets the tolerance, the true
+  residual is computed. If its `r^T M r` is what the recursive residuals led to expect, the solve
+  returns (one operator product more, same result). Otherwise CG restarts from the true residual
+  with a fresh estimate, whose first value is an estimate of the error at the restart; the solve
+  returns if that meets the tolerance, carries on if not, and raises `ConvergenceError` when the
+  verified error does not decrease from one check to the next. `rtol` below
   `FLOAT32_ENERGY_RTOL_FLOOR` (1e-5) gives a `RuntimeWarning`. This floor is separate from
-  `FLOAT32_RTOL_FLOOR` (1e-6) of the residual-based solvers, whose warning speaks of the true
-  residual and of a `ConvergenceError` that this solver does not raise.
+  `FLOAT32_RTOL_FLOOR` (1e-6) of the residual-based solvers.
 
 ## Details of the implementation
 
@@ -148,6 +154,10 @@ arithmetic for its updates; the unpreconditioned runs take about 400 iterations 
   A-orthogonal to the solution;
 - float32: a warning below `FLOAT32_ENERGY_RTOL_FLOOR` and none at it; at the floor the true error
   meets the tolerance for the condition numbers 1e2 and 1e4;
+- float32 check: one product and a bitwise identical result where nothing drifted; at the floor
+  with condition 1e6 the unchecked solve is more than 10 times over the tolerance and the checked
+  one less than 2; below the attainable accuracy the checked solve raises; double is unchecked by
+  default; on a grid (1, 2 and 4 ranks, CPU and GPU) the checked solve returns the solution;
 - 1, 2 and 4 MPI ranks, CPU and GPU: the same iteration count as a serial numpy solve of the whole
   grid in float64; within 2 iterations in float32 (rtol 1e-4);
 - error paths: `maxiter` (also 0), indefinite operator (through the curvature and through the start
@@ -167,16 +177,26 @@ Same products and reductions per iteration as `cg_energy.py`, and one reduction 
 ## Limitations
 
 - `conjugate_gradients_pipelined` has no energy test. `EnergyErrorEstimate` could be fed there too.
-- No check of the attainable accuracy at the end: in float32, an `rtol` below about 1e-5 relies on
-  recursive scalars that no longer describe the true error, and the solve returns as if converged.
-  A warning is issued below `FLOAT32_ENERGY_RTOL_FLOOR` = 1e-5. Measured on dense float32 systems
-  (n = 200, eigenvalues spread logarithmically, x₀ = 0), true relative energy error of the result:
+- The float32 check is no certificate. It rests on a lower estimate of the error, like the
+  stopping test, and double-precision solves are not checked unless asked (`verify=True`).
+  Measured on dense float32 systems (n = 200, eigenvalues spread logarithmically, x₀ = 0, the
+  problem of the tests): true relative energy error of the result and operator products, without
+  and with the check.
 
-  | condition number | rtol 1e-4 | rtol 1e-5 | rtol 1e-6 |
-  |---|---|---|---|
-  | 1e2 | 2.7e-5 | 3.6e-6 | 4.2e-7 |
-  | 1e4 | 5.2e-5 | 4.3e-6 | 1.9e-6 |
-  | 1e6 | 6.0e-5 | 1.2e-5 | 1.2e-5 |
+  | condition number | rtol | error, unchecked | error, checked | products, unchecked | products, checked |
+  |---|---|---|---|---|---|
+  | 1e2 | 1e-4 | 3.5e-5 | 3.5e-5 | 51 | 52 |
+  | 1e2 | 1e-5 | 3.5e-6 | 3.5e-6 | 62 | 63 |
+  | 1e2 | 1e-6 | 5.9e-7 | 2.4e-7 | 74 | 78 |
+  | 1e4 | 1e-4 | 3.1e-5 | 1.3e-5 | 422 | 476 |
+  | 1e4 | 1e-5 | 1.1e-5 | 3.4e-6 | 514 | 520 |
+  | 1e4 | 1e-6 | 1.3e-5 | raises (1.6e-6) | 587 | 647 |
+  | 1e6 | 1e-4 | 2.2e-4 | 6.9e-5 | 3057 | 3065 |
+  | 1e6 | 1e-5 | 5.8e-4 | 1.5e-5 | 3832 | 3921 |
+  | 1e6 | 1e-6 | 6.1e-4 | raises (1.9e-5) | 4528 | 15687 |
+
+  Below the attainable accuracy the checked solve may take several rounds before it raises (last
+  row); a `RuntimeWarning` is issued below `FLOAT32_ENERGY_RTOL_FLOOR` = 1e-5.
 
   The level of stagnation grows with the condition number; at 1e6 it is already at the floor. A
   check would need the true residual, i.e. the operator product this solver saves, and the residual
