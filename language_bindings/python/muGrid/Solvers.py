@@ -798,7 +798,8 @@ def conjugate_gradients_energy(
         Targeted relative underestimation of the squared error, see
         :class:`EnergyErrorEstimate`. The default is 0.25.
     maxiter : int, optional
-        Maximum number of iterations. The default is 1000.
+        Maximum number of iterations. The default is 1000. With 0 the solve
+        raises unless the start vector solves the system exactly.
     callback : callable, optional
         Called once before the first iteration (with iteration 0) and after
         each iteration as ``callback(iteration, state_dict)``, where
@@ -882,6 +883,9 @@ def conjugate_gradients_energy(
             _reject_non_finite(start_work, "x^T r of the start vector", 0,
                                dtype, solver)
             energy_offset = start_energy_sq + 2.0 * start_work
+            # what is known of |x|_A^2 before the first step (and all that
+            # is known if maxiter allows no step)
+            energy_sq = energy_offset
 
             with timed("prec"):
                 prec(r, z)
@@ -891,7 +895,7 @@ def conjugate_gradients_energy(
             _reject_non_finite(rz, "r^T M r", 0, dtype, solver)
 
             if callback:
-                callback(0, state(rz, energy_offset))
+                callback(0, state(rz, energy_sq))
 
             # r^T M r = 0 for positive definite M means r = 0: the start
             # vector is the solution.

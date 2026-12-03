@@ -412,6 +412,34 @@ def test_maxiter_raises():
 
 
 @serial_only
+@pytest.mark.parametrize("warm_start", [False, True])
+def test_no_iterations_allowed_raises(warm_start):
+    """maxiter=0 is treated as in conjugate_gradients: a start vector that
+    does not solve the system is not converged."""
+    A = spd_matrix(20, 10.0)
+    x0 = np.ones(20) if warm_start else np.zeros(20)
+    fc, rhs, solution, hessp, _, counts = dense_problem(A, np.ones(20), x0)
+    with pytest.raises(ConvergenceError, match="in 0 iterations"):
+        conjugate_gradients_energy(
+            Communicator(), fc, rhs, solution, hessp, maxiter=0
+        )
+    assert counts["hessp"] == 1
+    np.testing.assert_array_equal(solution.p, x0)
+
+
+@serial_only
+def test_no_iterations_allowed_returns_a_start_that_solves_the_system():
+    A = spd_matrix(20, 10.0)
+    fc, rhs, solution, hessp, _, _ = dense_problem(
+        A, np.zeros(20), np.zeros(20)
+    )
+    conjugate_gradients_energy(
+        Communicator(), fc, rhs, solution, hessp, maxiter=0
+    )
+    np.testing.assert_array_equal(solution.p, 0.0)
+
+
+@serial_only
 def test_indefinite_operator_raises():
     A = np.diag([1.0, -1.0, 2.0, 3.0])
     fc, rhs, solution, hessp, _, _ = dense_problem(
