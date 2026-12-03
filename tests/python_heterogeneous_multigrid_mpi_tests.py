@@ -141,3 +141,25 @@ def test_setup_check_is_collective(comm):
     problem.decomposition.communicate_ghosts(problem.scale)
     with pytest.raises(ValueError, match="scales of local_matrices"):
         problem.mg.check_consistency(nb_nodes=4096)
+
+
+@pytest.mark.parametrize("coarsening", ["galerkin", "rediscretised"])
+def test_soft_layers_cost_a_distributed_float32_cycle_no_iterations(
+        comm, coarsening):
+    """Rank 0's serial tail removes the translations of its coarsest matrix
+    exactly, as the serial multigrid does: a float32 cycle keeps the soft
+    mode of a slab between two soft layers (contrast 1e6) and takes the
+    iterations of a double one."""
+    from python_heterogeneous_multigrid_tests import two_soft_layers
+
+    power_of_two_ranks(comm)
+    n = (64, 64)
+    counts = []
+    for precision in ("double", "single"):
+        problem = FusedProblem(n, precision=precision, comm=comm,
+                               coarsening=coarsening)
+        problem.set_scale(two_soft_layers(n, 1e6))
+        problem.mg.setup()
+        counts.append(cg_iterations(problem))
+    assert counts[0] <= 16
+    assert counts[1] <= counts[0] + 1

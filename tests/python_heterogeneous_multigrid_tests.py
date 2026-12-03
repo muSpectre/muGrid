@@ -1564,7 +1564,8 @@ def test_single_precision_setup_is_in_mixed_precision():
     """What the documentation states of a float32 cycle with
     operator_single: the probing applies the float32 operator alone (4²
     colours × 2 components here) and the double operator not at all; the
-    stencils and the pseudo-inverse are float32, with no double copy."""
+    stencils are float32, with no double copy; the coarsest pseudo-inverse
+    alone is kept in double."""
     n = (16, 16)
     problem = FusedProblem(n, precision="single")
     problem.set_scale(phase_field(n, 1e4))
@@ -1584,7 +1585,7 @@ def test_single_precision_setup_is_in_mixed_precision():
     assert counting.calls == {"float32": 32, "float64": 0}
     assert all(np.dtype(level.stencil.dtype) == np.float32
                for level in mg.levels[1:])
-    assert mg._coarse_pinv.dtype == np.float32
+    assert mg._coarse_pinv.dtype == np.float64
     names = [name for level in mg.levels
              for name in _collection_names(level.decomposition)]
     assert not any("stencil64" in name for name in names)
@@ -1592,3 +1593,193 @@ def test_single_precision_setup_is_in_mixed_precision():
     mg.check_at_setup = True
     mg.setup()
     assert counting.calls == {"float32": 65, "float64": 1}
+
+
+# --------------------------------------------------------------------------- #
+# The coarsest solve: known null space removed, not cut off
+# --------------------------------------------------------------------------- #
+
+
+def two_soft_layers(nb_grid_pts, contrast):
+    """Two soft layers across the cell (a quarter of it each, so that the
+    coarsest grid resolves them): the stiff slab between them is held by the
+    layers alone and moves against the rest at a stiffness of order
+    1/contrast, a genuine soft mode of every level."""
+    s = np.ones(nb_grid_pts)
+    n = nb_grid_pts[0]
+    for start in (n // 4, 3 * n // 4):
+        s[start:start + n // 4] = 1.0 / contrast
+    return s
+
+
+def translation_quotients(problem):
+    """tᵀ M t / tᵀ t of the V-cycle for the nc translations t."""
+    d, nc = problem.decomposition, problem.dim
+    r, z = d.real_field("tq-r", (nc,)), d.real_field("tq-z", (nc,))
+    out = []
+    for i in range(nc):
+        t = np.zeros((nc, 1) + tuple(problem.nb_grid_pts))
+        t[i] = 1.0
+        put(r.s, t)
+        problem.mg(r, z)
+        out.append(float(np.sum(t * host(z.s)) / t.sum()))
+    return out
+
+
+@pytest.mark.parametrize("precision, drift", [("double", 1e-9),
+                                              ("single", 1e-3)])
+@pytest.mark.parametrize("coarsening", ["galerkin", "rediscretised"])
+def test_drifted_translations_of_the_coarsest_matrix_are_not_inverted(
+        precision, drift, coarsening, monkeypatch):
+    """Rounding in a deep Galerkin chain leaves the translations of the
+    coarsest matrix an eigenvalue instead of 0, beyond any relative cut-off
+    (2e-12 of the largest eigenvalue at 1024² in double, 1e-3 in float32).
+    Imitated here on a small grid by shifting the assembled coarsest matrix:
+    the negative eigenvalue used to be inverted, which made the V-cycle
+    indefinite on vectors with a mean and stopped PCG. The cycle must be
+    what it is without the shift."""
+    import muGrid.Multigrid as module
+
+    n = (16, 16)
+
+    def problem(shift):
+        for name in ("dense_from_stencil", "dense_from_local_matrices"):
+            original = getattr(module, name)
+
+            def shifted(*args, original=original):
+                A = original(*args)
+                top = np.linalg.eigvalsh(0.5 * (A + A.T))[-1]
+                return A - shift * top * np.eye(len(A))
+
+            monkeypatch.setattr(module, name, shifted)
+        p = FusedProblem(n, precision=precision, coarsening=coarsening)
+        p.set_scale(phase_field(n, 1e4))
+        p.mg.setup()
+        monkeypatch.undo()
+        return p
+
+    reference, drifted = problem(0.0), problem(drift)
+    expected, got = (translation_quotients(p) for p in (reference, drifted))
+    assert min(expected) > 0
+    np.testing.assert_allclose(got, expected, rtol=1e-4)
+    assert cg_iterations(drifted) == cg_iterations(reference)
+
+
+def test_coarsest_pseudo_inverse_restores_the_null_space():
+    """coarsest_pseudo_inverse on a coarsest matrix with the rounding of a
+    deep hierarchy -- a block row sum at every node instead of 0 --: the
+    result annihilates the translations exactly, is positive semidefinite
+    and is the pseudo-inverse of the exact matrix, soft modes of 1e-9 of the
+    largest eigenvalue included; rows without stiffness stay out."""
+    from muGrid.Multigrid import coarsest_pseudo_inverse, dense_from_stencil
+
+    n, nc = (16, 16), 2
+    s = two_soft_layers(n, 1e9)
+    s[:, :8] = np.minimum(s[:, :8], 1.0)
+    problem = FusedProblem(n)
+    problem.set_scale(s)
+    problem.mg.setup()
+    mg = problem.mg
+    exact = dense_from_stencil(mg.levels[-1].stencil, mg.layout)
+    exact = 0.5 * (exact + exact.T)
+    top = np.linalg.eigvalsh(exact)[-1]
+    reference = np.linalg.pinv(exact, rcond=1e-13, hermitian=True)
+    soft = np.linalg.eigvalsh(exact)[nc] / top
+    assert 1e-10 < soft < 1e-8                     # the genuine soft mode
+    nodes = exact.shape[0] // nc
+    rng = np.random.default_rng(0)
+    rounded = exact.copy()
+    for node in range(nodes):                      # E(n), 1e-4 of the largest
+        block = 1e-4 * top * rng.standard_normal((nc, nc))
+        index = [i * nodes + node for i in range(nc)]
+        rounded[np.ix_(index, index)] += 0.5 * (block + block.T)
+    assert np.linalg.eigvalsh(rounded)[0] < -1e-5 * top
+    pinv = coarsest_pseudo_inverse(rounded, nc, True)
+    translations = np.kron(np.eye(nc), np.ones((nodes, 1)))
+    scale = np.abs(reference).max()
+    assert np.abs(pinv @ translations).max() < 1e-12 * scale
+    np.testing.assert_allclose(pinv, pinv.T, atol=1e-14 * scale)
+    assert np.linalg.eigvalsh(pinv)[0] > -1e-12 * scale
+    np.testing.assert_allclose(pinv, reference, atol=1e-5 * scale)
+    # a coarse node without stiffness (no material in its whole support):
+    # zero rows and columns, a null vector that is cut, not inverted
+    void = phase_field((32, 32), 1e2)
+    void[np.ix_(range(-8, 8), range(-8, 8))] = 0.0    # around node 0
+    problem = FusedProblem((32, 32))
+    problem.set_scale(void)
+    problem.mg.setup()
+    holed = dense_from_stencil(problem.mg.levels[-1].stencil,
+                               problem.mg.layout)
+    hole = [i * nodes for i in range(nc)]
+    assert np.abs(holed[hole]).max() == 0.0
+    pinv = coarsest_pseudo_inverse(holed, nc, True)
+    assert np.linalg.eigvalsh(pinv)[0] > -1e-12 * np.abs(pinv).max()
+    unit = np.zeros((nc * nodes, nc))
+    unit[hole, range(nc)] = 1.0
+    unit -= unit.mean(axis=0)
+    assert np.abs(pinv @ unit).max() < 1e-9 * np.abs(pinv).max()
+    # nothing known of the null space: the plain cut-off
+    np.testing.assert_allclose(
+        coarsest_pseudo_inverse(exact, nc, False, rcond=1e-13), reference,
+        atol=1e-12 * scale)
+
+
+@pytest.mark.parametrize("device", devices(),
+                         ids=lambda d: "gpu" if d is not None else "cpu")
+@pytest.mark.parametrize("coarsening", ["galerkin", "rediscretised"])
+@pytest.mark.parametrize("single_fine", [True, False])
+def test_soft_layers_cost_a_float32_cycle_no_iterations(single_fine,
+                                                        coarsening, device):
+    """A stiff slab between two soft layers of contrast 1e6: its mode has
+    3e-7 of the largest eigenvalue of the coarsest matrix. The float32
+    cut-off of 1e-5 dropped it from the coarsest solve (33 instead of 14
+    PCG iterations); with the translations removed exactly no such cut-off
+    is needed."""
+    n = (64, 64)
+    scale = two_soft_layers(n, 1e6)
+    counts = {}
+    for precision in ("double", "single"):
+        problem = FusedProblem(n, device=device, precision=precision,
+                               single_fine=single_fine,
+                               coarsening=coarsening)
+        problem.set_scale(scale)
+        problem.mg.setup()
+        counts[precision] = cg_iterations(problem)
+    print(counts)
+    assert counts["double"] <= 16
+    assert counts["single"] <= counts["double"] + 1
+
+
+def test_operator_with_a_mass_term_keeps_its_translations():
+    """The translations are removed from the coarsest solve only when they
+    are null vectors by construction. With a mass term they are not: the
+    coarsest solve keeps them, and PCG converges for a right-hand side with
+    a mean."""
+    n = (32, 32)
+    problem = FusedProblem(n, structured=False)
+    problem.set_scale(phase_field(n, 1e2))
+    problem.mg.setup()
+    assert problem.mg._translations_null
+    stiffness = problem.apply
+
+    def with_mass(u, f):
+        stiffness(u, f)
+        muGrid.linalg.axpy(1e-3, u, f)
+
+    problem.apply = with_mass
+    problem.mg = MultigridPreconditioner(with_mass, problem.decomposition, 2)
+    problem.mg.setup()
+    assert not problem.mg._translations_null
+    quotients = translation_quotients(problem)
+    # M ~ A⁻¹ on a translation: 1 / mass
+    np.testing.assert_allclose(quotients, 1e3, rtol=0.2)
+    d = problem.decomposition
+    b, x = d.real_field("mass-b", (2,)), d.real_field("mass-x", (2,))
+    b.s[...] = global_rhs(problem, 2, 3) + 1.0
+    x.set_zero()
+    iterations = []
+    conjugate_gradients(serial_communicator(), d.collection, b, x,
+                        hessp=with_mass, prec=problem.mg, rtol=1e-8,
+                        maxiter=60,
+                        callback=lambda it, state: iterations.append(it))
+    assert max(iterations) < 30

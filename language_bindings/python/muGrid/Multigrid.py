@@ -602,6 +602,15 @@ class ScaledLocalMatrices:
                 self._bounds[level] = best
         return self._bounds[level]
 
+    def translations_are_null(self):
+        """Whether every ``K_k`` annihilates the translations (the same
+        value of a component on all corners): then they are null vectors
+        of ``Σ s_k K_k`` for any scales, by construction."""
+        nc = self.matrices.shape[1] // 2 ** self._dim()
+        translations = np.kron(np.ones((2 ** self._dim(), 1)), np.eye(nc))
+        return bool(np.abs(self.matrices @ translations).max()
+                    <= 1e-10 * np.abs(self.matrices).max())
+
     # -- safeguards ----------------------------------------------------------
 
     def check_nonnegative(self, communicator=None):
@@ -962,6 +971,63 @@ def dense_from_stencil(stencil, layout):
     return A
 
 
+def coarsest_pseudo_inverse(A, nb_components, translations_null,
+                            rcond=1e-12):
+    """Pseudo-inverse of the dense coarsest matrix ``A`` (rows and columns
+    component by component, as ``field.s.ravel()``), in double precision.
+
+    ``translations_null``: the ``nb_components`` translations are null
+    vectors of the operator by construction (a periodic operator without a
+    mass term). Rounding in the chain of Galerkin products does not keep
+    them: it leaves every node a block row sum ``E(n) = Σ_m A(n, m)``
+    instead of 0, which grows by about 4 per level relative to the largest
+    eigenvalue and moves every piecewise constant mode -- the translations,
+    and a stiff part held by soft layers -- by as much, to either sign.
+    No cut-off relative to the largest eigenvalue can tell that from a
+    genuine soft mode. Instead the known null space is restored and removed:
+
+    1. ``E(n)`` (symmetrised) is subtracted from the centre block of every
+       node, which makes the translations null vectors again, node by node,
+       up to the antisymmetric part of ``E``;
+    2. the matrix is projected onto the complement of the translations,
+       ``Q A Q`` with ``Q = 1 - T Tᵀ``, and inverted there;
+    3. the result is ``Q X Q``: the mean of a right-hand side is ignored and
+       the solution has none.
+
+    What is still cut are eigenvalues of the complement below ``max(1e-12,
+    4 ε)`` of the largest one, ``ε = |A T| / λmax`` after step 1: other
+    exact null vectors (nodes without stiffness, parts held by nothing),
+    which are zero only up to that rounding. ``ε`` is 0 to 1e-13 in double
+    and in 2D float32, up to 5e-8 for a 3D stencil probed in float32.
+
+    Without ``translations_null`` (an operator with a mass or penalty term)
+    nothing is known of the null space: plain pseudo-inverse with the
+    cut-off ``rcond``. The result is symmetric positive semidefinite in
+    both cases."""
+    A = 0.5 * (A + A.T)
+    if not translations_null:
+        return np.linalg.pinv(A, rcond=rcond, hermitian=True)
+    nc = int(nb_components)
+    n = A.shape[0] // nc
+    node = np.arange(n)
+    row_sums = A.reshape(nc, n, nc, n).sum(axis=3)            # E[i, n, j]
+    row_sums = 0.5 * (row_sums + row_sums.transpose(2, 1, 0))
+    for i in range(nc):
+        for j in range(nc):
+            A[i * n + node, j * n + node] -= row_sums[i, :, j]
+    T = np.kron(np.eye(nc), np.full((n, 1), n ** -0.5))       # orthonormal
+    AT = A @ T
+    A = A - T @ AT.T - AT @ T.T + T @ (T.T @ AT) @ T.T        # Q A Q
+    eigenvalues, vectors = np.linalg.eigh(0.5 * (A + A.T))
+    top = max(float(eigenvalues[-1]), 0.0)
+    left = float(np.linalg.norm(AT, 2)) / top if top > 0 else 0.0
+    keep = eigenvalues > max(1e-12, 4.0 * left) * top
+    X = (vectors[:, keep] / eigenvalues[keep]) @ vectors[:, keep].T
+    XT = X @ T
+    X = X - T @ XT.T - XT @ T.T + T @ (T.T @ XT) @ T.T        # Q X Q
+    return 0.5 * (X + X.T)
+
+
 class MultigridPreconditioner(Preconditioner):
     r"""Geometric multigrid V(ν, ν)-cycle for a heterogeneous nodal operator.
 
@@ -1003,12 +1069,12 @@ class MultigridPreconditioner(Preconditioner):
     diagonals, the guaranteed bounds and the coarsest matrix then come from
     the local matrices of the rule's levels.
 
-    Precision: with ``precision="single"`` the stencils, work vectors and
-    pseudo-inverse are stored in float32 and the cycle runs in float32
-    between the caller's float64 vectors. The fine level runs in float32
-    when ``operator_single`` is given, else in double precision. The setup
-    of a single-precision cycle is in mixed precision, with no double copy
-    of the coarse operators:
+    Precision: with ``precision="single"`` the stencils and work vectors
+    are stored in float32 and the cycle runs in float32 between the caller's
+    float64 vectors. The fine level runs in float32 when ``operator_single``
+    is given, else in double precision. The setup of a single-precision
+    cycle is in mixed precision, with no double copy of the coarse
+    operators:
 
     * probing: with ``operator_single`` the products ``R A₀ P e`` are formed
       in float32 throughout (probe, prolongation, operator, restriction);
@@ -1018,14 +1084,14 @@ class MultigridPreconditioner(Preconditioner):
     * diagonals and bounds: in double, from the double operator or the
       scales on the fine level, from the float32 entries on coarse levels;
     * coarsest level: assembled from its float32 stencil (with a coarsening
-      rule: from the float32 averaged material) and pseudo-inverted in
-      double, with a cut-off of 1e-5 of its largest eigenvalue instead of
-      the 1e-12 of a double cycle, then stored in float32.
+      rule: from the float32 averaged material), pseudo-inverted in double
+      and kept in double (:func:`coarsest_pseudo_inverse`).
 
-    Known limitation of the Galerkin hierarchy, in both precisions: rounding
-    moves the translations of the coarsest matrix away from zero by about
-    a factor 4 per level, and past the cut-off they are inverted instead of
-    removed (see :meth:`_factorise_coarsest`).
+    Coarsest level: where the translations are null vectors of the operator
+    by construction (no mass term; decided from the local matrices, else
+    from the operator's action), they are removed from the coarsest matrix
+    exactly instead of by a cut-off relative to its largest eigenvalue,
+    which rounding in a deep Galerkin hierarchy defeats.
 
     Parameters
     ----------
@@ -1052,9 +1118,10 @@ class MultigridPreconditioner(Preconditioner):
         Coarsen while every axis stays even and at least this wide.
     max_coarsest_unknowns : int
         Most unknowns (nodes × components) the coarsest grid may have. It is
-        solved by a dense pseudo-inverse, whose setup takes about 40 n² bytes
-        and O(n³) operations for n unknowns: at the default 4096 about
-        0.7 GB and 10 s. A grid that stops coarsening above it (an axis with
+        solved by a dense pseudo-inverse (kept in double: 8 n² bytes),
+        whose setup takes about 40 n² bytes and O(n³) operations for n
+        unknowns: at the default 4096 about 0.7 GB and 10 s.
+        A grid that stops coarsening above it (an axis with
         an odd factor, or a thin one) is refused at construction.
     precision : {"double", "single"}
         Precision of the cycle (see above).
@@ -1218,6 +1285,7 @@ class MultigridPreconditioner(Preconditioner):
                         if self.levels[0].dtype != self.levels[1].dtype
                         else None)
         self._coarse_pinv = None
+        self._translations_null = False
         if local_matrices is not None:
             local_matrices.check_operator(operator, decomposition, nc,
                                           self.comm)
@@ -1415,11 +1483,39 @@ class MultigridPreconditioner(Preconditioner):
         diagonal."""
         fine = self.levels[0]
         fine.decomposition.communicate_ghosts(diagonal)
+        self._translations_null = self._translations_are_null(setup_fine,
+                                                              diagonal)
         fine.bound, fine.bound_source = self._bound(fine, setup_fine, None,
                                                     diagonal)
         _invert_in_place(diagonal)
         if diagonal is not fine.dinv:
             _copy_cast(diagonal, fine.dinv)
+
+    def _translations_are_null(self, setup_fine, diagonal):
+        """Whether the translations are null vectors of the operator by
+        construction, which decides how the coarsest level is inverted
+        (:func:`coarsest_pseudo_inverse`). Galerkin products keep such a
+        null space in exact arithmetic (``P`` reproduces constants), and a
+        coarsening rule's levels are the same kind of operator. From the
+        local matrices if there are any; else the double operator is
+        applied to the ``nc`` translations (the probed bound of that case
+        costs far more), ``|A t| ≤ 1e-10 max diag(A)``."""
+        if self.local_matrices is not None:
+            return self.local_matrices.translations_are_null()
+        x, y = setup_fine.vector("d"), setup_fine.vector("t")
+        xp = _array_module(x)
+        local = np.zeros(2)
+        for i in range(self.nb_components):
+            x.set_zero()
+            x.s[i] = 1.0
+            setup_fine.apply(x, y)
+            if y.s.size:
+                local[0] = max(local[0], float(xp.abs(y.s).max()))
+        if diagonal.s.size:
+            local[1] = float(xp.abs(diagonal.s).max())
+        local[~np.isfinite(local)] = np.inf
+        worst, scale = _to_host(self.comm.max(local))
+        return bool(worst <= 1e-10 * scale)
 
     def _setup_rediscretised(self):
         """The setup with a coarsening rule: the fine diagonal and bound as
@@ -1484,18 +1580,20 @@ class MultigridPreconditioner(Preconditioner):
     def _factorise_coarsest_from_local_matrices(self, level):
         """Dense pseudo-inverse of a re-discretised coarsest level, the
         matrix assembled in double from its local matrices and its averaged
-        material (on the host). Its translations are null vectors to round-
-        off (1e-15 of the largest eigenvalue, whatever the depth); the
-        cut-off nevertheless follows the cycle's precision, as for a
-        stencil: 1e-5 in a float32 cycle, which also drops a genuine mode
-        softer than that (see :meth:`_factorise_coarsest`)."""
+        material (on the host); see :meth:`_factorise_coarsest`. Its
+        translations are null vectors to round-off (1e-15 of the largest
+        eigenvalue, whatever the depth)."""
         A = dense_from_local_matrices(level.rule.local_matrices,
                                       self.nb_components)
-        A = 0.5 * (A + A.T)
-        rcond = 1e-12 if level.dtype == np.float64 else 1e-5
-        pinv = np.linalg.pinv(A, rcond=rcond, hermitian=True)
-        xp = _array_module(level.x)
-        self._coarse_pinv = xp.asarray(pinv.astype(level.dtype))
+        self._store_coarsest(level, A, level.dtype)
+
+    def _store_coarsest(self, level, A, dtype):
+        """Pseudo-invert the coarsest matrix ``A``, assembled from data of
+        precision ``dtype``, and keep the result on the level's device."""
+        pinv = coarsest_pseudo_inverse(
+            A, self.nb_components, self._translations_null,
+            rcond=1e-12 if np.dtype(dtype) == np.float64 else 1e-5)
+        self._coarse_pinv = _array_module(level.x).asarray(pinv)
 
     def _setup_stencils(self, levels):
         """The stencils the setup measures into: the levels' own, in the
@@ -1507,9 +1605,7 @@ class MultigridPreconditioner(Preconditioner):
         in double on the host. Against double copies of the stencils during
         the setup (as before) the PCG iteration counts were the same up to a
         contrast of 1e6 and within 2 at 1e8-1e9 (2D 64², 3D 32³, inclusions
-        and random soft voxels). What did change with it is the cut-off of
-        the coarsest level of a float32 cycle without ``operator_single``,
-        from 1e-12 to 1e-5 (see :meth:`_factorise_coarsest`).
+        and random soft voxels).
         Those transient double copies were the largest part of the setup's
         memory (about 175 bytes per fine voxel in 3D elasticity)."""
         return {level.index: level.stencil for level in levels}
@@ -1715,45 +1811,30 @@ class MultigridPreconditioner(Preconditioner):
         return float(self.comm.max(local_max))
 
     def _factorise_coarsest(self, level, stencil):
-        """Dense pseudo-inverse of the coarsest operator (periodic: the
-        constants are its null space), from its stencil, in double precision
-        on the host.
+        """Dense pseudo-inverse of the coarsest operator, from its stencil,
+        in double precision on the host (:func:`coarsest_pseudo_inverse`).
 
-        The cut-off is relative to the largest eigenvalue and follows the
-        precision of the stencil: 1e-12 for a double stencil, 1e-5 for a
-        float32 one (also when the fine level probed in double). Rounding
-        leaves the translations an eigenvalue instead of 0, possibly
-        negative, which must be cut, not inverted. The smallest nonzero
-        eigenvalue of a 4^d grid of a material without soft layers is
-        O(0.1) of the largest.
+        A periodic operator without a mass term has the translations as
+        null vectors, by construction; they are then removed exactly, not
+        by a cut-off, since rounding in the Galerkin chain moves their
+        eigenvalue (and that of every other piecewise constant mode) by
+        about 4 per level relative to the largest eigenvalue. 2D,
+        homogeneous, on a GPU: 9e-15 with 5 levels (64²), 2e-12 with 9
+        (1024²) in double; 4e-6 with 5 levels, 1e-3 with 9 in float32 with
+        a float32 fine operator. A relative cut-off (formerly 1e-12, or
+        1e-5 for a float32 stencil) inverted these eigenvalues on deep
+        hierarchies -- PCG stopped with "r^T M r is not positive" from
+        1024² (GPU) or 2048² (CPU) in double -- and in float32 removed
+        every genuine mode softer than 1e-5.
 
-        Two things this cut-off does not do (measured, not fixed here):
-
-        * The rounded translational eigenvalue grows with the depth of the
-          hierarchy, by about 4 per level (2D and 3D) relative to the largest
-          eigenvalue. 2D, homogeneous, on a GPU: 9e-15 with 5 levels
-          (64²), 2e-12 with 9 (1024²; 7e-13 on the CPU) in double; 4e-6
-          with 5 levels, 2e-5 with 6 (128²) in float32 with a float32 fine
-          operator. Past the cut-off it is inverted: the cycle is then
-          indefinite on vectors with a mean. In float32 this starts at 128²
-          (2D) and changed the PCG iteration counts by at most 1 up to
-          2048² (right-hand sides without a mean). In double it starts at
-          1024² on the GPU and 2048² on the CPU, where the inverse is huge
-          (1e12 over the largest eigenvalue) and PCG stopped with "r^T M r
-          is not positive", for a homogeneous material too (2048²). 3D
-          on the GPU: 2e-13 in double and 1e-5 in float32 with 6 levels
-          (128³), both still under their cut-off.
-        * A genuine mode softer than the cut-off is dropped from the
-          coarsest solve: a stiff slab between two soft layers that the
-          coarsest grid resolves, contrast 1e6, costs a float32 cycle 33
-          instead of 14 PCG iterations (2D 64²; 37 instead of 15 at 3D
-          32³)."""
+        The pseudo-inverse is kept in double also in a float32 cycle: its
+        entries span the condition of the coarsest matrix, which float32
+        does not hold once soft modes are kept (the product with the
+        float32 right-hand side is formed in double and rounded once). An
+        operator whose translations are not null vectors keeps the plain
+        cut-off, 1e-12 for a double stencil and 1e-5 for a float32 one."""
         A = dense_from_stencil(stencil, self.layout)
-        A = 0.5 * (A + A.T)
-        rcond = 1e-12 if np.dtype(stencil.dtype) == np.float64 else 1e-5
-        pinv = np.linalg.pinv(A, rcond=rcond, hermitian=True)
-        xp = _array_module(level.x)
-        self._coarse_pinv = xp.asarray(pinv.astype(level.dtype))
+        self._store_coarsest(level, A, stencil.dtype)
 
     # -- the cycle ---------------------------------------------------------------
 
