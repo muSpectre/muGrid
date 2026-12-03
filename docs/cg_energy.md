@@ -100,7 +100,9 @@ implementation `cg_energy.py`.
   the reference unless the start vector has the energy of the solution.
 - float32: the scalars are accumulated in double. Past the attainable accuracy of float32 the
   recursive scalars no longer describe the true error; the docstring says so, and `rtol` below
-  `FLOAT32_RTOL_FLOOR` warns as in `conjugate_gradients`.
+  `FLOAT32_ENERGY_RTOL_FLOOR` (1e-5) gives a `RuntimeWarning`. This floor is separate from
+  `FLOAT32_RTOL_FLOOR` (1e-6) of the residual-based solvers, whose warning speaks of the true
+  residual and of a `ConvergenceError` that this solver does not raise.
 
 ## Details of the implementation
 
@@ -143,6 +145,8 @@ arithmetic for its updates; the unpreconditioned runs take about 400 iterations 
 - the true energy error of the result, from a direct solve, is between 0.01 and 1.5 · rtol · ‖x‖_A
   for the starts x₀ = 0, 100 x, a vector of negligible energy, a perturbed solution and a vector
   A-orthogonal to the solution;
+- float32: a warning below `FLOAT32_ENERGY_RTOL_FLOOR` and none at it; at the floor the true error
+  meets the tolerance for the condition numbers 1e2 and 1e4;
 - 1, 2 and 4 MPI ranks, CPU and GPU: the same iteration count as a serial numpy solve of the whole
   grid in float64; within 2 iterations in float32 (rtol 1e-4);
 - error paths: `maxiter`, indefinite operator, indefinite preconditioner, bad parameters.
@@ -161,5 +165,17 @@ Same products and reductions per iteration as `cg_energy.py`, and one reduction 
 ## Limitations
 
 - `conjugate_gradients_pipelined` has no energy test. `EnergyErrorEstimate` could be fed there too.
-- No floor on the attainable accuracy: in float32, an `rtol` below about 1e-5 relies on recursive
-  scalars that no longer describe the true error. A warning is issued below `FLOAT32_RTOL_FLOOR`.
+- No check of the attainable accuracy at the end: in float32, an `rtol` below about 1e-5 relies on
+  recursive scalars that no longer describe the true error, and the solve returns as if converged.
+  A warning is issued below `FLOAT32_ENERGY_RTOL_FLOOR` = 1e-5. Measured on dense float32 systems
+  (n = 200, eigenvalues spread logarithmically, x₀ = 0), true relative energy error of the result:
+
+  | condition number | rtol 1e-4 | rtol 1e-5 | rtol 1e-6 |
+  |---|---|---|---|
+  | 1e2 | 2.7e-5 | 3.6e-6 | 4.2e-7 |
+  | 1e4 | 5.2e-5 | 4.3e-6 | 1.9e-6 |
+  | 1e6 | 6.0e-5 | 1.2e-5 | 1.2e-5 |
+
+  The level of stagnation grows with the condition number; at 1e6 it is already at the floor. A
+  check would need the true residual, i.e. the operator product this solver saves, and the residual
+  bounds the energy error only up to the conditioning.

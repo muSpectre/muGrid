@@ -720,6 +720,13 @@ tolerance from a nonzero start.
 | `tau` | Targeted relative underestimation of the squared error, between 0 and 1. Default `0.25`. |
 | `callback` | `callback(iteration, state)`; `state` holds `x`, `r`, `p`, `z`, `rz`, and `energy_error_sq`, `energy_error_iteration`, `energy_sq`: the latest estimate (`None` before the first), the iterate it belongs to and the squared energy it is compared with (the current lower estimate of $\|\mathbf{x}\|_\mathbf{A}^2$). |
 
+The estimate is built from CG's recursively updated scalars and is not
+checked against the solution at the end. For float32 fields an `rtol` below
+`muGrid.Solvers.FLOAT32_ENERGY_RTOL_FLOOR` (`1e-5`) triggers a
+`RuntimeWarning`: below about that level the true error stagnates while the
+estimate keeps decreasing, and the solve returns without having reached the
+tolerance.
+
 Returns `x`. Raises `ConvergenceError` at `maxiter` and for an operator or
 preconditioner that is not positive definite. The estimator is also available
 on its own as `EnergyErrorEstimate`, fed with $\alpha_k$ and

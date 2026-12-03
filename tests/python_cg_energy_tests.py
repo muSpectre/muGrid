@@ -465,6 +465,87 @@ def test_indefinite_preconditioner_raises():
         )
 
 
+def single_precision_problem(n, condition):
+    """A float32 system and its solution, from a float64 direct solve of the
+    system as float32 stores it."""
+    A = spd_matrix(n, condition, seed=7).astype(np.float32)
+    b = np.random.default_rng(5).standard_normal(n).astype(np.float32)
+    fc = GlobalFieldCollection((n,))
+    rhs = fc.real_field("rhs", dtype=np.float32)
+    rhs.p[...] = b
+    solution = fc.real_field("solution", dtype=np.float32)
+
+    def hessp(x, Ax):
+        Ax.p[...] = A @ x.p
+
+    A = A.astype(np.float64)
+    return fc, rhs, solution, hessp, A, np.linalg.solve(A, b.astype(float))
+
+
+@serial_only
+@pytest.mark.parametrize("rtol, warns", [(1e-4, False), (1e-5, False),
+                                         (9e-6, True), (1e-6, True)])
+def test_single_precision_warns_below_the_energy_floor(rtol, warns):
+    """A float32 solve warns when `rtol` is below the floor of this solver,
+    FLOAT32_ENERGY_RTOL_FLOOR, and names the energy error, not the
+    residual."""
+    import warnings
+
+    from muGrid.Solvers import FLOAT32_ENERGY_RTOL_FLOOR
+
+    assert FLOAT32_ENERGY_RTOL_FLOOR == 1e-5
+    fc, rhs, solution, hessp, _, _ = single_precision_problem(50, 1e2)
+    comm = Communicator()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        conjugate_gradients_energy(
+            comm, fc, rhs, solution, hessp, rtol=rtol
+        )
+    messages = [str(w.message) for w in caught
+                if issubclass(w.category, RuntimeWarning)]
+    if warns:
+        assert len(messages) == 1
+        assert "conjugate_gradients_energy" in messages[0]
+        assert "energy error" in messages[0]
+        assert "true residual" not in messages[0]
+    else:
+        assert messages == []
+
+
+@serial_only
+def test_double_precision_does_not_warn():
+    import warnings
+
+    A = spd_matrix(50, 1e2)
+    fc, rhs, solution, hessp, _, _ = dense_problem(
+        A, np.ones(50), np.zeros(50)
+    )
+    comm = Communicator()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        conjugate_gradients_energy(
+            comm, fc, rhs, solution, hessp, rtol=1e-9
+        )
+
+
+@serial_only
+@pytest.mark.parametrize("condition", [1e2, 1e4])
+def test_single_precision_reaches_the_energy_floor(condition):
+    """At the float32 floor the true energy error of the result still meets
+    the tolerance on a moderately conditioned system."""
+    from muGrid.Solvers import FLOAT32_ENERGY_RTOL_FLOOR as rtol
+
+    fc, rhs, solution, hessp, A, exact = single_precision_problem(
+        200, condition
+    )
+    conjugate_gradients_energy(
+        Communicator(), fc, rhs, solution, hessp, rtol=rtol, maxiter=5000
+    )
+    error = solution.p.astype(float) - exact
+    energy_error = np.sqrt(error @ A @ error)
+    assert energy_error <= 1.5 * rtol * np.sqrt(exact @ A @ exact)
+
+
 # ---------------------------------------------------------------------------
 # The solver on a grid: MPI, GPU and single precision
 # ---------------------------------------------------------------------------

@@ -118,6 +118,34 @@ def _warn_unreachable_rtol(dtype, rtol, solver):
         )
 
 
+#: Relative energy-norm tolerance below which a float32 solve stopped on the
+#: energy-error estimate (:func:`conjugate_gradients_energy`) is unreliable.
+#: The estimate is built from recursively updated scalars, which keep
+#: shrinking after the true error has stagnated at the accuracy attainable in
+#: float32. Measured on dense systems with logarithmically spread
+#: eigenvalues, the true relative energy error stagnates at 4e-7, 2e-6 and
+#: 1e-5 for the condition numbers 1e2, 1e4 and 1e6.
+FLOAT32_ENERGY_RTOL_FLOOR = 1e-5
+
+
+def _warn_unreliable_energy_rtol(dtype, rtol, solver):
+    """Warn if a single-precision solve stopped on the energy-error estimate
+    is given a tolerance below the float32 floor of that estimate."""
+    if (np.dtype(dtype) == np.dtype(np.float32)
+            and 0.0 < rtol < FLOAT32_ENERGY_RTOL_FLOOR):
+        warnings.warn(
+            f"{solver}: rtol={rtol:.1e} is below the float32 floor of the "
+            f"energy error estimate (~{FLOAT32_ENERGY_RTOL_FLOOR:.0e}). The "
+            "estimate is built from recursively updated scalars, which keep "
+            "decreasing after the true energy error has stagnated, and it "
+            "is not checked against the solution: the solve can return with "
+            "a true energy error above the tolerance. Use a looser rtol or "
+            "a float64 right-hand side.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+
+
 def _reject_indefinite_preconditioner(rz, rr, tol_sq, iteration,
                                       solver="conjugate_gradients"):
     """Raise if ``r^T M r`` is not positive for a residual above the
@@ -767,8 +795,14 @@ def conjugate_gradients_energy(
     estimate that stopped the solve.
 
     Because the recursively updated scalars are trusted, the estimate is
-    only meaningful above the accuracy attainable in the working precision.
-    For float32 fields keep `rtol` at or above :data:`FLOAT32_RTOL_FLOOR`.
+    only meaningful above the accuracy attainable in the working precision:
+    below it the scalars keep decreasing while the true error stagnates, and
+    the solve returns without having reached the tolerance. Nothing checks
+    for this at the end (that would need the operator product this solver
+    saves). For float32 fields keep `rtol` at or above
+    :data:`FLOAT32_ENERGY_RTOL_FLOOR` (1e-5); a smaller value triggers a
+    :class:`RuntimeWarning`. The level at which the error stagnates grows
+    with the condition number, see :data:`FLOAT32_ENERGY_RTOL_FLOOR`.
 
     Parameters
     ----------
@@ -847,7 +881,7 @@ def conjugate_gradients_energy(
             return None
 
     dtype = getattr(b, "dtype", np.float64)
-    _warn_unreachable_rtol(dtype, rtol, solver)
+    _warn_unreliable_energy_rtol(dtype, rtol, solver)
 
     estimator = EnergyErrorEstimate(tau=tau, d_min=d_min)
 
