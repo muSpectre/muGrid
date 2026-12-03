@@ -125,7 +125,7 @@ parts are updated independently; `out` may alias `N`.
 
 `norm_inf`, `axpy_clip` and `mask_bound_active` are the operations a
 box-constrained minimiser needs beyond the BLAS-like ones; see
-[`l_bfgs_bounded`](python.md#optimisation). They take real fields (`float64`
+[`l_bfgs_subspace`](python.md#optimisation). They take real fields (`float64`
 or `float32`). The bounds are either two scalars ($\pm\infty$ for no bound)
 or two fields with one bound per entry; with scalars no bound field exists.
 

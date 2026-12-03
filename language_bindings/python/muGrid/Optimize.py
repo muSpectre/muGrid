@@ -9,7 +9,6 @@ reduction, summed over the processes with the communicator.
 - :func:`l_bfgs_subspace` -- limited-memory BFGS in the free subspace for
   box constraints ``lower <= x <= upper`` and, optionally, one linear
   equality; with an optional preconditioner as the initial inverse Hessian.
-- :func:`l_bfgs_bounded` -- the older projected variant for box constraints.
 """
 
 import math
@@ -123,7 +122,7 @@ class _KernelOperations:
 
 class _NumpyOperations(_KernelOperations):
     """The same operations written as the numpy expressions of NuMPI's
-    ``l_bfgs_bounded``, on the interior of the fields.
+    ``l_bfgs_subspace``, on the interior of the fields.
 
     For checks only: with these the iterates are bitwise NuMPI's on one
     process, because every sum and every update rounds as NuMPI's does (the
@@ -189,7 +188,7 @@ class _NumpyOperations(_KernelOperations):
         mask.s[...] = np.where(blocked, 0.0, mask.s)
 
 
-#: Where :func:`l_bfgs_bounded` keeps its curvature pairs
+#: Where :func:`l_bfgs_subspace` keeps its curvature pairs
 PAIR_STORES = ("device", "host")
 
 
@@ -337,385 +336,6 @@ class _HostPairs:
             yield (*self._load(slot), rho)
 
 
-def l_bfgs_bounded(
-        comm,
-        fc,
-        fun: callable,
-        x,
-        lower=0.0,
-        upper=1.0,
-        precond: callable = None,
-        maxcor: int = 20,
-        gtol: float = 1e-5,
-        xtol: float = 0.0,
-        ftol: float = 0.0,
-        maxiter: int = 500,
-        c1: float = 1e-4,
-        max_halvings: int = 40,
-        callback: callable = None,
-        timer=None,
-        pair_store: str = "device",
-        _arithmetic: str = "kernels",
-):
-    """
-    Limited-memory BFGS for the box-constrained minimisation
-
-    .. math::
-
-        \\min_x f(x) \\quad \\text{subject to} \\quad
-        \\mathrm{lower} \\le x \\le \\mathrm{upper} .
-
-    **Free variables.** A variable is *bound-active* when it sits on a bound
-    and the gradient pushes it out of the box; all others are *free*. The
-    *projected gradient* :math:`r` is the gradient on the free variables and
-    zero on the bound-active ones. It vanishes exactly at a constrained
-    minimiser, and the method works with it in place of the gradient.
-
-    **One iteration.**
-
-    1. Search direction :math:`d = -H r`, where :math:`H` approximates the
-       inverse Hessian from the last `maxcor` pairs
-       :math:`s = x_{k+1} - x_k`, :math:`y = r_{k+1} - r_k` (two-loop
-       recursion of Nocedal). If :math:`d` is not a descent direction, the
-       pairs are dropped and :math:`d` is the steepest-descent direction.
-    2. Line search along the projected path
-       :math:`x(\\alpha) = \\mathrm{clip}(x + \\alpha d)`: start with
-       :math:`\\alpha = 1` and halve until the Armijo condition
-       :math:`f(x(\\alpha)) \\le f(x) + c_1 \\alpha\\, r^T d` holds. If it
-       fails, the pairs are dropped and the search is repeated once along
-       the steepest-descent direction, starting with the step
-       :math:`1 / \\|d\\|`.
-    3. The new pair is stored if its curvature is positive,
-       :math:`s^T y > 10^{-12} \\|s\\| \\|y\\|`.
-
-    **Preconditioner.** The two-loop recursion starts from an initial
-    inverse Hessian :math:`H_0`. Without `precond` it is the scaled identity
-    :math:`\\gamma I`, :math:`\\gamma = s^T y / y^T y` of the newest pair.
-    With `precond`, a symmetric positive definite operator :math:`M`,
-
-    .. math::
-
-        H_0 = \\gamma\\, P M P, \\qquad
-        \\gamma = \\frac{s^T y}{y^T P M P\\, y},
-
-    where :math:`P` sets the bound-active variables to zero. A smoother is a
-    good choice of :math:`M`, e.g. the Helmholtz filter
-    :math:`(I - c\\,\\Delta)^{-1}` for the density of a topology
-    optimisation, where it cut the number of evaluations by a factor 2 to 3.
-
-    The algorithm, including the order of its stopping tests, is that of
-    ``NuMPI.Optimization.l_bfgs_bounded``.
-
-    **Memory.** ``2 * maxcor`` fields for the pairs and 8 work fields
-    (10 with a preconditioner), all of the size of `x`, registered in `fc`
-    under names starting with ``lbfgs-work`` and kept for the next call.
-    With scalar bounds no field is used for the bounds. With
-    ``pair_store="host"`` the pairs are kept in page-locked host memory
-    instead, and the device holds 2 pair fields; see `pair_store`.
-
-    Parameters
-    ----------
-    comm : muGrid.Communicator
-        Communicator for the global reductions.
-    fc : muGrid.GlobalFieldCollection, muGrid.LocalFieldCollection, or
-         muGrid.CartesianDecomposition
-        Collection of `x`, which also holds the work fields.
-    fun : callable
-        ``fun(x, gradient)`` writes the gradient of the objective at the
-        field `x` into the field `gradient` and returns the objective. The
-        returned value must be the *global* one, the same on every process.
-        `x` is one of two fields the minimiser alternates between, not
-        always the field passed in.
-        The line search compares objectives of nearby points, so
-        evaluate the objective in double precision also when the fields are
-        float32.
-    x : muGrid.Field
-        Start (clipped to the bounds), overwritten with the solution. A
-        real field, float64 or float32.
-    lower, upper : float, muGrid.Field or None, optional
-        The bounds: scalars, fields with one bound per entry of `x`, or
-        None for no bound on that side. The defaults are 0 and 1.
-    precond : callable, optional
-        ``precond(v, Mv)`` writes :math:`M v` into the field `Mv`, with
-        :math:`M` symmetric positive definite (the convention of `prec` in
-        :func:`muGrid.Solvers.conjugate_gradients`). Default: none.
-    maxcor : int, optional
-        Number of pairs kept. The default is 20.
-    gtol : float, optional
-        Stop when the largest absolute entry of the projected gradient is
-        below `gtol`. The default is 1e-5.
-        The line search accepts a step by the decrease of the objective,
-        which close to the minimum is of the order of the squared gradient.
-        A `gtol` whose square is below the round-off of the objective
-        (about 1e-16 times its value in double precision) cannot be
-        reached: the iteration stalls until `maxiter`.
-    xtol : float, optional
-        Stop when the largest change of a variable in one step is below
-        `xtol`. Not tested on a step made without pairs: such a
-        steepest-descent step has the length of the gradient, which says
-        nothing about the distance to the minimiser. The default 0 disables
-        the test.
-    ftol : float, optional
-        Stop when the objective changes by less than `ftol` times
-        ``max(1, |f_new|, |f_old|)`` in one step. The default 0 disables the
-        test.
-    maxiter : int, optional
-        Maximum number of iterations. The default is 500.
-    c1 : float, optional
-        Constant of the Armijo condition. The default is 1e-4.
-    max_halvings : int, optional
-        Maximal number of step halvings in one line search. The default is
-        40.
-    callback : callable, optional
-        ``callback(iteration, state)`` is called after every accepted step;
-        returning True stops the run. `state` is a dict with
-
-        - "x": the current iterate (a field)
-        - "gradient": its gradient (a field)
-        - "fun": the objective
-        - "max_grad": the largest absolute entry of the projected gradient
-        - "step": the accepted step length :math:`\\alpha`
-    timer : muGrid.Timer, optional
-        Timer for the evaluations ("fun"), the preconditioner ("precond")
-        and the vector work of the minimiser ("optimizer").
-    pair_store : {"device", "host"}, optional
-        Where the ``maxcor`` pairs are kept. "device" (default): as fields
-        next to `x`. "host": for fields on a GPU, in page-locked host memory,
-        copied to the device one pair at a time when the search direction is
-        formed (about ``4 * maxcor`` field copies per iteration); this saves
-        ``2 * maxcor - 2`` fields of device memory and gives the same
-        iterates. For fields in host memory both are the same.
-
-    Returns
-    -------
-    OptimizeResult
-        See :class:`OptimizeResult`. Reaching `maxiter` or a failed line
-        search is reported by ``success = False``, not by an exception: the
-        iterate reached is the best one found and remains in `x`.
-    """
-    if pair_store not in PAIR_STORES:
-        raise ValueError(f"unknown pair store '{pair_store}'; choose from "
-                         f"{PAIR_STORES}")
-    if _arithmetic == "kernels":
-        ops = _KernelOperations(comm)
-    elif _arithmetic == "numpy":
-        ops = _NumpyOperations(comm)
-    else:
-        raise ValueError(f"unknown arithmetic '{_arithmetic}'")
-
-    def timed(name):
-        return timer(name) if timer is not None else nullcontext()
-
-    dtype = getattr(x, "dtype", np.float64)
-    nfev = 0
-
-    with _WorkFields(fc, "lbfgs") as work:
-
-        def new_field(role):
-            return work.field(role, x, dtype)
-
-        # ---- the bounds: two scalars, or two fields ---------------------
-        lower = -np.inf if lower is None else lower
-        upper = np.inf if upper is None else upper
-        if isinstance(lower, Field) != isinstance(upper, Field):
-            # one bound per entry on one side only: the kernels take two
-            # scalars or two fields, so the scalar side becomes a field
-            if isinstance(lower, Field):
-                scalar, upper = upper, new_field("upper-bound")
-                upper.s[...] = scalar
-            else:
-                scalar, lower = lower, new_field("lower-bound")
-                lower.s[...] = scalar
-
-        # ---- the vectors, allocated once --------------------------------
-        # Two sets of (iterate, gradient, projected gradient): the current
-        # point and the trial point of the line search. An accepted trial
-        # point becomes the current one by swapping the two sets.
-        trial_x = new_field("iterate")
-        gradient = new_field("gradient")
-        trial_gradient = new_field("trial-gradient")
-        projected = new_field("projected-gradient")
-        trial_projected = new_field("trial-projected-gradient")
-        direction = new_field("direction")
-        if precond is not None:
-            masked = new_field("masked")                # P v, the input of M
-            scaling = new_field("scaling")              # P M P y, for gamma
-        # The pairs, newest first: fields next to x, or host buffers (only
-        # meaningful when the fields are on a GPU)
-        on_gpu = bool(getattr(x, "is_on_gpu", False))
-        pairs = (_HostPairs if pair_store == "host" and on_gpu
-                 else _FieldPairs)(new_field, maxcor)
-
-        # ---- the pieces of one iteration --------------------------------
-        def evaluate(point, gradient_out):
-            nonlocal nfev
-            nfev += 1
-            with timed("fun"):
-                return float(fun(point, gradient_out))
-
-        def initial_inverse_hessian(v, out):
-            """out = P M P v, with P for the current iterate. `out` may be
-            `v`."""
-            with timed("precond"):
-                ops.free_part(gradient, x, lower, upper, v, masked)
-                precond(masked, out)
-                ops.free_part(gradient, x, lower, upper, out, out)
-
-        def steepest_descent():
-            """direction = -r, or -P M P r with a preconditioner"""
-            if precond is None:
-                ops.copy(projected, direction)
-            else:
-                initial_inverse_hessian(projected, direction)
-            ops.scale(-1.0, direction)
-
-        def quasi_newton_direction():
-            """direction = -H r by the two-loop recursion (Nocedal &
-            Wright, Numerical Optimization, Algorithm 7.4)"""
-            ops.copy(projected, direction)
-            # Scale gamma of the initial inverse Hessian, from the newest
-            # pair. It does not depend on the direction, so it is computed
-            # first: with the pairs on the host the newest pair is then still
-            # on the device.
-            gamma = None
-            if len(pairs) > 0:
-                s, y = pairs.newest()
-                if precond is not None:
-                    initial_inverse_hessian(y, scaling)
-                    gamma = ops.dot(s, y) / ops.dot(y, scaling)
-                else:
-                    gamma = ops.dot(s, y) / ops.dot(y, y)
-            # first loop, newest to oldest pair
-            coefficients = []
-            for s, y, rho in pairs.newest_first():
-                a = rho * ops.dot(s, direction)
-                ops.axpy(-a, y, direction)
-                coefficients.append(a)
-            # initial inverse Hessian gamma I or gamma P M P
-            if precond is not None:
-                initial_inverse_hessian(direction, direction)
-            if gamma is not None:
-                ops.scale(gamma, direction)
-            # second loop, oldest to newest pair
-            for (s, y, rho), a in zip(pairs.oldest_first(),
-                                      reversed(coefficients)):
-                b = rho * ops.dot(y, direction)
-                ops.axpy(a - b, s, direction)
-            ops.scale(-1.0, direction)
-
-        def line_search(objective, slope, alpha):
-            """Halve alpha until the trial point clip(x + alpha d) meets the
-            Armijo condition. Returns (objective, alpha) of the accepted
-            trial point, or None."""
-            for _ in range(max_halvings):
-                ops.step(alpha, direction, x, lower, upper, trial_x)
-                trial_objective = evaluate(trial_x, trial_gradient)
-                if trial_objective <= objective + c1 * alpha * slope:
-                    return trial_objective, alpha
-                alpha *= 0.5
-            return None
-
-        def result(success, message):
-            # the current iterate may live in the work field: hand it back
-            # in the caller's field
-            if x is not start_field:
-                ops.copy(x, start_field)
-            return OptimizeResult(
-                success=success, message=message, fun=objective,
-                nit=iteration, nfev=nfev, max_grad=max_grad,
-                x=start_field, gradient=gradient)
-
-        # ---- start: a feasible point and its projected gradient ---------
-        start_field = x
-        iteration = 0
-        ops.step(0.0, x, x, lower, upper, x)            # x = clip(x)
-        objective = evaluate(x, gradient)
-        ops.free_part(gradient, x, lower, upper, gradient, projected)
-        max_grad = ops.norm_inf(projected)
-        if max_grad < gtol:
-            return result(
-                True, "CONVERGENCE: NORM_OF_PROJECTED_GRADIENT_<=_GTOL")
-
-        for iteration in range(1, maxiter + 1):
-            with timed("optimizer"):
-                quasi_newton_direction()
-                slope = ops.dot(projected, direction)
-                # a step without pairs is steepest descent; see `xtol`
-                used_pairs = len(pairs) > 0
-                if slope >= 0.0:
-                    # outdated pairs gave a direction that does not descend
-                    pairs.drop()
-                    steepest_descent()
-                    slope = ops.dot(projected, direction)
-
-            accepted = line_search(objective, slope, 1.0)
-            if accepted is None:
-                # typically the set of free variables has just changed:
-                # retry once along the steepest descent, with a step of
-                # unit length
-                pairs.drop()
-                steepest_descent()
-                slope = ops.dot(projected, direction)
-                length = np.sqrt(ops.dot(direction, direction))
-                accepted = line_search(objective, slope,
-                                       1.0 / length if length > 0 else 1.0)
-            if accepted is None:
-                return result(
-                    False, "CONVERGENCE: line-search did not converge")
-            trial_objective, alpha = accepted
-
-            with timed("optimizer"):
-                ops.free_part(trial_gradient, trial_x, lower, upper,
-                              trial_gradient, trial_projected)
-
-                # the pair of this step: s = x_new - x, y = r_new - r
-                s, y = pairs.candidate_for_writing()
-                ops.copy(trial_x, s)
-                ops.axpy(-1.0, x, s)
-                ops.copy(trial_projected, y)
-                ops.axpy(-1.0, projected, y)
-                curvature = ops.dot(s, y)
-                s_norm = np.sqrt(ops.dot(s, s))
-                y_norm = np.sqrt(ops.dot(y, y))
-                largest_change = ops.norm_inf(s) if (
-                    xtol > 0 and used_pairs) else np.inf
-                # keep the pair only if its curvature is safely positive;
-                # otherwise the approximation H would lose definiteness
-                if curvature > 1e-12 * (s_norm * y_norm
-                                        + np.finfo(float).eps):
-                    pairs.keep_candidate(1.0 / curvature)
-
-            # The two step-size tests return the point *before* the step,
-            # as NuMPI does.
-            if largest_change < xtol:
-                return result(
-                    True, "CONVERGENCE: NORM_OF_VARIABLE_STEP_<=_XTOL")
-            if ftol > 0 and abs(trial_objective - objective) < ftol * max(
-                    1, abs(trial_objective), abs(objective)):
-                return result(
-                    True, "CONVERGENCE: REL_REDUCTION_OF_F_<=_FTOL")
-
-            # accept the trial point: swap the two sets of vectors
-            x, trial_x = trial_x, x
-            gradient, trial_gradient = trial_gradient, gradient
-            projected, trial_projected = trial_projected, projected
-            objective = trial_objective
-            max_grad = ops.norm_inf(projected)
-
-            if callback is not None:
-                with timed("callback"):
-                    stop = callback(iteration, {
-                        "x": x, "gradient": gradient, "fun": objective,
-                        "max_grad": max_grad, "step": alpha})
-                if stop is True:
-                    return result(True, "CONVERGENCE: STOPPED_BY_CALLBACK")
-            if max_grad < gtol:
-                return result(
-                    True, "CONVERGENCE: NORM_OF_PROJECTED_GRADIENT_<=_GTOL")
-
-        return result(False, "NO CONVERGENCE: MAXITERATIONS REACHED")
-
-
 class LinearConstraint:
     """
     One linear equality :math:`\\langle a, x \\rangle = V` for
@@ -800,7 +420,7 @@ def l_bfgs_subspace(
 
     **Free variables.** A variable is *pinned* when it sits on a bound and
     the projected gradient pushes it out of the box; all others are *free*.
-    The set is kept as a 0/1 field. Against :func:`l_bfgs_bounded`:
+    The set is kept as a 0/1 field.
 
     1. The search direction is zero on the pinned variables, and the
        two-loop recursion sees only the free parts of the gradient and of
@@ -820,11 +440,15 @@ def l_bfgs_subspace(
 
     A variable counts as sitting on a bound within 1e-12 of it.
 
-    **Preconditioner.** As in :func:`l_bfgs_bounded`: the initial inverse
+    **Preconditioner.** Without `precond` the two-loop recursion starts
+    from the scaled identity on the free variables. With `precond`, a
+    symmetric positive definite operator :math:`M`, the initial inverse
     Hessian is :math:`\\gamma P M P` with :math:`P` the projector onto the
     free variables, and :math:`\\gamma` from the newest pair whose free part
     has positive curvature. With the equality, the direction is made tangent
-    to it in the metric of :math:`P M P`.
+    to it in the metric of :math:`P M P`. A smoother is a good choice of
+    :math:`M`, e.g. the Helmholtz filter :math:`(I - c\\,\\Delta)^{-1}` for
+    the density of a topology optimisation.
 
     **Memory.** ``2 * maxcor + 2`` fields for the pairs and 6 work fields
     (8 with a preconditioner, 3 more with the equality), registered in `fc`
@@ -890,7 +514,11 @@ def l_bfgs_subspace(
         Timer for the evaluations ("fun"), the preconditioner ("precond")
         and the vector work of the minimiser ("optimizer").
     pair_store : {"device", "host"}, optional
-        Where the pairs are kept; see :func:`l_bfgs_bounded`.
+        Where the ``maxcor`` pairs are kept. "device" (default): as fields
+        next to `x`. "host": for fields on a GPU, in page-locked host memory,
+        copied to the device one pair at a time when the search direction is
+        formed; this saves ``2 * maxcor`` fields of device memory and gives
+        the same iterates. For fields in host memory both are the same.
 
     Returns
     -------

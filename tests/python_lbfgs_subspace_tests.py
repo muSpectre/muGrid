@@ -359,6 +359,44 @@ def test_host_pairs_give_the_iterates_of_device_pairs(maxcor, constraint,
 
 
 @serial_only
+@pytest.mark.parametrize("device", get_test_devices())
+def test_host_pairs_keep_one_pair_of_fields(device):
+    """With the pairs on the host a GPU run has the work fields and one pair
+    of fields (the candidate, which also stages the stored pairs); on the
+    CPU the pairs stay fields."""
+    skip_if_gpu_unavailable(device)
+    xp = get_array_module(device)
+    kwargs = {} if device == "cpu" else {"device": create_device(device)}
+    fc = GlobalFieldCollection((N,), **kwargs)
+    fun_grad, _ = make_problem("laplace", xp)
+    x = fc.real_field("x")
+    x.s[...] = 0.5
+
+    def fun(point, gradient):
+        f, g = fun_grad(point.s.reshape(-1))
+        gradient.s[...] = g.reshape(gradient.s.shape)
+        return f
+
+    maxcor = 5
+    result = l_bfgs_subspace(Communicator(), fc, fun, x, maxcor=maxcor,
+                             gtol=1e-8, pair_store="host")
+    assert result.success, result.message
+    assert result.nit > maxcor
+    names = {name for name in fc.field_names
+             if name.startswith("lbfgs-subspace-work")}
+    expected_pairs = 1 if device == "gpu" else maxcor + 1
+    assert len(names) == 6 + 2 * expected_pairs
+
+
+def test_unknown_pair_store():
+    fc = GlobalFieldCollection((8,))
+    x = fc.real_field("x")
+    with pytest.raises(ValueError, match="unknown pair store"):
+        l_bfgs_subspace(Communicator(), fc, lambda point, gradient: 0.0, x,
+                        pair_store="disk")
+
+
+@serial_only
 def test_start_outside_the_feasible_set_is_projected():
     seen = []
     result, _ = on_fields(
@@ -580,3 +618,54 @@ def test_grid_problem_matches_serial_numpi(comm, device, dtype, constraint,
     if constraint:
         mean = comm.sum(float(solution.sum())) / nb_points
         assert mean == pytest.approx(MEAN, rel=1e-10 if double else 1e-4)
+
+
+@pytest.mark.parametrize("device", get_test_devices())
+@pytest.mark.parametrize("constraint", [False, True])
+def test_distributed_host_pairs_give_the_iterates_of_device_pairs(
+        comm, device, constraint):
+    """On a decomposed grid with ghosts (every rank keeps its part of the
+    pairs): the same iterates with the pairs on the host. Needs no NuMPI."""
+    skip_if_gpu_unavailable(device)
+    xp = get_array_module(device)
+    b_global = np.random.default_rng(7).standard_normal(NB_GRID_PTS)
+    laplace = muGrid.LaplaceOperator(2, -1.0)
+    decomposition = muGrid.CartesianDecomposition(
+        comm, NB_GRID_PTS, ghosts=laplace, device=create_device(device))
+    location = decomposition.subdomain_locations
+    size = decomposition.nb_subdomain_grid_pts
+    local = tuple(slice(o, o + n) for o, n in zip(location, size))
+    b = xp.asarray(b_global[local])
+    Ax = decomposition.real_field("Ax")
+    linear_constraint = None
+    if constraint:
+        weights = decomposition.real_field("weights")
+        weights.p[...] = 1 / b_global.size
+        linear_constraint = LinearConstraint(weights, MEAN)
+
+    def fun(point, gradient):
+        decomposition.communicate_ghosts(point)
+        laplace.apply(point, Ax)                     # -Laplace u
+        gradient.p[...] = point.p + Ax.p - b
+        return comm.sum(float(
+            (0.5 * point.p * (point.p + Ax.p) - b * point.p).sum()))
+
+    def jacobi(v, out):
+        out.p[...] = v.p / 5.0
+
+    solutions = {}
+    for store in ("device", "host"):
+        x = decomposition.real_field(f"x-{store}")
+        x.p[...] = MEAN
+        result = l_bfgs_subspace(
+            comm, decomposition, fun, x, lower=0.0, upper=0.5,
+            linear_constraint=linear_constraint, precond=jacobi, gtol=1e-6,
+            maxcor=4, pair_store=store)
+        assert result.success, result.message
+        solution = to_host(x.p).copy()
+        assert solution.min() >= 0.0 and solution.max() <= 0.5
+        solutions[store] = (solution, result.fun, result.nit, result.nfev)
+    np.testing.assert_array_equal(solutions["host"][0],
+                                  solutions["device"][0])
+    assert solutions["host"][1:] == solutions["device"][1:]
+    assert solutions["host"][2] > 4
