@@ -1026,8 +1026,9 @@ def test_setup_needs_little_memory_beyond_the_cycle(device):
     pool = "host" if device is None else "cuda"
 
     def bytes_of(report, key):
+        # ("unified": the one pool of a device that shares the host's memory)
         return sum(p[key] for name, p in report["pools"].items()
-                   if name.startswith(pool))
+                   if name.startswith(pool) or name == "unified")
 
     muGrid.memory_profiler.enable()
     try:
@@ -1296,7 +1297,7 @@ def test_rediscretised_setup_needs_little_memory(device):
         muGrid.memory_profiler.disable()
     transient = sum(p["peak_bytes"] - p["current_bytes"]
                     for name, p in report["pools"].items()
-                    if name.startswith(pool))
+                    if name.startswith(pool) or name == "unified")
     per_voxel = transient / np.prod(n)
     print(f"re-discretised setup transient {per_voxel:.1f} B/voxel")
     assert per_voxel < 40
