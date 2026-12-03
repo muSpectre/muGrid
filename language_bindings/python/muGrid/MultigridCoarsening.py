@@ -111,6 +111,11 @@ class IsotropicRediscretisation:
         """The coarse operator of level ``index`` on ``decomposition``."""
         return RediscretisedLevel(self, index, decomposition, dtype, name)
 
+    def apply_fine(self, x, y):
+        """``y = A₀ x`` with the rule's level-0 operator (the fine material
+        at spacing ``h``), for an ``x`` whose ghosts are exchanged."""
+        self.operator(0).apply(x, *self.lame, y)
+
     def check(self, operator, decomposition, nb_components, communicator,
               rtol=1e-8, seed=0):
         """Raise unless the rule's level-0 operator (the fine material at
@@ -130,20 +135,22 @@ class IsotropicRediscretisation:
             x.s[...] = values if xp is np else xp.asarray(values)
             operator(x, y)
             decomposition.communicate_ghosts(x)
-            self.operator(0).apply(x, *self.lame, z)
+            self.apply_fine(x, z)
             got, expected = _to_host(z.s), _to_host(y.s)
             scale = max(float(np.abs(expected).max()), 1e-300)
             local = float(np.abs(got - expected).max()) / scale
+            # a NaN is kept out of the reduction (its result is undefined)
+            local = local if np.isfinite(local) else np.inf
         finally:
             for n in names:
                 if collection.field_exists(n):
                     collection.pop_field(n)
         worst = float(communicator.max(local))
-        if worst > rtol:
+        if not worst <= rtol:
             raise ValueError(
                 "the coarsening rule does not reproduce the fine operator "
-                f"(relative mismatch {worst:.2e}): check grid_spacing, the "
-                "element and the (lambda, mu) fields")
+                f"(relative mismatch {worst:.2e}; inf: not finite): check "
+                "grid_spacing, the element and the (lambda, mu) fields")
 
 
 class RediscretisedLevel:

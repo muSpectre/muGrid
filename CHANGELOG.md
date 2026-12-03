@@ -27,6 +27,9 @@ v1.7.0 (not yet released)
   a setup without probing (16x faster at 128^3) and no stored stencils, at a few more CG iterations
 - PERF: The multigrid setup keeps no double copies of the stencils and frees its check vectors:
   about 250 bytes per voxel less at the peak; its Jacobi step and casts run on contiguous buffers
+- ENH: Every multigrid setup compares the declared scales, the coarsening material and the
+  single-precision operator with the operator, and refuses NaN, inf or all-zero scales (optional)
+- BUG: The multigrid's operator comparison passed on NaN; non-finite values now fail it
 - API: The multigrid refuses a grid whose coarsest level would exceed 4096 unknowns (100^3 stops at
   25^3: a dense solve of 16 GiB) instead of attempting it; the limit is a constructor argument
 - BUG: The multigrid rejects a smoother degree below 1 and an interval ratio not above 1, which

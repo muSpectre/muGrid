@@ -1277,14 +1277,18 @@ def test_rediscretisation_refuses_p1_and_a_wrong_grid_spacing():
                                 coarsening="algebraic")
 
 
+@pytest.mark.parametrize("check, limit", [(False, 40), (True, 100)])
 @pytest.mark.parametrize("device", devices(),
                          ids=lambda d: "gpu" if d is not None else "cpu")
-def test_rediscretised_setup_needs_little_memory(device):
+def test_rediscretised_setup_needs_little_memory(device, check, limit):
     """A repeated setup with re-discretised levels allocates almost nothing
-    beyond the cycle's fields: the double fine diagonal (~26 B/voxel)."""
+    beyond the cycle's fields: the double fine diagonal (~26 B/voxel). The
+    check of every setup needs three double fine vectors in a float32 cycle
+    (72 B/voxel, 86 with the ghosts of this grid), freed before the rest."""
     n = (32, 32, 32)
     problem = FusedProblem(n, device=device, precision="single",
                            coarsening="rediscretised")
+    problem.mg.check_at_setup = check
     problem.set_scale(phase_field(n, 1e4))
     problem.mg.setup()
     pool = "host" if device is None else "cuda"
@@ -1300,7 +1304,7 @@ def test_rediscretised_setup_needs_little_memory(device):
                     if name.startswith(pool) or name == "unified")
     per_voxel = transient / np.prod(n)
     print(f"re-discretised setup transient {per_voxel:.1f} B/voxel")
-    assert per_voxel < 40
+    assert per_voxel < limit
 
 
 # --------------------------------------------------------------------------- #
@@ -1346,3 +1350,120 @@ def test_degree_and_alpha_are_validated(kwargs, name):
     mg = MultigridPreconditioner(lambda x, y: None, d, 2, degree=1,
                                  alpha=1.5)
     assert (mg.degree, mg.alpha) == (1, 1.5)
+
+
+@pytest.mark.parametrize("value, message", [
+    (np.nan, "finite"), (np.inf, "finite"), (-np.inf, "finite")])
+def test_non_finite_scale_is_refused(value, message):
+    """One NaN or inf among the scales is refused at setup, by name (a NaN
+    used to be reported as a negative minimum, +inf passed)."""
+    problem = FusedProblem((16, 16))
+    s = np.ones((16, 16))
+    s[3, 4] = value
+    put(problem.scale.s[0], s)
+    with pytest.raises(ValueError, match=message):
+        problem.mg.setup()
+
+
+def test_all_zero_scales_are_refused():
+    """Scales that are all zero describe the zero operator: against them
+    every comparison with the operator is void."""
+    problem = FusedProblem((16, 16))
+    problem.set_scale(np.zeros((16, 16)))
+    with pytest.raises(ValueError, match="all zero"):
+        problem.mg.setup()
+
+
+def test_patch_check_refuses_nan():
+    """The comparison on patches fails on NaN (NaN > rtol is false: it used
+    to pass), in the operator alone or in operator and scales."""
+    n = (16, 16)
+    problem = FusedProblem(n)
+    lm = problem.mg.local_matrices
+    put(problem.lam.s[0], np.full(n, np.nan))
+    problem.decomposition.communicate_ghosts(problem.lam)
+    with pytest.raises(ValueError, match="not Σ_pixels"):
+        lm.check_operator(problem.apply, problem.decomposition, 2)
+    problem.set_scale(np.full(n, np.nan))
+    with pytest.raises(ValueError, match="not Σ_pixels"):
+        lm.check_operator(problem.apply, problem.decomposition, 2)
+
+
+def stale_problem(nb_grid_pts, what, device=None):
+    """A multigrid set up for one phase field, then given another one with
+    ``what`` left behind: "scales" (the scales of the local matrices),
+    "rule" (the coarsening rule's own λ, μ), "single" (the float32 material
+    of operator_single), "nan" (a NaN in the operator's material alone) or
+    None (everything updated)."""
+    from muGrid.MultigridCoarsening import IsotropicRediscretisation
+
+    problem = FusedProblem(nb_grid_pts, device=device, precision="single")
+    d, dim = problem.decomposition, problem.dim
+    rule_lame = [d.real_field("rule-lambda"), d.real_field("rule-mu")]
+    kept = {"scales": [problem.scale], "rule": rule_lame,
+            "single": [problem.lam32, problem.mu32], "nan": [], None: []}
+
+    def update(seed, stale=()):
+        before = [host(f.s).copy() for f in stale]
+        problem.set_scale(phase_field(nb_grid_pts, 1e4, seed=seed))
+        for target, source in zip(rule_lame, (problem.lam, problem.mu)):
+            put(target.s, host(source.s))
+        for f, values in zip(stale, before):
+            put(f.s, values)
+        for f in rule_lame + list(stale):
+            d.communicate_ghosts(f)
+
+    update(0)
+    problem.mg = MultigridPreconditioner(
+        problem.apply, d, dim,
+        local_matrices=ScaledLocalMatrices.isotropic_stiffness(
+            problem.op, LAMBDA_0, MU_0, problem.scale),
+        precision="single", operator_single=problem.apply_single,
+        coarsening=IsotropicRediscretisation(
+            muGrid.FEMElement.q1, [1.0 / n for n in nb_grid_pts], rule_lame,
+            lambda_over_mu=LAMBDA_0 / MU_0))
+    problem.mg.setup()
+    update(5, kept[what])
+    if what == "nan":
+        values = host(problem.lam.s).copy()
+        values[(0,) + (3,) * dim] = np.nan
+        put(problem.lam.s, values)
+        d.communicate_ghosts(problem.lam)
+    return problem
+
+
+@pytest.mark.parametrize("device", devices(),
+                         ids=lambda d: "gpu" if d is not None else "cpu")
+@pytest.mark.parametrize("nb_grid_pts", [(16, 16), (8, 8, 8)])
+@pytest.mark.parametrize("what, message", [
+    ("scales", "scales of local_matrices"),
+    ("rule", "coarsening rule does not reproduce"),
+    ("single", "operator_single does not agree"),
+    ("nan", "not finite")])
+def test_setup_refuses_state_left_behind_by_a_material_update(
+        nb_grid_pts, what, message, device):
+    """The guaranteed bound needs the declared state to agree with the
+    operator at every setup, not only at construction: scales, the rule's
+    fields or the float32 material that a material update left behind (and
+    a NaN in the material) are refused; a complete update passes, twice."""
+    problem = stale_problem(nb_grid_pts, what, device)
+    with pytest.raises(ValueError, match=message):
+        problem.mg.setup()
+    problem = stale_problem(nb_grid_pts, None, device)
+    problem.mg.setup()
+    problem.mg.setup()
+    assert cg_iterations(problem) < 30
+
+
+def test_setup_check_can_be_switched_off():
+    """check_at_setup=False skips the comparison with the operator (which
+    costs more than a setup with a coarsening rule); the scales' sign is
+    still checked."""
+    problem = stale_problem((16, 16), "single")
+    problem.mg.check_at_setup = False
+    problem.mg.setup()
+    with pytest.raises(ValueError, match="operator_single"):
+        problem.mg.check_consistency()
+    problem.set_scale(-np.ones((16, 16)))
+    with pytest.raises(ValueError, match=">= 0"):
+        problem.mg.setup()

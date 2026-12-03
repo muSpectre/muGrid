@@ -81,6 +81,7 @@ conjugate_gradients(comm, decomposition.collection, b, x,
 | `operator_single` | the operator on float32 fields; with `"single"` the fine level then runs in float32 too |
 | `communicator` | needed under MPI with a `CartesianDecomposition` (an `FFTEngine` brings its own) |
 | `coarsening` | `"galerkin"` (default) or a coarsening rule such as `IsotropicRediscretisation` (below) |
+| `check_at_setup` | compare the declared scales, the rule's material and `operator_single` with `operator` at every `setup()` (True); see [Safeguards](#smoother-and-its-guaranteed-bound) for its cost |
 
 `ScaledLocalMatrices(matrices, scales)` declares A = Σ_pixels Σ_k s_k(pixel) K_k:
 - `matrices` has shape `(n_k, 2^d nc, 2^d nc)`. These are the fixed local matrices of a pixel's corner
@@ -150,8 +151,9 @@ The [homogenization example](examples.md#homogenization) runs it with
   (one family with `lambda_over_mu`, else the two families λ, μ), so the diagonal, the guaranteed
   bound (the mediant inequality of the element matrix: a constant) and the coarsest dense matrix all
   come from its local matrices.
-- **Safeguard:** at construction the rule's operator at spacing h with the fine λ, μ is compared with
-  the caller's operator on a random vector, which catches a wrong spacing, element or field.
+- **Safeguard:** at construction and at every `setup()` the rule's operator at spacing h with the
+  fine λ, μ is compared with the caller's operator on a random vector, which catches a wrong spacing,
+  element or field, and fields that a material update left behind.
 - **MPI:** the material of the last distributed level is gathered on rank 0, which averages it down its
   serial tail.
 - **Trade-off** (CH3D, contrast 1e4, 128³, float32, laptop GPU): 14 instead of 12 CG iterations, a
@@ -182,9 +184,19 @@ The [homogenization example](examples.md#homogenization) runs it with
   Gershgorin one is usually the tighter there.
 - **Without local structure:** the operator is a black box, and the fine level's Gershgorin bound comes
   from probed entries, which costs one more probing pass.
-- **Safeguards:**
-  - At construction, the operator is compared with Σ s_k K_k on random patches. A mismatch raises.
-  - Every `setup()` checks s ≥ 0 globally. A negative scale raises.
+- **Safeguards:** the bound is guaranteed only while the declared state agrees with the operator.
+  - At construction, the operator is compared with Σ s_k K_k on random patches (on ranks whose
+    subdomain is at least 7 nodes wide). A mismatch raises.
+  - Every `setup()` checks globally that the scales are finite, ≥ 0 and not all zero.
+  - Every `setup()` applies the operator once to a new vector x and requires that A x is finite, that
+    it equals Σ s_k K_k x at 1024 random nodes per rank (other ones every time, any subdomain size),
+    that the coarsening rule's material reproduces it, and that `operator_single` does to 1e-4. A
+    material update that leaves the scales, the rule's fields or the float32 material behind raises
+    here instead of giving an indefinite cycle.
+  - This check costs one to three fine applies: 0.5–13 % of a Galerkin setup, but 0.6–3 times a
+    whole setup with re-discretised levels (2D 256², 3D 64³, CPU and laptop GPU). In a float32 cycle
+    with `operator_single` it also needs two transient double vectors, three with a rule.
+    `check_at_setup=False` skips it; the test of the scales stays.
   - Eigenvalue estimates are used only in the tests, to check the bounds.
 
 ### Coarsest level, precision, MPI, GPU
@@ -220,12 +232,16 @@ Per fine voxel, 3D elasticity:
 
 A setup needs about 47 B/voxel beyond these fields (the double fine diagonal, the RAP block; 64³), and
 the safeguard's two check vectors are freed after construction. With re-discretised coarse levels the
-level stencils are replaced by λ_l, μ_l (about 1 B/voxel in total).
+level stencils are replaced by λ_l, μ_l (about 1 B/voxel in total). The check of every setup works in
+the fine level's own vectors in a float64 cycle; in a float32 cycle with `operator_single` its
+transient double vectors raise the setup's peak to 53 B/voxel (Galerkin) or 79 instead of 31 B/voxel
+(re-discretised; 64³).
 
 Setup per material update:
 - 192 fine applies of the probing (3D, power-of-two grids);
 - RAP;
 - the bounds;
+- the consistency check (one to three fine applies);
 - the coarsest pseudo-inverse;
 - once per hierarchy, c_l.
 

@@ -472,8 +472,10 @@ class ScaledLocalMatrices:
     pixel attains it.
 
     Safeguards: :meth:`check_operator` compares the operator with the local
-    sum on random patches (the multigrid calls it once, at construction), and
-    :meth:`check_nonnegative` checks ``s ≥ 0`` (at every setup).
+    sum on random patches (the multigrid calls it once, at construction);
+    at every setup :meth:`check_nonnegative` checks that the scales are
+    finite, ``≥ 0`` and not all zero, and :meth:`node_mismatch` compares the
+    operator with the local sum at random nodes.
 
     Parameters
     ----------
@@ -602,15 +604,70 @@ class ScaledLocalMatrices:
     # -- safeguards ----------------------------------------------------------
 
     def check_nonnegative(self, communicator=None):
-        """Raise unless every ``s_k ≥ 0`` (global minimum)."""
+        """Raise unless every ``s_k`` is finite and ``≥ 0`` and some
+        ``s_k > 0`` (global extrema, one reduction)."""
         values = self.scale_values()
-        local = float(values.min()) if values.size else np.inf
+        # (minimum, -maximum, all finite): reduced together by a minimum. A
+        # NaN is kept out of the reduction, whose result for it is undefined.
+        local = np.array([np.inf, np.inf, 1.0])
+        if values.size:
+            if bool(_array_module(self.scales).isfinite(values).all()):
+                local[:2] = float(values.min()), -float(values.max())
+            else:
+                local[2] = 0.0
         if communicator is not None:
-            local = float(communicator.min(local))
-        if not local >= 0.0:
+            local = _to_host(communicator.min(local))
+        if not local[2]:
+            raise ValueError("the material scales must be finite; they "
+                             "contain NaN or inf")
+        if not local[0] >= 0.0:
             raise ValueError(
                 f"the material scales must be >= 0 everywhere for the "
-                f"multigrid's smoother bound to hold; the minimum is {local}")
+                f"multigrid's smoother bound to hold; the minimum is "
+                f"{local[0]}")
+        if not -local[1] > 0.0:
+            raise ValueError("the material scales are all zero: the operator "
+                             "they describe is zero")
+
+    def node_mismatch(self, x, y, nodes):
+        """The largest relative difference between ``y = A x`` and
+        ``Σ s_k K_k x`` at the interior nodes ``nodes`` (one index array per
+        axis) of this rank; ``inf`` if it is not finite.
+
+        Node ``n`` is corner ``a`` of the pixels ``n - a``: their scales and
+        the values of ``x`` on their corners are read through the ghosts,
+        which must be exchanged (any subdomain size will do). Relative to
+        the sum of the absolute contributions at the node, so that a wrong
+        scale in a soft region counts as much as one in a stiff region.
+        Everything stays on the fields' device."""
+        dim = self._dim()
+        nc = self.matrices.shape[1] // 2 ** dim
+        xp = _array_module(x)
+        nodes = tuple(xp.asarray(n) for n in nodes)
+        g_x, g_s = _ghosts_left(x), _ghosts_left(self.scales)
+        values = x.sg[:, 0]
+        with_ghosts = self.scales.sg
+        scales = with_ghosts.reshape((-1,) + tuple(with_ghosts.shape[-dim:]))
+        expected = xp.zeros((nc, len(nodes[0])))
+        magnitude = xp.zeros_like(expected)
+        corners = _corner_index(dim)
+        for a, corner_a in enumerate(corners):
+            s = scales[(slice(None),) + tuple(
+                n - c + g for n, c, g in zip(nodes, corner_a, g_s))]
+            for b, corner_b in enumerate(corners):
+                v = values[(slice(None),) + tuple(
+                    n - ca + cb + g for n, ca, cb, g
+                    in zip(nodes, corner_a, corner_b, g_x))]
+                for k in range(self.nb_families):
+                    block = xp.asarray(self.matrices[
+                        k, a * nc:(a + 1) * nc, b * nc:(b + 1) * nc])
+                    expected += s[k] * (block @ v)
+                    magnitude += xp.abs(s[k]) * (xp.abs(block) @ xp.abs(v))
+        got = y.s[:, 0][(slice(None),) + nodes]
+        error = xp.abs(got - expected) / xp.maximum(
+            xp.maximum(magnitude, xp.abs(got)), 1e-300)
+        worst = float(error.max()) if error.size else 0.0
+        return worst if np.isfinite(worst) else np.inf
 
     def apply_local(self, x, pixels):
         """``Σ_{p ∈ pixels} s_k(p) K_k x`` for a host array ``x`` of interior
@@ -640,7 +697,9 @@ class ScaledLocalMatrices:
         equal ``Σ s_k K_k x`` from the ``4^d`` pixels touching the patch, and
         vanish elsewhere. Serial runs, or ranks whose subdomain is at least 7
         nodes wide (the patch then does not reach the ghosts), check;
-        the verdict is collective.
+        the verdict is collective. Ranks with smaller subdomains compare
+        nothing here: there the comparison at nodes of the multigrid's every
+        setup (:meth:`node_mismatch`) is the only one.
         """
         comm = _communicator(decomposition, communicator)
         try:
@@ -688,13 +747,16 @@ class ScaledLocalMatrices:
                       for off in itertools.product((-2, -1, 0, 1), repeat=dim)]
             expected = self.apply_local(values, pixels)
             scale = max(float(np.abs(expected).max()), 1e-300)
-            worst = max(worst, float(np.abs(got - expected).max()) / scale)
+            error = float(np.abs(got - expected).max()) / scale
+            # a NaN compares false with everything: max() would drop it
+            worst = max(worst, error if np.isfinite(error) else np.inf)
         worst = float(comm.max(worst))
-        if worst > rtol:
+        if not worst <= rtol:
             raise ValueError(
                 "the operator is not Σ_pixels s_k K_k with the given local "
                 f"matrices and scales (relative mismatch {worst:.2e} on a "
-                "random patch). The constant smoother bound would not be "
+                "random patch; inf: not finite). The constant smoother "
+                "bound would not be "
                 "valid; pass local_matrices=None for the bound computed from "
                 "the operator's entries.")
         return worst
@@ -924,8 +986,8 @@ class MultigridPreconditioner(Preconditioner):
     * With ``local_matrices`` (:class:`ScaledLocalMatrices`, i.e.
       ``A = Σ s_k K_k`` with fixed ``K_k`` and ``s_k ≥ 0``): ``b_l = c_l``, a
       constant per level, independent of the material, computed once. The
-      structure is checked against the operator at construction and
-      ``s ≥ 0`` at every :meth:`setup`.
+      structure is checked against the operator at construction and, with
+      the scales' sign and finiteness, at every :meth:`setup`.
     * Otherwise, and on levels deeper than ``ScaledLocalMatrices.MAX_ATOMS``
       allows: ``b_l = max_i Σ_j |a_ij|/√(a_ii a_jj)`` (Gershgorin) from the
       explicit entries, recomputed at every setup. On the fine level the
@@ -991,6 +1053,15 @@ class MultigridPreconditioner(Preconditioner):
     coarsening : "galerkin" or a coarsening rule
         How the coarse operators are made (see above). Default
         ``"galerkin"``.
+    check_at_setup : bool
+        Whether every :meth:`setup` compares what the caller declared with
+        the operator (see :meth:`check_consistency`): the smoother's bound is
+        only guaranteed while they agree, and in an optimisation loop the
+        material changes at every setup. It costs one to three fine operator
+        applies: a few percent of a Galerkin setup in 3D, but more than a
+        whole setup with a coarsening rule. In a float32 cycle with
+        ``operator_single`` it needs two or three transient double vectors.
+        Default True; the scales' sign is checked regardless.
     """
 
     def __init__(self, operator, decomposition, nb_components,
@@ -998,7 +1069,7 @@ class MultigridPreconditioner(Preconditioner):
                  n_coarsest=4, n_agglomerate=16, precision="double",
                  operator_single=None, communicator=None, timer=None,
                  name="mg", coarsening="galerkin",
-                 max_coarsest_unknowns=4096):
+                 max_coarsest_unknowns=4096, check_at_setup=True):
         if precision not in ("double", "single"):
             raise ValueError(f"precision must be 'double' or 'single', got "
                              f"{precision!r}")
@@ -1012,6 +1083,8 @@ class MultigridPreconditioner(Preconditioner):
         self.n_coarsest = int(n_coarsest)
         self.n_agglomerate = int(n_agglomerate)
         self.max_coarsest_unknowns = int(max_coarsest_unknowns)
+        self.check_at_setup = bool(check_at_setup)
+        self._nb_checks = 0
         self.precision = precision
         self._timer = timer
         self._name = name
@@ -1162,6 +1235,9 @@ class MultigridPreconditioner(Preconditioner):
         used only by the setup are freed at its end."""
         if self.local_matrices is not None:
             self.local_matrices.check_nonnegative(self.comm)
+        if self.check_at_setup:
+            with self._timed("setup: check"):
+                self.check_consistency()
         if self.coarsening is not None:
             self._setup_rediscretised()
             return
@@ -1201,6 +1277,105 @@ class MultigridPreconditioner(Preconditioner):
             for field_name in ("dinv", "r", "d", "t"):
                 setup_fine.pop(field_name)
         self._free_probe_fields()
+
+    def check_consistency(self, rtol=1e-8, rtol_single=1e-4, nb_nodes=1024):
+        """Raise unless what the caller declared still agrees with the
+        operator; :meth:`setup` calls it unless ``check_at_setup=False``.
+
+        The double operator is applied once to a vector ``x`` that differs
+        from call to call, ``y = A x``. Then
+
+        * ``y`` must be finite (a NaN or inf anywhere in the material);
+        * with ``local_matrices``: ``y = Σ s_k K_k x`` at ``nb_nodes`` random
+          nodes per rank, other ones at every call
+          (:meth:`ScaledLocalMatrices.node_mismatch`, relative ``rtol``);
+        * with a coarsening rule: its level-0 operator, i.e. its material
+          fields, gives ``y`` (largest difference ``rtol`` of ``max |y|``);
+        * with ``operator_single``: it gives ``y`` to ``rtol_single``.
+
+        One reduction; every rank raises. In a double cycle the vectors are
+        the fine level's own work vectors, else transient fields."""
+        fine, nc = self.levels[0], self.nb_components
+        decomposition, rule = self.decomposition, self.coarsening
+        lm = self.local_matrices
+        self._nb_checks += 1
+        own = fine.dtype == np.float64
+        names = ["d", "t", "r"] if own else [
+            "check-x", "check-y", "check-z"][:3 if rule is not None else 2]
+        # (non-finite, |y|, nodes, rule, single): local maxima
+        local = np.zeros(5)
+        try:
+            x, y = (_real_field(decomposition, f"{self._name}-{n}", nc)
+                    if not own else fine.vector(n) for n in names[:2])
+            xp = _array_module(x)
+            self._fill_check_vector(x, self._nb_checks)
+            self.operator(x, y)
+            local[1] = float(xp.abs(y.s).max()) if y.s.size else 0.0
+            local[0] = not np.isfinite(local[1])
+            if lm is not None and x.s.size:
+                decomposition.communicate_ghosts(lm.scales)
+                rng = np.random.default_rng([self._nb_checks, self.comm.rank])
+                local[2] = lm.node_mismatch(x, y, tuple(
+                    rng.integers(0, n, nb_nodes) for n in x.s.shape[2:]))
+            if self._own_fine_vectors:
+                _copy_cast(x, fine.d)
+                fine.operator(fine.d, fine.t)
+                local[4] = float(xp.abs(fine.t.s - y.s).max()) \
+                    if y.s.size else 0.0
+            if rule is not None:
+                z = (_real_field(decomposition, f"{self._name}-{names[2]}",
+                                 nc) if not own else fine.vector(names[2]))
+                rule.apply_fine(x, z)
+                local[3] = float(xp.abs(z.s - y.s).max()) if y.s.size else 0.0
+        finally:
+            if not own:
+                collection = _collection(decomposition)
+                for n in names:
+                    if collection.field_exists(f"{self._name}-{n}"):
+                        collection.pop_field(f"{self._name}-{n}")
+        # a NaN is kept out of the reduction (its result is undefined)
+        local[~np.isfinite(local)] = np.inf
+        not_finite, scale, nodes, coarsening, single = _to_host(
+            self.comm.max(local))
+        if not_finite or not scale < np.inf:
+            raise ValueError(
+                "the operator applied to a finite vector is not finite: its "
+                "material contains NaN or inf")
+        if not nodes <= rtol:
+            raise ValueError(
+                "the operator is not Σ_pixels s_k K_k with the scales of "
+                f"local_matrices (relative mismatch {nodes:.2e} at a node): "
+                "were the scales updated with the material? The constant "
+                "smoother bound would not be valid.")
+        if not coarsening <= rtol * scale:
+            raise ValueError(
+                "the coarsening rule does not reproduce the operator "
+                f"(relative mismatch {coarsening / max(scale, 1e-300):.2e}): "
+                "were its (lambda, mu) fields updated with the material?")
+        if not single <= rtol_single * scale:
+            raise ValueError(
+                "operator_single does not agree with operator (relative "
+                f"mismatch {single / max(scale, 1e-300):.2e}): were its "
+                "float32 material fields updated with the material?")
+
+    def _fill_check_vector(self, x, seed):
+        """``x_i(n) = Σ_α r_iα[n_α]`` with random ``r_iα`` per component and
+        axis, in the global index (the same vector for every decomposition):
+        no zero strain anywhere, and made from 1D arrays alone."""
+        rng = np.random.default_rng(seed)
+        xp = _array_module(x)
+        dim, pts = self.dim, self.levels[0].nb_grid_pts
+        location = tuple(int(o) for o in
+                         self.decomposition.subdomain_locations)
+        local = tuple(x.s.shape[2:])
+        for i in range(self.nb_components):
+            total = xp.zeros(local)
+            for a in range(dim):
+                shape = [1] * dim
+                shape[a] = local[a]
+                total += xp.asarray(rng.standard_normal(pts[a])[
+                    location[a]:location[a] + local[a]]).reshape(shape)
+            x.s[i, 0][...] = total
 
     def _fine_setup_level(self):
         """The double-precision fine level of the setup and its diagonal

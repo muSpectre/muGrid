@@ -104,3 +104,40 @@ def test_too_large_coarsest_grid_is_refused_on_every_rank(comm):
     with pytest.raises(ValueError, match=r"\(20, 20, 5\).*max_coarsest"):
         MultigridPreconditioner(lambda x, y: None, d, 3, communicator=comm,
                                 max_coarsest_unknowns=4096)
+
+
+def test_setup_check_reaches_small_subdomains(comm):
+    """Subdomains under 7 nodes per axis have no room for a patch of the
+    construction-time comparison, which then compares nothing: wrong local
+    matrices pass it. The comparison at nodes of every setup reads through
+    the ghosts and refuses them, on every rank."""
+    from muGrid.Multigrid import MultigridPreconditioner, ScaledLocalMatrices
+    from python_heterogeneous_multigrid_tests import LAMBDA_0, MU_0
+
+    power_of_two_ranks(comm)
+    n = (8, 8)
+    problem = FusedProblem(n, comm=comm)
+    problem.set_scale(phase_field(n, 1e2))
+    wrong = ScaledLocalMatrices(1.1 * ScaledLocalMatrices.isotropic_stiffness(
+        problem.op, LAMBDA_0, MU_0, problem.scale).matrices, problem.scale)
+    with pytest.raises(ValueError, match="not Σ_pixels"):
+        mg = MultigridPreconditioner(problem.apply, problem.decomposition, 2,
+                                     local_matrices=wrong, communicator=comm)
+        mg.setup()
+
+
+def test_setup_check_is_collective(comm):
+    """Scales left behind in one corner of the grid: every rank raises (one
+    reduction), also those whose own part agrees."""
+    n = (32, 32)
+    problem = FusedProblem(n, comm=comm)
+    scale = phase_field(n, 1e2)
+    problem.set_scale(scale)
+    problem.mg.setup()
+    changed = scale.copy()
+    changed[:4, :4] *= 2.0
+    problem.set_scale(changed)
+    put(problem.scale.s[0], scale[problem.window])
+    problem.decomposition.communicate_ghosts(problem.scale)
+    with pytest.raises(ValueError, match="scales of local_matrices"):
+        problem.mg.check_consistency(nb_nodes=4096)
