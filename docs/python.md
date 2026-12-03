@@ -776,6 +776,31 @@ raised, and the best iterate remains in `x`. A start with a non-finite
 objective raises `ValueError`, an equality that cannot be met within the
 bounds `RuntimeError`.
 
+### Trust-region Newton-CG
+
+`tr_newton_bounded` solves the box-constrained problem with Hessian-vector
+products: Steihaug-Toint truncated conjugate gradients on the free variables,
+a projected trial step and the usual update of the radius. It is the
+algorithm of NuMPI's `tr_newton_bounded` on fields.
+
+```python
+from muGrid.Optimize import tr_newton_bounded
+
+def hessp(x, v, Hv):
+    """Write the Hessian at the field x applied to the field v into Hv."""
+    ...
+
+result = tr_newton_bounded(comm, fc, fun, x, hessp, lower=0.0, upper=1.0,
+                           gtol=1e-6)
+```
+
+`fun`, `x` and the bounds are those of `l_bfgs_subspace`. With
+`hessp_tol=True` the Hessian is called as `hessp(x, v, Hv, tol=...)` with the
+forcing tolerance of the subproblem, for Hessians applied by an inner solve.
+The result is an `OptimizeResult` with, in addition, `nb_hessp` and the
+histories of the radius and of the ratio of actual to predicted reduction.
+The 11 work fields are named `trn-work...`.
+
 ## Linear algebra
 
 `muGrid.linalg` provides ghost-aware BLAS-1 kernels on fields (`vecdot`,
