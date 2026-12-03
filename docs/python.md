@@ -679,7 +679,8 @@ conjugate_gradients_energy(comm, fc, b, x, hessp, prec=None, rtol=1e-6,
 Preconditioned CG stopped on the energy-norm error instead of the residual:
 the solve ends when an estimate of
 $\|\mathbf{x} - \mathbf{x}_k\|_\mathbf{A}$ falls below
-$\mathrm{rtol}\,\|\mathbf{x}\|_\mathbf{A}$. The energy error is what CG
+$\mathrm{rtol}\,\|\mathbf{x}\|_\mathbf{A}$, with $\mathbf{x}$ the solution of
+$\mathbf{A}\mathbf{x} = \mathbf{b}$. The energy error is what CG
 minimises and what matters when the solution enters an energy, such as a
 homogenised stiffness or a compliance; the residual can differ from it by
 orders of magnitude, depending on the conditioning.
@@ -692,19 +693,32 @@ few iterations later; the delay is chosen adaptively from the same scalars
 `conjugate_gradients`, each iteration has one global reduction less and the
 solve one operator product less.
 
-The energy of the solution is taken as
-$\mathbf{x}_0^T\mathbf{A}\mathbf{x}_0$ for a warm start, which should
-therefore be close to the solution, and as the estimate of
-$\|\mathbf{x} - \mathbf{x}_0\|_\mathbf{A}^2$ for the start
-$\mathbf{x}_0 = \mathbf{0}$.
+The tolerance is relative to the energy norm of the solution for any start
+vector $\mathbf{x}_0$. With
+$\mathbf{r}_0 = \mathbf{b} - \mathbf{A}\mathbf{x}_0$,
+
+$$
+\|\mathbf{x}\|_\mathbf{A}^2 = \mathbf{x}_0^T\mathbf{A}\mathbf{x}_0
++ 2\,\mathbf{x}_0^T\mathbf{r}_0
++ \|\mathbf{x} - \mathbf{x}_0\|_\mathbf{A}^2 ,
+$$
+
+and the last term is the sum of all CG steps, taken as far as it is known.
+This is a lower estimate of the energy of the solution, so the test is never
+looser than stated. The first two terms cancel against the third when the
+start vector has a much larger energy than the solution; the energy is then
+known to about $\varepsilon\,\|\mathbf{x}_0\|_\mathbf{A}^2 /
+\|\mathbf{x}\|_\mathbf{A}^2$ only ($\varepsilon$: round-off of the working
+precision). A system with $\mathbf{b} = \mathbf{0}$ cannot meet a relative
+tolerance from a nonzero start.
 
 | Parameter | Description |
 |-----------|-------------|
 | `comm`, `fc`, `b`, `x`, `hessp`, `prec`, `maxiter`, `timer` | As for `conjugate_gradients`. The work fields' names start with `cg-energy-work`. |
-| `rtol` | Relative energy error at which the solve stops. Default `1e-6`. |
+| `rtol` | Energy-norm error, relative to the energy norm of the solution, at which the solve stops. Default `1e-6`. |
 | `d_min` | Minimal number of CG steps in an error estimate. Default `0`: the adaptive rule alone. A larger value guards against stopping in a phase of stagnation. |
 | `tau` | Targeted relative underestimation of the squared error, between 0 and 1. Default `0.25`. |
-| `callback` | `callback(iteration, state)`; `state` holds `x`, `r`, `p`, `z`, `rz`, and `energy_error_sq`, `energy_error_iteration`, `energy_sq`: the latest estimate (`None` before the first), the iterate it belongs to and the squared energy it is compared with. |
+| `callback` | `callback(iteration, state)`; `state` holds `x`, `r`, `p`, `z`, `rz`, and `energy_error_sq`, `energy_error_iteration`, `energy_sq`: the latest estimate (`None` before the first), the iterate it belongs to and the squared energy it is compared with (the current lower estimate of $\|\mathbf{x}\|_\mathbf{A}^2$). |
 
 Returns `x`. Raises `ConvergenceError` at `maxiter` and for an operator or
 preconditioner that is not positive definite. The estimator is also available

@@ -29,7 +29,9 @@ serial_only = pytest.mark.skipif(
 # ---------------------------------------------------------------------------
 # Reference: the algorithm as it is written in the muFFTTO solver the muGrid
 # one is ported from, on plain numpy vectors. It keeps the delay counter of
-# that code, which muGrid replaces by an equivalent count of steps.
+# that code, which muGrid replaces by an equivalent count of steps. The
+# energy the estimate is compared with is that of the solution for any start
+# vector, as in muGrid; the muFFTTO solver takes x_0^T A x_0 for a warm start.
 # ---------------------------------------------------------------------------
 
 
@@ -78,8 +80,9 @@ def reference_cg(matvec, prec, b, x0, rtol, estimator, maxiter=10000):
     (iterate the estimate belongs to, estimate) and all iterates."""
     x = x0.copy()
     Ax = matvec(x)
-    start_energy_sq = float(x @ Ax)
     r = b - Ax
+    # |x|_A^2 = x_0^T A x_0 + 2 x_0^T r_0 + |x - x_0|_A^2
+    energy_offset = float(x @ Ax) + 2.0 * float(x @ r)
     z = prec(r)
     p = z.copy()
     rz = float(r @ z)
@@ -96,9 +99,7 @@ def reference_cg(matvec, prec, b, x0, rtol, estimator, maxiter=10000):
         rz = next_rz
         iterates.append(x.copy())
         history.append(estimator.error_sq)
-        energy_sq = (
-            start_energy_sq if start_energy_sq > 0 else estimator.tails[0]
-        )
+        energy_sq = energy_offset + estimator.tails[0]
         if (
             estimator.error_sq is not None
             and estimator.error_sq < rtol**2 * energy_sq
@@ -299,6 +300,75 @@ def test_requested_energy_accuracy_is_reached(warm_start):
     assert energy_error <= 1.5 * rtol * energy
     # and not wastefully far below it
     assert energy_error >= 1e-3 * rtol * energy
+
+
+@serial_only
+@pytest.mark.parametrize("preconditioned", [False, True])
+@pytest.mark.parametrize(
+    "start", ["zero", "hundredfold", "tiny", "near", "orthogonal"]
+)
+def test_tolerance_is_relative_to_the_solution_for_any_start(
+    start, preconditioned
+):
+    """`rtol` refers to the energy norm of the solution, whatever the start
+    vector: the true energy error of the result, from a direct solve, is
+    below rtol times the true energy of the solution (up to the
+    underestimation the rule allows) and not far below it, and the energy
+    the solver compares with is the true one."""
+    n = 200
+    A = spd_matrix(n, 1e4, seed=4)
+    rng = np.random.default_rng(5)
+    b = rng.standard_normal(n) @ A
+    exact = np.linalg.solve(A, b)
+    energy = np.sqrt(exact @ A @ exact)
+    noise = rng.standard_normal(n)
+    x0 = {
+        "zero": np.zeros(n),
+        # far from the solution and a hundred times its energy norm
+        "hundredfold": 100 * exact,
+        # not zero, but with a negligible energy
+        "tiny": 1e-8 * noise,
+        # a perturbed solution, as in a sequence of similar solves
+        "near": exact * (1 + 1e-3 * noise),
+        # as large as the solution and A-orthogonal to it
+        "orthogonal": (noise - (noise @ b) / energy**2 * exact)
+        * energy / np.sqrt(noise @ A @ noise),
+    }[start]
+    rtol = 1e-6
+    fc, rhs, solution, hessp, jacobi, _ = dense_problem(A, b, x0)
+    energies_sq = []
+    conjugate_gradients_energy(
+        Communicator(), fc, rhs, solution, hessp,
+        prec=jacobi if preconditioned else None, rtol=rtol, maxiter=2000,
+        callback=lambda it, state: energies_sq.append(state["energy_sq"]),
+    )
+    error = solution.p - exact
+    energy_error = np.sqrt(error @ A @ error)
+    assert energy_error <= 1.5 * rtol * energy
+    # and not wastefully far below it
+    assert energy_error >= 1e-2 * rtol * energy
+    # the reference energy is a lower estimate that has converged
+    assert energies_sq[-1] == pytest.approx(energy**2, rel=1e-6)
+    assert energies_sq[-1] <= energy**2 * (1 + 1e-8)
+
+
+@serial_only
+def test_cold_start_compares_with_the_sum_of_the_steps():
+    """For the start x_0 = 0 the reference energy is the estimate of
+    |x - x_0|_A^2 alone: nothing is added to it."""
+    A = spd_matrix(100, 1e3, seed=8)
+    b = np.random.default_rng(9).standard_normal(100)
+    fc, rhs, solution, hessp, _, _ = dense_problem(A, b, np.zeros(100))
+    energies_sq = []
+    conjugate_gradients_energy(
+        Communicator(), fc, rhs, solution, hessp,
+        callback=lambda it, state: energies_sq.append(state["energy_sq"]),
+    )
+    assert energies_sq[0] == 0.0
+    assert all(a < b for a, b in zip(energies_sq, energies_sq[1:]))
+    exact = np.linalg.solve(A, b)
+    assert energies_sq[-1] == pytest.approx(exact @ A @ exact, rel=1e-10)
+    assert energies_sq[-1] <= exact @ A @ exact
 
 
 @serial_only

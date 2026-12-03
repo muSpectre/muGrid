@@ -731,15 +731,28 @@ def conjugate_gradients_energy(
 
         \\|x - x_\\ell\\|_A \\le \\mathrm{rtol}\\, \\|x\\|_A ,
 
-    where the left-hand side is the lower estimate of
+    where :math:`x` is the solution of :math:`A x = b`, whatever the start
+    vector :math:`x_0`. The left-hand side is the lower estimate of
     :class:`EnergyErrorEstimate` for an iterate :math:`\\ell` a few
-    iterations back, and the energy of the solution on the right is taken as
+    iterations back. The energy of the solution on the right follows from
+    the identity (:math:`r_0 = b - A x_0 = A (x - x_0)`)
 
-    - :math:`x_0^T A x_0` for a warm start: the start vector is assumed to be
-      close to the solution, as when it is the solution of a previous,
-      similar problem;
-    - the estimate of :math:`\\|x - x_0\\|_A^2` for the start
-      :math:`x_0 = 0`, where :math:`x - x_0` is the solution itself.
+    .. math::
+
+        \\|x\\|_A^2 = x_0^T A x_0 + 2\\, x_0^T r_0 + \\|x - x_0\\|_A^2 ,
+
+    with the last term replaced by its estimate, the sum of all steps made
+    so far. This is a lower estimate of :math:`\\|x\\|_A^2` that grows towards
+    it during the solve, so the test is, if anything, stricter than stated.
+    For the start :math:`x_0 = 0` it is the sum of the steps alone.
+
+    The first two terms cancel against the third when the start vector has a
+    much larger energy than the solution. The energy of the solution is then
+    known to a relative accuracy of about
+    :math:`\\varepsilon\\, \\|x_0\\|_A^2 / \\|x\\|_A^2` only, with
+    :math:`\\varepsilon` the round-off of the working precision; start from
+    zero in that case. A system with the solution :math:`x = 0` (that is
+    :math:`b = 0`) cannot meet a relative tolerance from a nonzero start.
 
     The energy error is the quantity CG minimises, and it is what matters
     when the solution enters an energy, e.g. a homogenised stiffness or a
@@ -776,7 +789,8 @@ def conjugate_gradients_energy(
         ``prec(input_field, output_field)`` writes :math:`z = M r` with M
         symmetric positive definite. Default: no preconditioner.
     rtol : float, optional
-        Relative energy error at which the solve stops. The default is 1e-6.
+        Energy-norm error, relative to the energy norm of the solution, at
+        which the solve stops. The default is 1e-6.
     d_min : int, optional
         Minimal number of steps in an error estimate, see
         :class:`EnergyErrorEstimate`. The default is 0.
@@ -797,7 +811,9 @@ def conjugate_gradients_energy(
         - "energy_error_sq": latest accepted estimate of
           :math:`\\|x - x_\\ell\\|_A^2`, or None before the first one
         - "energy_error_iteration": the iterate :math:`\\ell` it belongs to
-        - "energy_sq": the squared energy the estimate is compared with
+        - "energy_sq": the squared energy the estimate is compared with,
+          i.e. the current lower estimate of :math:`\\|x\\|_A^2` (it can be
+          negative in the first iterations of a warm start)
     timer : muGrid.Timer, optional
         Timer for the individual solver operations.
 
@@ -850,15 +866,22 @@ def conjugate_gradients_energy(
                 z = work.field("preconditioned-residual", b, dtype)
             Ap = work.field("hessian-product", b, dtype)
 
-            # The product A x_0 gives the initial residual and, with one
-            # more dot product, the energy of the start vector: the scale of
-            # the stopping test for a warm start.
+            # The product A x_0 gives the initial residual and, with two
+            # more dot products, what the energy of the solution x exceeds
+            # that of x - x_0 by:
+            #   |x|_A^2 = x_0^T A x_0 + 2 x_0^T r_0 + |x - x_0|_A^2.
+            # The last term is what the estimator sums up. Both dot products
+            # vanish for the start x_0 = 0.
             hessp(x, Ap)
             start_energy_sq = float(comm.sum(linalg.vecdot(x, Ap)))
             _reject_non_finite(start_energy_sq, "the start energy x^T A x",
                                0, dtype, solver)
             linalg.copy(b, r)
             linalg.axpy(-1.0, Ap, r)
+            start_work = float(comm.sum(linalg.vecdot(x, r)))
+            _reject_non_finite(start_work, "x^T r of the start vector", 0,
+                               dtype, solver)
+            energy_offset = start_energy_sq + 2.0 * start_work
 
             with timed("prec"):
                 prec(r, z)
@@ -868,7 +891,7 @@ def conjugate_gradients_energy(
             _reject_non_finite(rz, "r^T M r", 0, dtype, solver)
 
             if callback:
-                callback(0, state(rz, start_energy_sq))
+                callback(0, state(rz, energy_offset))
 
             # r^T M r = 0 for positive definite M means r = 0: the start
             # vector is the solution.
@@ -914,12 +937,9 @@ def conjugate_gradients_energy(
                 # alpha * rz; the estimator needs nothing else.
                 estimator.update(alpha, rz)
 
-                # Energy of the solution: of the start vector if there is
-                # one, otherwise of x - x_0 = x as estimated so far.
-                if start_energy_sq > 0.0:
-                    energy_sq = start_energy_sq
-                else:
-                    energy_sq = estimator.initial_error_sq
+                # Energy of the solution, with |x - x_0|_A^2 as estimated
+                # so far (for the start x_0 = 0 the offset is zero).
+                energy_sq = energy_offset + estimator.initial_error_sq
 
                 if callback:
                     with timed("callback"):
@@ -954,7 +974,7 @@ def conjugate_gradients_energy(
             "energy error "
             + ("not yet available" if estimate is None
                else f"{np.sqrt(estimate):.6e}")
-            + f", tolerance {rtol * np.sqrt(energy_sq):.6e})"
+            + f", tolerance {rtol * np.sqrt(max(energy_sq, 0.0)):.6e})"
         )
 
 

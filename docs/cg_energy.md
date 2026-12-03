@@ -5,7 +5,7 @@ energy norm of the error, ‖x − x_k‖_A, relative to the energy of the solut
 residual. In homogenization this is the error that enters the effective stiffness, so the solve stops
 when the quantity of interest is accurate, typically much earlier than a residual test of the same
 tolerance. The estimator follows muFFTTO's implementation, with which iterates and iteration counts
-agree exactly.
+agree exactly for the start x₀ = 0. For a warm start the reference energy differs (see below).
 
 ## What it computes
 
@@ -20,12 +20,24 @@ CG minimises the energy norm of the error, and its steps are A-orthogonal, so
   (`findS` in muFFTTO) and τ = 0.25. The rule aims at an estimate of at least 1 − τ times the true
   squared error. That is a heuristic; only "never above the true error" is certain.
   `d_min` is a lower limit on the delay.
-- Stop when `estimate ≤ rtol² · E`, where E is the energy of the solution:
-  - warm start (x₀ ≠ 0): E = (x₀, A x₀). The product A x₀ is needed for r₀ anyway, so this costs one
-    dot product.
-  - cold start (x₀ = 0): E = the current estimate of ‖x − x₀‖²_A = Σ_{j ≥ 0} Δ_j.
+- Stop when `estimate < rtol² · E`, where E is the squared energy norm ‖x‖²_A of the solution x of
+  A x = b, for any start vector. With r₀ = b − A x₀ = A (x − x₀),
 
-  These are exactly the two cases of muFFTTO's `energy_stop_kwargs`.
+      ‖x‖²_A = (x₀, A x₀) + 2 (x₀, r₀) + ‖x − x₀‖²_A,
+
+  and the last term is the sum Σ_{j ≥ 0} Δ_j the estimator accumulates anyway. E is this expression
+  with the sum as far as it is known: a lower estimate of ‖x‖²_A that grows towards it, so the test is
+  never looser than stated. The product A x₀ is needed for r₀ anyway; the cost is two dot products at
+  the start.
+  - cold start (x₀ = 0): both dot products vanish and E = Σ_{j ≥ 0} Δ_j, as in muFFTTO.
+  - warm start: muFFTTO's `energy_stop_kwargs` takes E = (x₀, A x₀) instead. That is the energy of the
+    start vector, not of the solution. With x₀ = 100 x the solve stopped at a true relative error of
+    3.7e-5 for rtol 1e-6, and with a start vector of negligible energy it ran to an error of 1e-14.
+  - Round-off: the first two terms cancel against the third when ‖x₀‖_A ≫ ‖x‖_A, which leaves E with
+    a relative error of about ε ‖x₀‖²_A / ‖x‖²_A (ε: round-off of the working precision). Start from
+    zero rather than from a vector many orders of magnitude too large.
+  - b = 0 with x₀ ≠ 0: the solution has no energy, a relative tolerance cannot be met and the solve
+    ends with `ConvergenceError` at `maxiter`.
 
 ## API
 
@@ -69,11 +81,12 @@ Alternatives considered:
 - One operator product less: no true-residual check at the end.
 - One reduction less per iteration: `|r|²` is not computed. Each iteration has two reductions,
   `pᵀAp` and `rᵀz`.
-- No `bᵀb`; one extra dot product `(x₀, A x₀)` at the start.
+- No `bᵀb`; two extra dot products, `(x₀, A x₀)` and `(x₀, r₀)`, at the start.
 - No temporaries: `linalg.copy / axpy / axpby / vecdot` on the work fields (3 without, 4 with a
   preconditioner).
 
-This is the operation count of muFFTTO's reference implementation `cg_energy.py`.
+Apart from the dot product `(x₀, r₀)`, this is the operation count of muFFTTO's reference
+implementation `cg_energy.py`.
 
 ## Details that follow the reference
 
@@ -82,6 +95,9 @@ This is the operation count of muFFTTO's reference implementation `cg_energy.py`
 - The estimator works on Python floats, identical on every rank, so MPI needs no further reductions.
 - Differences in behaviour, all on the side of muGrid's conventions: `maxiter` raises
   `ConvergenceError` (the reference returns silently), and non-finite scalars raise.
+- Difference in the stopping test: for a warm start the tolerance is relative to the energy of the
+  solution, not of the start vector (above). Iteration counts of warm starts therefore differ from
+  the reference unless the start vector has the energy of the solution.
 - float32: the scalars are accumulated in double. Past the attainable accuracy of float32 the
   recursive scalars no longer describe the true error; the docstring says so, and `rtol` below
   `FLOAT32_RTOL_FLOOR` warns as in `conjugate_gradients`.
@@ -107,18 +123,26 @@ muGrid / `cg_energy.py` / `conjugate_gradients_mugrid_experimental`:
 | Jacobi | cold | 187 / 187 / 187 | 187 / 187 / 187 |
 | Jacobi | warm | 163 / 163 / 163 | 164 / 164 / 164 |
 
-The solution is bitwise equal to that of `cg_energy.py` in all eight cases. It differs from the
+The warm rows were measured with the reference energy (x₀, A x₀) of muFFTTO, before the tolerance
+was made relative to the energy of the solution; they have not been measured again and no longer
+describe the present stopping test. The cold rows are unaffected: a cold start gives bitwise the
+same iterates and scalars as before.
+
+At the time of the measurement the
+solution was bitwise equal to that of `cg_energy.py` in all eight cases. It differed from the
 experimental solver's by 1e-15 with Jacobi and up to 1.5e-7 without (that solver uses numpy
 arithmetic for its updates; the unpreconditioned runs take about 400 iterations at contrast 1e4).
 
-**Tests** (`tests/python_cg_energy_tests.py`, 46):
+**Tests** (`tests/python_cg_energy_tests.py`):
 - the estimator equals the reference bookkeeping bit for bit;
 - the estimate never exceeds the true energy error; on a well-conditioned system it is at least half
   of it;
 - iterates, iteration counts and estimates equal a dense reference CG, cold and warm, with and
   without Jacobi, `d_min` 0 and 10; one operator and one preconditioner product per iteration plus
   one each at the start;
-- the true energy error of the result is below 1.5 · rtol · ‖x‖_A;
+- the true energy error of the result, from a direct solve, is between 0.01 and 1.5 · rtol · ‖x‖_A
+  for the starts x₀ = 0, 100 x, a vector of negligible energy, a perturbed solution and a vector
+  A-orthogonal to the solution;
 - 1, 2 and 4 MPI ranks, CPU and GPU: the same iteration count as a serial numpy solve of the whole
   grid in float64; within 2 iterations in float32 (rtol 1e-4);
 - error paths: `maxiter`, indefinite operator, indefinite preconditioner, bad parameters.
