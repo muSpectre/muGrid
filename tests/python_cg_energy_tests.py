@@ -450,6 +450,25 @@ def test_indefinite_operator_raises():
 
 
 @serial_only
+@pytest.mark.parametrize("rtol", [1e-2, 1e-4])
+def test_start_vector_of_negative_energy_raises(rtol):
+    """An indefinite operator is reported when the start vector shows it
+    (x_0^T A x_0 < 0), also if the curvature along the search directions
+    stays positive until the stopping test is met."""
+    A = np.diag(np.concatenate([[-1e-6], np.linspace(1, 2, 49)]))
+    b = np.concatenate([[0.0], np.ones(49)])
+    x0 = np.zeros(50)
+    x0[0] = 1.0
+    fc, rhs, solution, hessp, _, counts = dense_problem(A, b, x0)
+    with pytest.raises(ConvergenceError, match="not positive definite"):
+        conjugate_gradients_energy(
+            Communicator(), fc, rhs, solution, hessp, rtol=rtol
+        )
+    assert counts["hessp"] == 1
+    np.testing.assert_array_equal(solution.p, x0)
+
+
+@serial_only
 def test_indefinite_preconditioner_raises():
     A = spd_matrix(50, 100.0)
     fc, rhs, solution, hessp, _, _ = dense_problem(

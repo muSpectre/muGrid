@@ -861,7 +861,8 @@ def conjugate_gradients_energy(
     ------
     ConvergenceError
         If the estimate does not fall below the tolerance within `maxiter`
-        iterations; if ``p^T A p`` or ``r^T M r`` is not positive, i.e. the
+        iterations; if ``p^T A p`` or ``r^T M r`` is not positive or the
+        energy ``x^T A x`` of the start vector is negative, i.e. the
         operator or the preconditioner is not positive definite; or if one
         of these scalars becomes NaN or infinite.
     """
@@ -911,6 +912,12 @@ def conjugate_gradients_energy(
             start_energy_sq = float(comm.sum(linalg.vecdot(x, Ap)))
             _reject_non_finite(start_energy_sq, "the start energy x^T A x",
                                0, dtype, solver)
+            if start_energy_sq < 0.0:
+                raise ConvergenceError(
+                    f"{solver}: the energy x^T A x = {start_energy_sq:.6e} "
+                    "of the start vector is negative; the operator is not "
+                    "positive definite."
+                )
             linalg.copy(b, r)
             linalg.axpy(-1.0, Ap, r)
             start_work = float(comm.sum(linalg.vecdot(x, r)))

@@ -59,7 +59,8 @@ def conjugate_gradients_energy(comm, fc, b, x, hessp, prec=None, rtol=1e-6, d_mi
 
 - Same calling convention as `conjugate_gradients`: fields, `hessp(x, y)`, `prec(r, z)`, work fields
   from `_WorkFields`, dtype taken from `b`, `ConvergenceError` at `maxiter` or for a non-positive
-  `pᵀAp` or `rᵀz`.
+  `pᵀAp` or `rᵀz`. A negative start energy `(x₀, A x₀)` raises as well: it shows an indefinite
+  operator that the curvature along the search directions may not reveal before the solve stops.
 - `callback(iteration, state)` gets `x, r, p, z, rz` and the new entries `energy_error_sq` (the
   estimate or None), `energy_error_iteration` and `energy_sq` (the squared energy it is compared with).
 
@@ -149,7 +150,8 @@ arithmetic for its updates; the unpreconditioned runs take about 400 iterations 
   meets the tolerance for the condition numbers 1e2 and 1e4;
 - 1, 2 and 4 MPI ranks, CPU and GPU: the same iteration count as a serial numpy solve of the whole
   grid in float64; within 2 iterations in float32 (rtol 1e-4);
-- error paths: `maxiter`, indefinite operator, indefinite preconditioner, bad parameters.
+- error paths: `maxiter` (also 0), indefinite operator (through the curvature and through the start
+  energy), indefinite preconditioner, bad parameters.
 
 **Speed** (GPU, 128³ scalar screened Poisson, Jacobi, best of 3):
 
