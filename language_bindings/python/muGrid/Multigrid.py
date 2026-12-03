@@ -970,6 +970,12 @@ class MultigridPreconditioner(Preconditioner):
         Smoothing interval ``[b/α, b]``.
     n_coarsest : int
         Coarsen while every axis stays even and at least this wide.
+    max_coarsest_unknowns : int
+        Most unknowns (nodes × components) the coarsest grid may have. It is
+        solved by a dense pseudo-inverse, whose setup takes about 40 n² bytes
+        and O(n³) operations for n unknowns: at the default 4096 about
+        0.7 GB and 10 s. A grid that stops coarsening above it (an axis with
+        an odd factor, or a thin one) is refused at construction.
     precision : {"double", "single"}
         Precision of the cycle (see above).
     operator_single : callable, optional
@@ -991,7 +997,8 @@ class MultigridPreconditioner(Preconditioner):
                  local_matrices=None, diagonal=None, degree=2, alpha=30.0,
                  n_coarsest=4, n_agglomerate=16, precision="double",
                  operator_single=None, communicator=None, timer=None,
-                 name="mg", coarsening="galerkin"):
+                 name="mg", coarsening="galerkin",
+                 max_coarsest_unknowns=4096):
         if precision not in ("double", "single"):
             raise ValueError(f"precision must be 'double' or 'single', got "
                              f"{precision!r}")
@@ -1004,6 +1011,7 @@ class MultigridPreconditioner(Preconditioner):
         self.alpha = float(alpha)
         self.n_coarsest = int(n_coarsest)
         self.n_agglomerate = int(n_agglomerate)
+        self.max_coarsest_unknowns = int(max_coarsest_unknowns)
         self.precision = precision
         self._timer = timer
         self._name = name
@@ -1019,6 +1027,8 @@ class MultigridPreconditioner(Preconditioner):
         self.dim = dim = len(nb_grid_pts)
         if self.n_coarsest < 3:
             raise ValueError("n_coarsest must be at least 3")
+        _check_coarsest_size(nb_grid_pts, nc, self.n_coarsest,
+                             self.max_coarsest_unknowns)
         self.layout = StencilLayout(dim, nc)
         self.transfer = GridTransfer(dim)
         dtype = np.float32 if precision == "single" else np.float64
@@ -1629,6 +1639,33 @@ class MultigridPreconditioner(Preconditioner):
 def _coarsenable(nb_grid_pts, n_coarsest):
     """Whether a grid can be halved with every axis staying >= n_coarsest."""
     return all(n % 2 == 0 and n // 2 >= n_coarsest for n in nb_grid_pts)
+
+
+def _check_coarsest_size(nb_grid_pts, nb_components, n_coarsest,
+                         max_unknowns):
+    """Raise if the coarsest grid of ``nb_grid_pts`` -- where the halving
+    stops, serial or distributed -- has more than ``max_unknowns`` unknowns:
+    its dense pseudo-inverse would not be affordable. A grid that cannot be
+    halved at all is left to the caller's own error."""
+    coarsest = tuple(nb_grid_pts)
+    while _coarsenable(coarsest, n_coarsest):
+        coarsest = tuple(n // 2 for n in coarsest)
+    unknowns = int(nb_components) * int(np.prod(coarsest, dtype=np.int64))
+    if coarsest == tuple(nb_grid_pts) or unknowns <= max_unknowns:
+        return
+    stopped = ", ".join(
+        f"axis {a} ({n} points: " + ("odd" if n % 2 else "too thin") + ")"
+        for a, n in enumerate(coarsest) if n % 2 or n // 2 < n_coarsest)
+    raise ValueError(
+        f"the grid {tuple(nb_grid_pts)} coarsens only down to {coarsest}: "
+        f"{unknowns} unknowns, more than max_coarsest_unknowns="
+        f"{max_unknowns}. The coarsest grid is solved by a dense "
+        f"pseudo-inverse, here a matrix of {unknowns ** 2 * 8 / 2 ** 30:.3g} "
+        "GiB and several times that to compute. Every axis is halved while "
+        f"all stay even and at least n_coarsest={n_coarsest} wide; this "
+        f"stopped at {stopped}. Use grid sizes with more factors of two on "
+        "every axis (e.g. 96 or 128 instead of 100), or pass a larger "
+        "max_coarsest_unknowns to accept the cost.")
 
 
 def _serial_communicator():

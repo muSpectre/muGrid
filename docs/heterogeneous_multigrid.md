@@ -75,6 +75,7 @@ conjugate_gradients(comm, decomposition.collection, b, x,
 | `diagonal` | optional `diagonal(field)` writing diag(A) (e.g. `IsotropicStiffnessOperator.assemble_diagonal`); default: from `local_matrices`, else probed |
 | `degree`, `alpha` | Chebyshev steps per smoothing (2) and interval [b/α, b] (30) |
 | `n_coarsest` | coarsen while every axis stays even and at least this wide (4) |
+| `max_coarsest_unknowns` | most unknowns (nodes × components) of the coarsest grid, which is solved densely (4096); a grid that stops coarsening above it is refused at construction |
 | `n_agglomerate` | MPI: grids of this size and coarser are gathered and solved on rank 0 (16) |
 | `precision` | `"double"` or `"single"`: the cycle runs in float32 between float64 CG vectors |
 | `operator_single` | the operator on float32 fields; with `"single"` the fine level then runs in float32 too |
@@ -297,7 +298,11 @@ Problem:
 
 - **Nodes:** one nodal point per pixel, with 1–3 components. The interpolation is multilinear; P1
   elements still get an exact Galerkin hierarchy for that interpolation, just not the P1-nested one.
-- **Grid sizes:** every axis must stay even down to the coarsest level.
+- **Grid sizes:** every axis must stay even down to the coarsest level. The halving stops at the first
+  odd or too thin axis, and that grid is solved by a dense pseudo-inverse: about 40 n² bytes and O(n³)
+  operations to set up for n unknowns (4096 unknowns: 0.7 GB, 10 s on a laptop). Grids that stop above
+  `max_coarsest_unknowns` are refused: 100³ stops at 25³ (46875 unknowns, a 16 GiB matrix), 256 × 256
+  × 8 at 128 × 128 × 4. Use sizes with enough factors of two (96, 128); there is no semi-coarsening.
 - **MPI:** every rank needs an even number of at least 4 nodes per axis on the levels it distributes.
 - **Setup cost:** the probing costs nc ∏ k_α fine applies at every material update. In float64 on GPUs
   with weak double throughput this dominates the setup. For the fused isotropic operator the

@@ -1300,3 +1300,32 @@ def test_rediscretised_setup_needs_little_memory(device):
     per_voxel = transient / np.prod(n)
     print(f"re-discretised setup transient {per_voxel:.1f} B/voxel")
     assert per_voxel < 40
+
+
+# --------------------------------------------------------------------------- #
+# Guards of the constructor and of the setup
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("nb_grid_pts, coarsest, unknowns, axis", [
+    ((52, 52, 52), (13, 13, 13), 6591, "axis 0 (13 points: odd)"),
+    ((64, 64, 8), (32, 32, 4), 12288, "axis 2 (4 points: too thin)")])
+def test_too_large_coarsest_grid_is_refused(nb_grid_pts, coarsest, unknowns,
+                                            axis):
+    """A grid that stops coarsening early would get a dense coarsest solve
+    of gigabytes: refused at construction, naming the grid, its coarsest
+    grid and the way to override."""
+    d = decomposition(nb_grid_pts)
+    with pytest.raises(ValueError) as error:
+        MultigridPreconditioner(lambda x, y: None, d, 3)
+    message = str(error.value)
+    for part in (str(nb_grid_pts), str(coarsest), f"{unknowns} unknowns",
+                 axis, "max_coarsest_unknowns=4096"):
+        assert part in message, (part, message)
+    # the override, and a grid just below the default limit (11^3 nodes)
+    mg = MultigridPreconditioner(lambda x, y: None, d, 3,
+                                 max_coarsest_unknowns=unknowns)
+    assert mg.levels[-1].nb_grid_pts == coarsest
+    mg = MultigridPreconditioner(lambda x, y: None,
+                                 decomposition((44, 44, 44)), 3)
+    assert mg.levels[-1].nb_grid_pts == (11, 11, 11)

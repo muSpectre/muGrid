@@ -91,3 +91,16 @@ def test_distributed_multigrid_on_a_small_grid(comm):
     if comm.size > 1:
         assert len(distributed.mg.levels) == 2
     assert iterations[0] == iterations[1]
+
+
+def test_too_large_coarsest_grid_is_refused_on_every_rank(comm):
+    """The limit on the coarsest grid is that of the whole hierarchy (rank
+    0's serial tail included) and is raised by every rank, before any
+    collective."""
+    from muGrid.Multigrid import MultigridPreconditioner
+    from python_heterogeneous_multigrid_tests import decomposition
+
+    d = decomposition((80, 80, 20), comm=comm)
+    with pytest.raises(ValueError, match=r"\(20, 20, 5\).*max_coarsest"):
+        MultigridPreconditioner(lambda x, y: None, d, 3, communicator=comm,
+                                max_coarsest_unknowns=4096)

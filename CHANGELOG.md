@@ -27,6 +27,8 @@ v1.7.0 (not yet released)
   a setup without probing (16x faster at 128^3) and no stored stencils, at a few more CG iterations
 - PERF: The multigrid setup keeps no double copies of the stencils and frees its check vectors:
   about 250 bytes per voxel less at the peak; its Jacobi step and casts run on contiguous buffers
+- API: The multigrid refuses a grid whose coarsest level would exceed 4096 unknowns (100^3 stops at
+  25^3: a dense solve of 16 GiB) instead of attempting it; the limit is a constructor argument
 - ENH: Nodal operator with its own symmetric 3^d stencil at every node, on host and device
 - ENH: The multigrid grid transfer (prolongation and restriction) runs on GPUs
 - BUG: The 3D isotropic stiffness operator on GPUs read material values past the end of their
