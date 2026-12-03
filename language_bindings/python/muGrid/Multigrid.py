@@ -965,9 +965,9 @@ class MultigridPreconditioner(Preconditioner):
         stiffness operator's ``assemble_diagonal``). Default: from
         ``local_matrices``, else probed.
     degree : int
-        Chebyshev steps per smoothing (2: the V(2, 2) cycle).
+        Chebyshev steps per smoothing (2: the V(2, 2) cycle), at least 1.
     alpha : float
-        Smoothing interval ``[b/α, b]``.
+        Smoothing interval ``[b/α, b]``; finite and greater than 1.
     n_coarsest : int
         Coarsen while every axis stays even and at least this wide.
     max_coarsest_unknowns : int
@@ -1027,6 +1027,14 @@ class MultigridPreconditioner(Preconditioner):
         self.dim = dim = len(nb_grid_pts)
         if self.n_coarsest < 3:
             raise ValueError("n_coarsest must be at least 3")
+        if self.degree < 1:
+            # without a step the smoother leaves its output as it found it
+            raise ValueError("degree must be at least 1 (Chebyshev steps "
+                             f"per smoothing), got {degree!r}")
+        if not (self.alpha > 1.0 and np.isfinite(self.alpha)):
+            raise ValueError("alpha must be finite and greater than 1 (the "
+                             f"smoothing interval is [b/alpha, b]), got "
+                             f"{alpha!r}")
         _check_coarsest_size(nb_grid_pts, nc, self.n_coarsest,
                              self.max_coarsest_unknowns)
         self.layout = StencilLayout(dim, nc)

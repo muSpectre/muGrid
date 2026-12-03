@@ -1329,3 +1329,19 @@ def test_too_large_coarsest_grid_is_refused(nb_grid_pts, coarsest, unknowns,
     mg = MultigridPreconditioner(lambda x, y: None,
                                  decomposition((44, 44, 44)), 3)
     assert mg.levels[-1].nb_grid_pts == (11, 11, 11)
+
+
+@pytest.mark.parametrize("kwargs, name", [
+    ({"degree": 0}, "degree"), ({"degree": -1}, "degree"),
+    ({"alpha": 1.0}, "alpha"), ({"alpha": 0.5}, "alpha"),
+    ({"alpha": float("nan")}, "alpha"), ({"alpha": float("inf")}, "alpha")])
+def test_degree_and_alpha_are_validated(kwargs, name):
+    """degree = 0 leaves the smoother's output as it found it (the cycle is
+    then no fixed operator) and alpha <= 1 divides by zero or reverses the
+    Chebyshev interval: refused at construction."""
+    d = decomposition((16, 16))
+    with pytest.raises(ValueError, match=f"{name} must be"):
+        MultigridPreconditioner(lambda x, y: None, d, 2, **kwargs)
+    mg = MultigridPreconditioner(lambda x, y: None, d, 2, degree=1,
+                                 alpha=1.5)
+    assert (mg.degree, mg.alpha) == (1, 1.5)

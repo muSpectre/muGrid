@@ -73,7 +73,7 @@ conjugate_gradients(comm, decomposition.collection, b, x,
 | `nb_components` | unknowns per node (1, 2 or 3), one nodal point per pixel |
 | `local_matrices` | a `ScaledLocalMatrices` (below); makes the smoother bound a constant per level. Without it the bound is computed from the operator's entries |
 | `diagonal` | optional `diagonal(field)` writing diag(A) (e.g. `IsotropicStiffnessOperator.assemble_diagonal`); default: from `local_matrices`, else probed |
-| `degree`, `alpha` | Chebyshev steps per smoothing (2) and interval [b/α, b] (30) |
+| `degree`, `alpha` | Chebyshev steps per smoothing (2, at least 1) and interval [b/α, b] (30, above 1) |
 | `n_coarsest` | coarsen while every axis stays even and at least this wide (4) |
 | `max_coarsest_unknowns` | most unknowns (nodes × components) of the coarsest grid, which is solved densely (4096); a grid that stops coarsening above it is refused at construction |
 | `n_agglomerate` | MPI: grids of this size and coarser are gathered and solved on rank 0 (16) |
