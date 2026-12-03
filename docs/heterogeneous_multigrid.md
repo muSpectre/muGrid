@@ -134,7 +134,7 @@ The [homogenization example](examples.md#homogenization) runs it with
   - Cost: nc ∏ k_α fine applies, k_α the colours of axis α. In 3D elasticity on power-of-two grids that
     is 3 · 4³ = 192.
 - **Deeper levels:** A_{l+1} = R A_l P is formed algebraically from the explicit stencils, accumulated
-  in double precision.
+  in double precision and stored in the cycle's precision.
 - **Storage:** the operator is symmetric, so a stencil stores the blocks of the 13 (3D) or 4 (2D)
   "positive" offsets plus the upper triangle of the centre block. That is 123 values per node in 3D
   elasticity. `muGrid.VariableStencilOperator` applies it (host and device kernels, float64 and
@@ -211,14 +211,26 @@ The [homogenization example](examples.md#homogenization) runs it with
 ### Coarsest level, precision, MPI, GPU
 
 - **Coarsest level:** a dense pseudo-inverse assembled from its stencil. The periodic operator is
-  singular; its constants are cut off.
-- **Single precision:**
-  - Stencils, work vectors and the pseudo-inverse are stored in float32. The stencils are measured
-    straight into them: a float32 fine level probes with its float32 operator (its entries are float32
-    values), RAP accumulates in double and rounds each entry once, the Gershgorin bound promotes to
-    double, and the coarsest matrix is factorised in double on the host.
-  - The pseudo-inverse cuts at 1e-5 instead of 1e-12 for a float32 coarsest stencil (also under a
-    double fine level), whose null space rounding leaves at about 1e-7.
+  singular; its constants are cut off: eigenvalues below 1e-12 of the largest one (1e-5 in a float32
+  cycle) are dropped.
+- **Single precision:** the setup of a float32 cycle is in mixed precision; no double copy of the
+  coarse operators is made.
+  - Stencils, work vectors and the pseudo-inverse are stored in float32, and the stencils are measured
+    straight into them.
+  - Probing: with `operator_single` the products R A₀ P e are formed in float32 throughout (probe,
+    prolongation, operator, restriction); without it in double, then rounded into the float32 stencil.
+  - Deeper levels: every R A P reads the float32 stencil above it, accumulates in double and rounds
+    each entry to float32 once per level.
+  - Diagonals and bounds are computed in double: from the double operator or the scales on the fine
+    level, from the float32 stencil entries on the coarse ones.
+  - The coarsest matrix is assembled and pseudo-inverted in double on the host, from its float32
+    stencil or, with re-discretised levels, from the float32 averaged material. The cut-off is 1e-5
+    whenever the coarse levels are float32 (also under a double fine level, and for the re-discretised
+    matrix, whose translations are null vectors to 1e-15).
+  - Measured (two-phase materials, 2D 64² and 3D 32³, contrasts 1e2–1e9, CPU and GPU): the same PCG
+    iteration counts as in double up to a contrast of 1e4, up to 12 % more for random soft voxels in
+    2D from 1e6 on, and no negative eigenvalue of the dense V-cycle (2D 32²). See
+    [Limitations](#limitations) for deep hierarchies and soft layers.
   - The Jacobi step and the float32 ↔ float64 casts run over whole contiguous buffers on a device.
 - **MPI:**
   - Levels are distributed with the fine level's subdivisions while every rank keeps an even number of
@@ -329,6 +341,22 @@ Problem:
   `max_coarsest_unknowns` are refused: 100³ stops at 25³ (46875 unknowns, a 16 GiB matrix), 256 × 256
   × 8 at 128 × 128 × 4. Use sizes with enough factors of two (96, 128); there is no semi-coarsening.
 - **MPI:** every rank needs an even number of at least 4 nodes per axis on the levels it distributes.
+- **Deep Galerkin hierarchies:** the coarsest Galerkin matrix should have the translations as exact
+  null vectors. Rounding in the chain of R A P products leaves them an eigenvalue that grows by about
+  4 per level relative to the largest one. 2D, homogeneous material, on a GPU: 9e-15 with 5 levels
+  (64²) and 2e-12 with 9 (1024²; 7e-13 on the CPU) in float64; 4e-6 with 5 levels and 2e-5 with 6
+  (128²) in float32 with `operator_single`. Past the cut-off of the pseudo-inverse it is inverted
+  instead of removed, and the V-cycle is indefinite on vectors with a mean. In float32 that starts at
+  128² and moved the PCG iteration counts by at most 1 up to 2048² (right-hand sides without a mean).
+  In float64 it starts at 1024² on the GPU and at 2048² on the CPU, where the inverse is huge and PCG
+  stopped with "rᵀMr is not positive" (GPU: 1024² with sharp inclusions of contrast 1e4; CPU and GPU:
+  2048² homogeneous). 3D on the GPU reaches 2e-13 (float64) and 1e-5 (float32) with 6 levels (128³),
+  both still under their cut-off; larger 3D grids were not run. Re-discretised levels are not
+  affected: their coarsest matrix is assembled, not accumulated.
+- **Soft layers in float32:** the float32 cut-off of 1e-5 also drops genuine modes softer than that
+  from the coarsest solve, with Galerkin and re-discretised levels alike. A stiff slab between two
+  soft layers that the coarsest grid resolves costs 33 instead of 14 PCG iterations at contrast 1e6
+  (2D 64²; 37 instead of 15 at 3D 32³); at 1e4 nothing is dropped.
 - **Setup cost:** the probing costs nc ∏ k_α fine applies at every material update. In float64 on GPUs
   with weak double throughput this dominates the setup. For the fused isotropic operator the
   re-discretised levels avoid it.

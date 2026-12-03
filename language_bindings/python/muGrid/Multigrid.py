@@ -317,8 +317,9 @@ def galerkin_rap(fine_stencil, fine_decomposition, coarse_stencil,
     is gathered into a work field (the transposed neighbour block for a
     mirrored ``s``), its ghosts exchanged, and its contributions added to the
     coarse blocks of the stored offsets and the centre, accumulated in double
-    precision. No fine operator applies; ``O(27² nc²)`` operations per coarse
-    node.
+    precision and then stored in the precision of ``coarse_stencil`` (a
+    float32 stencil rounds every entry once per level). No fine operator
+    applies; ``O(27² nc²)`` operations per coarse node.
     """
     nc = layout.nb_components
     dim = layout.dim
@@ -1002,12 +1003,29 @@ class MultigridPreconditioner(Preconditioner):
     diagonals, the guaranteed bounds and the coarsest matrix then come from
     the local matrices of the rule's levels.
 
-    Precision: the setup (probing, RAP, bounds, coarsest pseudo-inverse) is
-    done in double precision whatever the cycle's. With
-    ``precision="single"`` the stencils, work vectors and pseudo-inverse are
-    stored in float32 and the cycle runs in float32 between the caller's
-    float64 vectors. The fine level runs in float32 when ``operator_single``
-    is given, else in double precision.
+    Precision: with ``precision="single"`` the stencils, work vectors and
+    pseudo-inverse are stored in float32 and the cycle runs in float32
+    between the caller's float64 vectors. The fine level runs in float32
+    when ``operator_single`` is given, else in double precision. The setup
+    of a single-precision cycle is in mixed precision, with no double copy
+    of the coarse operators:
+
+    * probing: with ``operator_single`` the products ``R A₀ P e`` are formed
+      in float32 throughout (probe, prolongation, operator, restriction);
+      without it in double, and rounded into the float32 stencil;
+    * deeper levels: each ``R A P`` reads the float32 stencil of the level
+      above, accumulates in double and is rounded to float32 once;
+    * diagonals and bounds: in double, from the double operator or the
+      scales on the fine level, from the float32 entries on coarse levels;
+    * coarsest level: assembled from its float32 stencil (with a coarsening
+      rule: from the float32 averaged material) and pseudo-inverted in
+      double, with a cut-off of 1e-5 of its largest eigenvalue instead of
+      the 1e-12 of a double cycle, then stored in float32.
+
+    Known limitation of the Galerkin hierarchy, in both precisions: rounding
+    moves the translations of the coarsest matrix away from zero by about
+    a factor 4 per level, and past the cut-off they are inverted instead of
+    removed (see :meth:`_factorise_coarsest`).
 
     Parameters
     ----------
@@ -1253,8 +1271,9 @@ class MultigridPreconditioner(Preconditioner):
         with self._timed("setup: galerkin"):
             # A float32 fine level probes with its float32 operator: on
             # GPUs with weak double throughput the double operator costs ~10x
-            # more, and probing dominates the setup. The blocks are summed in
-            # double either way (R A P is accumulated in the stencil field).
+            # more, and probing dominates the setup. The whole product
+            # R A P e is then formed in float32 (probe, prolongation,
+            # operator and restriction) and its blocks are float32 values.
             # The probe vectors on the fine grid are the fine level's own
             # work vectors d and t (free while the setup runs).
             galerkin_by_probing(fine.operator, self.transfer,
@@ -1464,8 +1483,12 @@ class MultigridPreconditioner(Preconditioner):
 
     def _factorise_coarsest_from_local_matrices(self, level):
         """Dense pseudo-inverse of a re-discretised coarsest level, the
-        matrix assembled exactly from its local matrices (on the host). The
-        cut-off follows the cycle's precision, as for a stencil."""
+        matrix assembled in double from its local matrices and its averaged
+        material (on the host). Its translations are null vectors to round-
+        off (1e-15 of the largest eigenvalue, whatever the depth); the
+        cut-off nevertheless follows the cycle's precision, as for a
+        stencil: 1e-5 in a float32 cycle, which also drops a genuine mode
+        softer than that (see :meth:`_factorise_coarsest`)."""
         A = dense_from_local_matrices(level.rule.local_matrices,
                                       self.nb_components)
         A = 0.5 * (A + A.T)
@@ -1476,13 +1499,19 @@ class MultigridPreconditioner(Preconditioner):
 
     def _setup_stencils(self, levels):
         """The stencils the setup measures into: the levels' own, in the
-        cycle's precision. A single-precision cycle loses nothing by this: a
-        float32 fine level probes with its float32 operator (the measured
-        entries are float32 values), RAP accumulates in double and rounds
-        each entry once, the Gershgorin bound promotes the entries to double,
-        and the coarsest level is factorised in double on the host. Transient
-        double copies of all coarse stencils were the largest part of the
-        setup's memory (about 175 bytes per fine voxel in 3D elasticity)."""
+        cycle's precision. In a single-precision cycle a float32 fine level
+        probes with its float32 operator (the measured entries are float32
+        values), every RAP reads the float32 stencil above it, accumulates
+        in double and rounds each entry once per level, the Gershgorin bound
+        promotes the entries to double, and the coarsest level is factorised
+        in double on the host. Against double copies of the stencils during
+        the setup (as before) the PCG iteration counts were the same up to a
+        contrast of 1e6 and within 2 at 1e8-1e9 (2D 64², 3D 32³, inclusions
+        and random soft voxels). What did change with it is the cut-off of
+        the coarsest level of a float32 cycle without ``operator_single``,
+        from 1e-12 to 1e-5 (see :meth:`_factorise_coarsest`).
+        Those transient double copies were the largest part of the setup's
+        memory (about 175 bytes per fine voxel in 3D elasticity)."""
         return {level.index: level.stencil for level in levels}
 
     def _rap_chain(self, levels, stencils):
@@ -1692,10 +1721,33 @@ class MultigridPreconditioner(Preconditioner):
 
         The cut-off is relative to the largest eigenvalue and follows the
         precision of the stencil: 1e-12 for a double stencil, 1e-5 for a
-        float32 one (also when the fine level probed in double), whose
-        rounding leaves the null space at about 1e-7 instead of 0, possibly
-        negative: it must be cut, not inverted. The smallest nonzero
-        eigenvalue of a 4^d grid is O(0.1) of the largest."""
+        float32 one (also when the fine level probed in double). Rounding
+        leaves the translations an eigenvalue instead of 0, possibly
+        negative, which must be cut, not inverted. The smallest nonzero
+        eigenvalue of a 4^d grid of a material without soft layers is
+        O(0.1) of the largest.
+
+        Two things this cut-off does not do (measured, not fixed here):
+
+        * The rounded translational eigenvalue grows with the depth of the
+          hierarchy, by about 4 per level (2D and 3D) relative to the largest
+          eigenvalue. 2D, homogeneous, on a GPU: 9e-15 with 5 levels
+          (64²), 2e-12 with 9 (1024²; 7e-13 on the CPU) in double; 4e-6
+          with 5 levels, 2e-5 with 6 (128²) in float32 with a float32 fine
+          operator. Past the cut-off it is inverted: the cycle is then
+          indefinite on vectors with a mean. In float32 this starts at 128²
+          (2D) and changed the PCG iteration counts by at most 1 up to
+          2048² (right-hand sides without a mean). In double it starts at
+          1024² on the GPU and 2048² on the CPU, where the inverse is huge
+          (1e12 over the largest eigenvalue) and PCG stopped with "r^T M r
+          is not positive", for a homogeneous material too (2048²). 3D
+          on the GPU: 2e-13 in double and 1e-5 in float32 with 6 levels
+          (128³), both still under their cut-off.
+        * A genuine mode softer than the cut-off is dropped from the
+          coarsest solve: a stiff slab between two soft layers that the
+          coarsest grid resolves, contrast 1e6, costs a float32 cycle 33
+          instead of 14 PCG iterations (2D 64²; 37 instead of 15 at 3D
+          32³)."""
         A = dense_from_stencil(stencil, self.layout)
         A = 0.5 * (A + A.T)
         rcond = 1e-12 if np.dtype(stencil.dtype) == np.float64 else 1e-5

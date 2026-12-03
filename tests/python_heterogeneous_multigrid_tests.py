@@ -1558,3 +1558,37 @@ def test_inconsistent_lambda_over_mu_is_refused(declared):
     problem.decomposition.communicate_ghosts(problem.lam)
     with pytest.raises(ValueError, match="lambda_over_mu=.* does not agree"):
         mg.setup()
+
+
+def test_single_precision_setup_is_in_mixed_precision():
+    """What the documentation states of a float32 cycle with
+    operator_single: the probing applies the float32 operator alone (4²
+    colours × 2 components here) and the double operator not at all; the
+    stencils and the pseudo-inverse are float32, with no double copy."""
+    n = (16, 16)
+    problem = FusedProblem(n, precision="single")
+    problem.set_scale(phase_field(n, 1e4))
+
+    class Counting:
+        def __init__(self, op):
+            self.op, self.calls = op, {"float32": 0, "float64": 0}
+
+        def apply(self, u, *args):
+            self.calls[np.dtype(u.dtype).name] += 1
+            self.op.apply(u, *args)
+
+    problem.op = counting = Counting(problem.op)
+    mg = problem.mg
+    mg.check_at_setup = False
+    mg.setup()
+    assert counting.calls == {"float32": 32, "float64": 0}
+    assert all(np.dtype(level.stencil.dtype) == np.float32
+               for level in mg.levels[1:])
+    assert mg._coarse_pinv.dtype == np.float32
+    names = [name for level in mg.levels
+             for name in _collection_names(level.decomposition)]
+    assert not any("stencil64" in name for name in names)
+    # the check of every setup: one more apply of each operator
+    mg.check_at_setup = True
+    mg.setup()
+    assert counting.calls == {"float32": 65, "float64": 1}

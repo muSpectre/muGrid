@@ -72,8 +72,10 @@ class IsotropicRediscretisation:
     ``λ_l, μ_l`` the means of the ``2^d`` child voxels of level ``l - 1``
     (arithmetic means, as muFFTTO's multigrid). For a homogeneous material the
     re-discretised and the Galerkin operator coincide (multilinear
-    interpolation is exact for Q1); for a heterogeneous one the coarse levels
-    are softer than Galerkin's, which may cost CG iterations.
+    interpolation is exact for Q1); for a heterogeneous one they differ in
+    both directions, stiffer in some modes and softer in others (on
+    two-phase materials of contrast 1e2-1e4 the energy of a level-1 mode
+    was 0.6 to 4.8 times Galerkin's), which may cost CG iterations.
 
     Parameters
     ----------
