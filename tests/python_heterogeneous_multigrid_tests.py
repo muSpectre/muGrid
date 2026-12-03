@@ -1467,3 +1467,94 @@ def test_setup_check_can_be_switched_off():
     problem.set_scale(-np.ones((16, 16)))
     with pytest.raises(ValueError, match=">= 0"):
         problem.mg.setup()
+
+
+def set_lame(monkeypatch, lambda_0, mu_0):
+    """FusedProblem with another reference material."""
+    monkeypatch.setitem(globals(), "LAMBDA_0", lambda_0)
+    monkeypatch.setitem(globals(), "MU_0", mu_0)
+
+
+@pytest.mark.parametrize("coarsening", RULES)
+@pytest.mark.parametrize("nb_grid_pts, lambda_0", [
+    ((16, 16), -0.2), ((16, 16), -0.4), ((32, 16), -0.39),
+    ((16, 16, 16), -0.8 / 3)])
+def test_rediscretised_levels_of_an_auxetic_material(nb_grid_pts, lambda_0,
+                                                     coarsening,
+                                                     monkeypatch):
+    """λ < 0 with a bulk modulus λ + 2μ/d ≥ 0 (down to 0) is admissible with
+    one family (λ/μ < 0 used to be refused) and with two: the bound holds on
+    every smoothed level (dense eigensolver) and PCG converges."""
+    set_lame(monkeypatch, lambda_0, 0.4)
+    problem = FusedProblem(nb_grid_pts, coarsening=coarsening)
+    problem.set_scale(phase_field(nb_grid_pts, 1e4))
+    problem.mg.setup()
+    for level in problem.mg.levels[1:-1]:
+        lmax = true_lambda_max(level_matrix(problem.mg, level.index))
+        assert lmax <= level.bound * (1 + 1e-12), (level.index, lmax,
+                                                   level.bound)
+    if lambda_0 > -0.39:        # (not at vanishing bulk modulus: slow)
+        assert cg_iterations(problem) < 40
+
+
+@pytest.mark.parametrize("nb_grid_pts", [(16, 16), (8, 8, 8)])
+def test_rediscretisation_refuses_a_negative_modulus(nb_grid_pts,
+                                                     monkeypatch):
+    """A negative bulk or shear modulus in one voxel makes its element
+    matrix indefinite: no bound, refused at every setup by name; so is a
+    ratio below -2/d and a NaN."""
+    from muGrid.MultigridCoarsening import IsotropicRediscretisation
+
+    dim = len(nb_grid_pts)
+    with pytest.raises(ValueError, match="lambda_over_mu must be at least"):
+        IsotropicRediscretisation(muGrid.FEMElement.q1, [1.0] * dim,
+                                  (None, None), lambda_over_mu=-2 / dim - 0.01)
+    problem = FusedProblem(nb_grid_pts, coarsening="rediscretised-lame")
+    problem.set_scale(phase_field(nb_grid_pts, 1e2))
+    problem.mg.check_at_setup = False        # the rule's own test alone
+    problem.mg.setup()
+    pixel = (0,) + (3,) * dim
+    for field, value, message in (
+            (problem.lam, -2 / dim * MU_0 * 1.01, "bulk modulus"),
+            (problem.mu, -1e-3, "mu must be >= 0"),
+            (problem.lam, np.nan, "must be finite")):
+        values = host(field.s).copy()
+        before = values.copy()
+        values[pixel] = value * (problem.scale.s[pixel] if field is
+                                 problem.lam and np.isfinite(value) else 1.0)
+        put(field.s, values)
+        with pytest.raises(ValueError, match=message):
+            problem.mg.setup()
+        put(field.s, before)
+    problem.mg.setup()
+
+
+@pytest.mark.parametrize("declared", [0.0, 0.15, 15.0])
+def test_inconsistent_lambda_over_mu_is_refused(declared):
+    """The coarse levels' diagonal, bound and coarsest matrix come from μ
+    and lambda_over_mu alone. With a ratio below the fields' (1.5 here) the
+    diagonal is too small for the bound and the cycle indefinite; above it,
+    it is a poor smoother. Refused at construction and at every setup."""
+    from muGrid.MultigridCoarsening import IsotropicRediscretisation
+
+    n = (16, 16)
+    problem = FusedProblem(n)
+    problem.set_scale(phase_field(n, 1e4))
+
+    def multigrid(ratio):
+        return MultigridPreconditioner(
+            problem.apply, problem.decomposition, 2,
+            local_matrices=problem.mg.local_matrices,
+            coarsening=IsotropicRediscretisation(
+                muGrid.FEMElement.q1, [1.0 / m for m in n],
+                (problem.lam, problem.mu), lambda_over_mu=ratio))
+
+    with pytest.raises(ValueError, match="lambda_over_mu=.* does not agree"):
+        multigrid(declared)
+    # ... and when the ratio of the fields changes after construction
+    mg = multigrid(LAMBDA_0 / MU_0)
+    mg.setup()
+    put(problem.lam.s, declared / (LAMBDA_0 / MU_0) * host(problem.lam.s))
+    problem.decomposition.communicate_ghosts(problem.lam)
+    with pytest.raises(ValueError, match="lambda_over_mu=.* does not agree"):
+        mg.setup()

@@ -151,6 +151,15 @@ The [homogenization example](examples.md#homogenization) runs it with
   (one family with `lambda_over_mu`, else the two families λ, μ), so the diagonal, the guaranteed
   bound (the mediant inequality of the element matrix: a constant) and the coarsest dense matrix all
   come from its local matrices.
+- **Admissible materials:** the bound needs every voxel's element matrix to be positive semidefinite:
+  μ ≥ 0 and a bulk modulus λ + 2μ/d ≥ 0 (means of such voxels are such voxels, so all levels follow
+  from the fine one). λ itself may be negative (auxetic): with two families the bound is then
+  max(c_λ, c_μ, c_μ / (1 − (2/d) ρ)), ρ the largest ratio of the diagonals of K_λ and K_μ; for the
+  elements here the last term is the smallest (3D cubes: 13.5, 2.25, 2.7). With `lambda_over_mu`
+  (at least −2/d) the levels are built from μ and that ratio alone, so the fields must have it:
+  with a declared ratio below the real one the diagonals are too small for the bound (ratio 1.5
+  declared as 0, 16² phase field: λmax(D⁻¹A) = 3.5 against the bound 2, a V-cycle with 25 negative
+  eigenvalues, PCG stops). Every `setup()` tests all of this in one reduction and raises.
 - **Safeguard:** at construction and at every `setup()` the rule's operator at spacing h with the
   fine λ, μ is compared with the caller's operator on a random vector, which catches a wrong spacing,
   element or field, and fields that a material update left behind.

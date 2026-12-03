@@ -30,6 +30,8 @@ v1.7.0 (not yet released)
 - ENH: Every multigrid setup compares the declared scales, the coarsening material and the
   single-precision operator with the operator, and refuses NaN, inf or all-zero scales (optional)
 - BUG: The multigrid's operator comparison passed on NaN; non-finite values now fail it
+- BUG: Re-discretised multigrid levels refuse a negative bulk or shear modulus and a declared
+  Lamé ratio that the fields do not have (it gave an indefinite cycle); auxetic materials are admitted
 - API: The multigrid refuses a grid whose coarsest level would exceed 4096 unknowns (100^3 stops at
   25^3: a dense solve of 16 GiB) instead of attempting it; the limit is a constructor argument
 - BUG: The multigrid rejects a smoother degree below 1 and an interval ratio not above 1, which

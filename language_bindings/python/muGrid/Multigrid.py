@@ -1205,6 +1205,7 @@ class MultigridPreconditioner(Preconditioner):
                                           self.comm)
         if self.coarsening is not None:
             self.coarsening.check(operator, decomposition, nc, self.comm)
+            self.coarsening.check_material(self.comm)
 
     def _coarse_level(self, index, decomposition, dtype, name):
         """A coarse level: a Galerkin stencil level, or with a coarsening
@@ -1235,6 +1236,8 @@ class MultigridPreconditioner(Preconditioner):
         used only by the setup are freed at its end."""
         if self.local_matrices is not None:
             self.local_matrices.check_nonnegative(self.comm)
+        if self.coarsening is not None:
+            self.coarsening.check_material(self.comm)
         if self.check_at_setup:
             with self._timed("setup: check"):
                 self.check_consistency()
@@ -1440,10 +1443,11 @@ class MultigridPreconditioner(Preconditioner):
 
     def _rediscretised_smoothers(self, levels):
         """Diagonal, bound and inverse diagonal of re-discretised smoothed
-        levels, all from the level's local matrices: ``diag(A_l) = Σ s_k
-        diag(K_k)``, and the bound ``c`` of the one element matrix, which
-        is guaranteed for any non-negative material (mediant inequality)
-        and needs no reduction over ranks."""
+        levels: ``diag(A_l) = Σ s_k diag(K_k)`` from the level's local
+        matrices, and the rule's bound of the element matrix, which is
+        guaranteed for every material the rule admits (mediant inequality;
+        the rule's ``check_material`` at every setup) and needs no
+        reduction over ranks."""
         for level in levels:
             lm = level.rule.local_matrices
             diagonal = (level.dinv if self.dtype == np.float64
@@ -1451,7 +1455,7 @@ class MultigridPreconditioner(Preconditioner):
             self._diagonal_from_local_matrices(diagonal, lm,
                                                level.decomposition)
             level.decomposition.communicate_ghosts(diagonal)
-            level.bound = lm.bound(0)
+            level.bound = level.rule.bound()
             level.bound_source = "local matrices (re-discretised)"
             _invert_in_place(diagonal)
             if diagonal is not level.dinv:
