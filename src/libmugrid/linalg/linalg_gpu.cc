@@ -1998,6 +1998,297 @@ MUGRID_LINALG_DEVICE_BOUND_KERNELS(Real)
 MUGRID_LINALG_DEVICE_BOUND_KERNELS(Real32)
 #undef MUGRID_LINALG_DEVICE_BOUND_KERNELS
 
+/* ---------------------------------------------------------------------- */
+/* Kernels for L-BFGS in the free subspace                                 */
+/* ---------------------------------------------------------------------- */
+
+namespace gpu_kernels {
+
+// y += alpha * mask * x
+template <typename T>
+__global__ void masked_axpy_kernel(T alpha, const T* mask, const T* x, T* y,
+                                   Index_t n) {
+    Index_t idx = global_thread_x();
+    if (idx < n) {
+        y[idx] += alpha * mask[idx] * x[idx];
+    }
+}
+
+//! True for a free variable on a bound whose direction points out of the
+//! box (see linalg::block_outward).
+template <typename T>
+__device__ inline bool blocked_outward(T mask, T x, T d, T lower, T upper,
+                                       T tolerance) {
+    return mask != T(0) && ((x <= lower + tolerance && d < T(0)) ||
+                            (x >= upper - tolerance && d > T(0)));
+}
+
+// mask = d = 0 where blocked; scalar bounds
+template <typename T>
+__global__ void block_outward_kernel(const T* x, T lower, T upper,
+                                     T tolerance, T* d, T* mask, Index_t n) {
+    Index_t idx = global_thread_x();
+    if (idx < n) {
+        if (blocked_outward(mask[idx], x[idx], d[idx], lower, upper,
+                            tolerance)) {
+            d[idx] = T(0);
+            mask[idx] = T(0);
+        }
+    }
+}
+
+// mask = d = 0 where blocked; one bound pair per entry
+template <typename T>
+__global__ void block_outward_field_kernel(const T* x, const T* lower,
+                                           const T* upper, T tolerance, T* d,
+                                           T* mask, Index_t n) {
+    Index_t idx = global_thread_x();
+    if (idx < n) {
+        if (blocked_outward(mask[idx], x[idx], d[idx], lower[idx], upper[idx],
+                            tolerance)) {
+            d[idx] = T(0);
+            mask[idx] = T(0);
+        }
+    }
+}
+
+/**
+ * Fused interior reduction of linalg::masked_pair_dots (first pass): four
+ * per-block partial sums, laid out as
+ * [msy(0..nb) | mss(nb..2nb) | myy(2nb..3nb) | sq(3nb..4nb)]. The traversal
+ * is that of interior_three_dots_kernel; the sums accumulate in double.
+ */
+template <typename T>
+__global__ void interior_masked_pair_dots_kernel(
+    const T* mask, const T* s, const T* y, const T* q, Real* partial,
+    Index_t nx, Index_t ny, Index_t nz,
+    Index_t x0, Index_t y0, Index_t z0,
+    Index_t stride_c, Index_t stride_x, Index_t stride_y, Index_t stride_z,
+    Index_t nb_components, Index_t num_blocks) {
+    __shared__ Real shared_data[4][REDUCE_BLOCK_SIZE];
+
+    Index_t tid = threadIdx.x;
+    Index_t nb_pixels = nx * ny * nz;
+
+    Real msy = 0.0, mss = 0.0, myy = 0.0, sq = 0.0;
+    for (Index_t pixel_idx = global_thread_x(); pixel_idx < nb_pixels;
+         pixel_idx += grid_stride_x()) {
+        Index_t ix = x0 + pixel_idx % nx;
+        Index_t rem = pixel_idx / nx;
+        Index_t iy = y0 + rem % ny;
+        Index_t iz = z0 + rem / ny;
+        Index_t offset = ix * stride_x + iy * stride_y + iz * stride_z;
+        for (Index_t c = 0; c < nb_components; ++c) {
+            const Index_t e = offset + c * stride_c;
+            // Promote the fp32 reads to double for the accumulation.
+            const Real mv = mask[e], sv = s[e], yv = y[e], qv = q[e];
+            const Real masked_s = mv * sv;
+            msy += masked_s * yv;
+            mss += masked_s * sv;
+            myy += mv * yv * yv;
+            sq += sv * qv;
+        }
+    }
+    shared_data[0][tid] = msy;
+    shared_data[1][tid] = mss;
+    shared_data[2][tid] = myy;
+    shared_data[3][tid] = sq;
+    __syncthreads();
+
+    for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
+        if (tid < stride) {
+            for (int seg = 0; seg < 4; ++seg) {
+                shared_data[seg][tid] += shared_data[seg][tid + stride];
+            }
+        }
+        __syncthreads();
+    }
+
+    if (tid == 0) {
+        for (int seg = 0; seg < 4; ++seg) {
+            partial[seg * num_blocks + blockIdx.x] = shared_data[seg][0];
+        }
+    }
+}
+
+//! Final pass of the four-sum reduction: the four length-`nb` segments of
+//! `partial` into out[0..3].
+__global__ void final_reduce4_kernel(const Real* partial, Real* out,
+                                     Index_t nb) {
+    __shared__ Real shared_data[4][REDUCE_BLOCK_SIZE];
+    Index_t tid = threadIdx.x;
+    for (int seg = 0; seg < 4; ++seg) {
+        Real sum = 0.0;
+        for (Index_t i = tid; i < nb; i += blockDim.x) {
+            sum += partial[seg * nb + i];
+        }
+        shared_data[seg][tid] = sum;
+    }
+    __syncthreads();
+    for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
+        if (tid < stride) {
+            for (int seg = 0; seg < 4; ++seg) {
+                shared_data[seg][tid] += shared_data[seg][tid + stride];
+            }
+        }
+        __syncthreads();
+    }
+    if (tid == 0) {
+        for (int seg = 0; seg < 4; ++seg) {
+            out[seg] = shared_data[seg][0];
+        }
+    }
+}
+
+}  // namespace gpu_kernels
+
+namespace {
+
+template <typename T>
+void masked_axpy_device(T alpha, const TypedField<T, DeviceSpace>& mask,
+                        const TypedField<T, DeviceSpace>& x,
+                        TypedField<T, DeviceSpace>& y) {
+    DeviceGuard device_guard{y.get_device_id()};
+    internal::check_contiguous("masked_axpy", y);
+    check_same_layout("masked_axpy", y, mask);
+    check_same_layout("masked_axpy", y, x);
+    const Index_t n = nb_buffer_values(y);
+    if (n <= 0) {
+        return;
+    }
+    auto kernel = gpu_kernels::masked_axpy_kernel<T>;
+    GPU_LAUNCH_KERNEL(kernel, elementwise_blocks(n), gpu_kernels::BLOCK_SIZE,
+                      alpha, device_ptr(mask), device_ptr(x), device_ptr(y),
+                      n);
+}
+
+template <typename T>
+std::array<Real, 4> masked_pair_dots_device(
+    const TypedField<T, DeviceSpace>& mask,
+    const TypedField<T, DeviceSpace>& s, const TypedField<T, DeviceSpace>& y,
+    const TypedField<T, DeviceSpace>& q) {
+    DeviceGuard device_guard{mask.get_device_id()};
+    internal::check_contiguous("masked_pair_dots", mask);
+    for (const auto* f : {&s, &y, &q}) {
+        check_same_layout("masked_pair_dots", mask, *f);
+    }
+
+    // As in norm_inf_device: the interior box of a global collection, or the
+    // whole buffer of a local one as a single row of scalars.
+    InteriorBox box;
+    const auto& coll = mask.get_collection();
+    if (coll.get_domain() == FieldCollection::ValidityDomain::Global) {
+        box = interior_box(mask,
+                           static_cast<const GlobalFieldCollection&>(coll));
+    } else {
+        box.extent[0] = nb_buffer_values(mask);
+        box.stride[0] = 1;
+        box.nb_components_per_pixel = 1;
+        box.nb_interior_pixels = box.extent[0];
+    }
+    if (box.nb_interior_pixels <= 0) {
+        return {0.0, 0.0, 0.0, 0.0};
+    }
+
+    const int num_blocks =
+        gpu_kernels::reduction_blocks(box.nb_interior_pixels);
+    Real* d_partial = reduction_scratch(0, 4 * num_blocks);
+    Real* d_out = reduction_scratch(1, 4);
+    auto kernel = gpu_kernels::interior_masked_pair_dots_kernel<T>;
+    GPU_LAUNCH_KERNEL(kernel, num_blocks, gpu_kernels::REDUCE_BLOCK_SIZE,
+                      device_ptr(mask), device_ptr(s), device_ptr(y),
+                      device_ptr(q), d_partial, box.extent[0], box.extent[1],
+                      box.extent[2], box.start[0], box.start[1], box.start[2],
+                      box.stride_c, box.stride[0], box.stride[1],
+                      box.stride[2], box.nb_components_per_pixel,
+                      static_cast<Index_t>(num_blocks));
+    GPU_LAUNCH_KERNEL(gpu_kernels::final_reduce4_kernel, 1,
+                      gpu_kernels::REDUCE_BLOCK_SIZE, d_partial, d_out,
+                      static_cast<Index_t>(num_blocks));
+    Real h[4];
+    GPU_MEMCPY_D2H(h, d_out, 4 * sizeof(Real));
+    return {h[0], h[1], h[2], h[3]};
+}
+
+template <typename T>
+void block_outward_device(const TypedField<T, DeviceSpace>& x, T lower,
+                          T upper, TypedField<T, DeviceSpace>& d,
+                          TypedField<T, DeviceSpace>& mask) {
+    DeviceGuard device_guard{x.get_device_id()};
+    internal::check_contiguous("block_outward", x);
+    check_same_layout("block_outward", x, d);
+    check_same_layout("block_outward", x, mask);
+    const Index_t n = nb_buffer_values(x);
+    if (n <= 0) {
+        return;
+    }
+    auto kernel = gpu_kernels::block_outward_kernel<T>;
+    GPU_LAUNCH_KERNEL(kernel, elementwise_blocks(n), gpu_kernels::BLOCK_SIZE,
+                      device_ptr(x), lower, upper,
+                      static_cast<T>(BOUND_TOLERANCE), device_ptr(d),
+                      device_ptr(mask), n);
+}
+
+template <typename T>
+void block_outward_field_device(const TypedField<T, DeviceSpace>& x,
+                                const TypedField<T, DeviceSpace>& lower,
+                                const TypedField<T, DeviceSpace>& upper,
+                                TypedField<T, DeviceSpace>& d,
+                                TypedField<T, DeviceSpace>& mask) {
+    DeviceGuard device_guard{x.get_device_id()};
+    internal::check_contiguous("block_outward", x);
+    for (const auto* f : {&lower, &upper}) {
+        check_same_layout("block_outward", x, *f);
+    }
+    check_same_layout("block_outward", x, d);
+    check_same_layout("block_outward", x, mask);
+    const Index_t n = nb_buffer_values(x);
+    if (n <= 0) {
+        return;
+    }
+    auto kernel = gpu_kernels::block_outward_field_kernel<T>;
+    GPU_LAUNCH_KERNEL(kernel, elementwise_blocks(n), gpu_kernels::BLOCK_SIZE,
+                      device_ptr(x), device_ptr(lower), device_ptr(upper),
+                      static_cast<T>(BOUND_TOLERANCE), device_ptr(d),
+                      device_ptr(mask), n);
+}
+
+}  // namespace
+
+#define MUGRID_LINALG_DEVICE_SUBSPACE_KERNELS(T)                               \
+    template <>                                                                \
+    void masked_axpy<T, DeviceSpace>(                                          \
+        T alpha, const TypedField<T, DeviceSpace>& mask,                       \
+        const TypedField<T, DeviceSpace>& x,                                   \
+        TypedField<T, DeviceSpace>& y) {                                       \
+        masked_axpy_device(alpha, mask, x, y);                                 \
+    }                                                                          \
+    template <>                                                                \
+    std::array<Real, 4> masked_pair_dots<T, DeviceSpace>(                      \
+        const TypedField<T, DeviceSpace>& mask,                                \
+        const TypedField<T, DeviceSpace>& s,                                   \
+        const TypedField<T, DeviceSpace>& y,                                   \
+        const TypedField<T, DeviceSpace>& q) {                                 \
+        return masked_pair_dots_device(mask, s, y, q);                         \
+    }                                                                          \
+    template <>                                                                \
+    void block_outward<T, DeviceSpace>(                                        \
+        const TypedField<T, DeviceSpace>& x, T lower, T upper,                 \
+        TypedField<T, DeviceSpace>& d, TypedField<T, DeviceSpace>& mask) {     \
+        block_outward_device(x, lower, upper, d, mask);                        \
+    }                                                                          \
+    template <>                                                                \
+    void block_outward<T, DeviceSpace>(                                        \
+        const TypedField<T, DeviceSpace>& x,                                   \
+        const TypedField<T, DeviceSpace>& lower,                               \
+        const TypedField<T, DeviceSpace>& upper,                               \
+        TypedField<T, DeviceSpace>& d, TypedField<T, DeviceSpace>& mask) {     \
+        block_outward_field_device(x, lower, upper, d, mask);                  \
+    }
+MUGRID_LINALG_DEVICE_SUBSPACE_KERNELS(Real)
+MUGRID_LINALG_DEVICE_SUBSPACE_KERNELS(Real32)
+#undef MUGRID_LINALG_DEVICE_SUBSPACE_KERNELS
+
 }  // namespace linalg
 
 namespace {

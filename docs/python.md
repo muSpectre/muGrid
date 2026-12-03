@@ -764,12 +764,39 @@ Returns an `OptimizeResult` with `success`, `message`, `fun`, `nit`, `nfev`,
 gives `success = False`; no exception is raised, and the best iterate
 remains in `x`.
 
+### L-BFGS in the free subspace
+
+`l_bfgs_subspace` solves the same problem, optionally with one linear
+equality $\langle a, x \rangle = V$, and is the solver to prefer when many
+variables sit on a bound: its search direction is zero on the pinned
+variables and its Armijo test is on the step actually taken, so the line
+search accepts the first trial nearly always. See
+[L-BFGS on fields](lbfgs.md#8-l-bfgs-in-the-free-subspace) for the method.
+
+```python
+from muGrid.Optimize import LinearConstraint, l_bfgs_subspace
+
+weights = fc.real_field("weights")
+weights.s[...] = 1 / nb_grid_pts            # the mean of x
+
+result = l_bfgs_subspace(comm, fc, fun, x, lower=0.0, upper=1.0,
+                         linear_constraint=LinearConstraint(weights, 0.4),
+                         precond=smoother, gtol=1e-6)
+```
+
+The arguments are those of `l_bfgs_bounded`, plus `linear_constraint`. The
+callback's `state` has no `"max_grad"`. A variable is fixed by
+`lower = upper` there. The work fields are named `lbfgs-subspace-work...`:
+2 · (`maxcor` + 1) for the pairs and 6 more (8 with a preconditioner, 3 more
+with the equality).
+
 ## Linear algebra
 
 `muGrid.linalg` provides ghost-aware BLAS-1 kernels on fields (`vecdot`,
 `norm_sq`, `axpy`, `scal`, `axpby`, `copy`, `axpy_norm_sq`,
 `pipelined_cg_dots`, `cross`, `leray_project`) and the kernels of the
-bound-constrained minimiser (`norm_inf`, `axpy_clip`, `mask_bound_active`);
+bound-constrained minimisers (`norm_inf`, `axpy_clip`, `mask_bound_active`,
+`masked_axpy`, `masked_pair_dots`, `block_outward`);
 see [Linear algebra](linalg.md).
 
 ## Device selection

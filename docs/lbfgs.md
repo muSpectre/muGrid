@@ -199,3 +199,80 @@ energy objective, Helmholtz preconditioner by FFT, GPU, 30 iterations), once wit
 - The objective is identical at all 33 evaluations, to the 13 digits the driver prints; the 31 step
   lengths are identical; CG iterations 3533 mechanical and 3667 adjoint in both.
 - Wall time 80.6 s against 80.8 s; the optimiser's vector work is 0.2 s of that in both.
+
+## 8. L-BFGS in the free subspace
+
+`muGrid.Optimize.l_bfgs_subspace` is the algorithm of NuMPI's `l_bfgs_subspace` on fields. It solves
+the problem of section 1, optionally with one linear equality ⟨a, x⟩ = V (`LinearConstraint(a, V)`
+with a field `a` of non-negative weights), and replaces `l_bfgs_bounded` where many variables sit on
+a bound.
+
+### 8.1 What differs from `l_bfgs_bounded`
+
+1. **Direction in the free subspace.** A variable on a bound with the projected gradient pushing it
+   out of the box is *pinned*: its component of the direction is zero, and the two-loop recursion sees
+   only the free parts of the gradient and of the stored pairs. A free variable on a bound whose
+   direction points out of the box is pinned as well.
+2. **Pairs from the raw gradient.** y = g_new − g_old, restricted to the free variables only when it
+   is used. `l_bfgs_bounded` differences projected gradients, which jump when a variable changes
+   status.
+3. **Armijo test on the step taken.** f(x_t) ≤ f(x) + c₁⟨g, x_t − x⟩ for the projected trial point
+   x_t, not for the unprojected step.
+4. **Pinned variables stay put** when the equality is restored after a step: the projection moves only
+   the variables the step moves.
+5. **An Armijo test that survives round-off.** Once the decrease of the objective is below its
+   round-off, the gradient-based condition of Hager & Zhang is used, so a tight `gtol` is reached
+   (the first limitation of section 7.2 does not apply).
+
+A trial point with a non-finite objective is never accepted.
+
+### 8.2 Vector operations and memory
+
+The free set is a 0/1 field, because it depends on the direction and on the multiplier of the
+equality and so cannot be recomputed from x and g alone. Three kernels are added to `muGrid.linalg`:
+`masked_axpy`, `masked_pair_dots` (four inner products in one pass) and `block_outward`. Per stored
+pair an iteration makes four passes, as `l_bfgs_bounded` does, over 12 instead of 8 field streams:
+one fused reduction over (mask, s, y, q), one inner product and two masked updates.
+
+The equality needs no kernel of its own. The multiplier ν of the projection
+x = clip(y − ν a_m) is found by safeguarded Newton steps on the residual ⟨a, x⟩ − V, each of which
+is one `axpy_clip`, one `vecdot` and one `mask_bound_active`. Here a_m are the weights of the
+variables the step moves. It runs only when clipping the trial point broke the equality by more than
+`rtol · max(|V|, ‖a‖)`.
+
+Memory: 2 · (`maxcor` + 1) pair fields and 6 work fields; 2 more with a preconditioner, 3 more with
+the equality. With `pair_store="host"` the device holds 2 pair fields.
+
+### 8.3 Validation
+
+`tests/python_lbfgs_subspace_tests.py`, against NuMPI's `l_bfgs_subspace` itself (the tests are
+skipped when the installed NuMPI does not have it), on 1, 2 and 3 ranks, CPU and GPU:
+
+- the three kernels against numpy expressions, with ghosts filled with large values, both precisions;
+- box constraints, check arithmetic (`_arithmetic="numpy"`): bitwise NuMPI's solution, with the same
+  `nit`, `nfev` and objective, on a dense quadratic, a Laplacian and a non-convex double well, without
+  and with a preconditioner;
+- kernel arithmetic: the same minimum, within 3 iterations of NuMPI's count;
+- with the equality: NuMPI's minimiser and objective on the convex problems; the equality is restored
+  by other arithmetic, so the paths differ by a few iterations;
+- at most 1.5 evaluations per iteration on problems where half of the variables sit on a bound, and
+  convergence to `gtol = 1e-10`;
+- float32 fields, host pair store (the iterates of the device store), non-finite objectives, the
+  stopping tests, the callback, the caller's field, the number of work fields;
+- an obstacle problem on a decomposed grid with ghosts, with and without the equality and a
+  preconditioner, float64 and float32, against NuMPI on the whole grid.
+
+### 8.4 Speed: vector work per iteration
+
+Separable quadratic in a box, maxcor 20, time outside the objective, on a laptop (Radeon 860M, ROCm,
+16 cores); "arrays" is NuMPI's `l_bfgs_subspace` on NumPy or CuPy arrays.
+
+| values | device | arrays | `l_bfgs_subspace` | `l_bfgs_bounded` | evaluations per iteration |
+|---|---|---|---|---|---|
+| 4.0 M | CPU | 1772 ms | 230 ms | 139 ms | 1.0 / 1.0 / 2.5 |
+| 4.0 M | GPU | 878 ms | 141 ms | 103 ms | 1.0 / 1.0 / 1.5 |
+| 16.8 M | GPU | 4812 ms | 571 ms | 353 ms | 1.0 / 1.0 / 3.8 |
+
+With the pairs on the host, 16.8 M values on the GPU take 859 ms per iteration in 9 fields of device
+memory instead of 49. An iteration of `l_bfgs_subspace` costs 1.4 to 1.7 times one of
+`l_bfgs_bounded` (12 against 8 field streams per pair), and saves the extra evaluations.

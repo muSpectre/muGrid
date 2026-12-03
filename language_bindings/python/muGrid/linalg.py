@@ -278,6 +278,68 @@ def mask_bound_active(gradient, x, lower, upper, v, out):
                               _get_cpp(out))
 
 
+def masked_axpy(alpha, mask, x, y):
+    """
+    Masked AXPY: ``y += alpha * mask * x``, entry by entry (full buffer).
+
+    With a 0/1 field `mask` this adds ``alpha * x`` where the mask is one and
+    leaves the other entries untouched.
+
+    Parameters
+    ----------
+    alpha : float
+        Scalar multiplier
+    mask : Field
+        Weights, of the scalar type of `x` (0 or 1 for a projector)
+    x : Field
+        Input field
+    y : Field
+        Input/output field
+    """
+    _linalg.masked_axpy(alpha, _get_cpp(mask), _get_cpp(x), _get_cpp(y))
+
+
+def masked_pair_dots(mask, s, y, q):
+    """
+    Four inner products in one pass over the interior of real fields::
+
+        sum(mask * s * y), sum(mask * s * s), sum(mask * y * y), sum(s * q)
+
+    The first three are the curvature of an L-BFGS pair ``(s, y)`` on the
+    variables selected by the 0/1 field `mask`; the fourth is a plain inner
+    product. Single-precision fields are summed in double precision.
+
+    Returns
+    -------
+    list of 4 float
+        Local sums (not MPI-reduced)
+    """
+    return _linalg.masked_pair_dots(_get_cpp(mask), _get_cpp(s), _get_cpp(y),
+                                    _get_cpp(q))
+
+
+def block_outward(x, lower, upper, d, mask):
+    """
+    Pin the free variables that sit on a bound (within 1e-12) while the
+    direction points out of the box there: `d` and `mask` are set to zero on
+    the entries with ``mask != 0`` and ``x`` on the lower bound with
+    ``d < 0``, or on the upper bound with ``d > 0``. Full buffer.
+
+    Parameters
+    ----------
+    x : Field
+        Current point
+    lower, upper : float or Field
+        The bounds: two scalars, or two fields with one bound per entry
+    d : Field
+        Direction, modified in place
+    mask : Field
+        0/1 field of the free variables, modified in place
+    """
+    _linalg.block_outward(_get_cpp(x), _get_cpp(lower), _get_cpp(upper),
+                          _get_cpp(d), _get_cpp(mask))
+
+
 def cross(a, b, out):
     """
     Per-pixel three-vector cross product: out = a x b (full buffer).
@@ -326,7 +388,8 @@ def leray_project(k, invk, N, out):
 
 __all__ = ["vecdot", "norm_sq", "axpy", "scal", "axpby", "copy", "axpy_norm_sq",
            "cross", "leray_project", "norm_inf", "axpy_clip",
-           "mask_bound_active"]
+           "mask_bound_active", "masked_axpy", "masked_pair_dots",
+           "block_outward"]
 
 
 # Fused block-Thomas sweeps, one per block size and precision. These operate on

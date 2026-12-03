@@ -23,6 +23,8 @@ v1.7.0 (not yet released)
   inverse Hessian; all vectors stay on the device and are allocated once
 - ENH: The L-BFGS can keep its curvature pairs in host memory, for grids whose device cannot hold
   them; the iterates are the same, at the cost of copying the pairs once or twice per iteration
+- ENH: L-BFGS in the free subspace on fields, for box constraints and one linear equality (e.g. a
+  volume); about one evaluation per iteration where the projected variant needs up to four
 
 v1.6.2 (13Nov26)
 ----------------
