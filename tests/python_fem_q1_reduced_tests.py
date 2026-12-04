@@ -63,6 +63,70 @@ def test_reduced_gradient_is_the_mean_of_the_gauss_point_gradients(
         atol=tolerance * scale)
 
 
+@pytest.mark.parametrize("device", get_test_devices())
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("weights", [None, [2.5]], ids=["default", "explicit"])
+def test_reduced_transpose_is_the_weighted_adjoint(
+        comm, device, dtype, weights):
+    """The scalar gradient penalty: with the quadrature ghosts communicated,
+    ``<c apply(u), g> = <u, transpose(g)>`` and ``<u, transpose(apply(u))> =
+    sum c |grad u|^2`` over the owned points of all ranks. c is the voxel
+    volume by default; explicit weights replace it (they do not multiply
+    it)."""
+    skip_if_gpu_unavailable(device)
+    nb_grid_pts = (7, 5, 6)  # odd and unequal: uneven subdomains under MPI
+    spacing = [0.3, 0.7, 1.1]
+    xp = get_array_module(device)
+    op = muGrid.FEMGradientOperator(
+        3, spacing, muGrid.FEMElement.q1_reduced, dtype=dtype)
+    c = np.prod(spacing) if weights is None else weights[0]
+    decomposition = muGrid.CartesianDecomposition(
+        comm, nb_grid_pts, nb_ghosts_left=(1, 1, 1),
+        nb_ghosts_right=(1, 1, 1), device=create_device(device))
+    collection = decomposition.collection
+    collection.set_nb_sub_pts("centre", op.nb_quad_pts)
+    location = decomposition.subdomain_locations
+    size = decomposition.nb_subdomain_grid_pts
+    local = (..., *(slice(o, o + n) for o, n in zip(location, size)))
+    rng = np.random.default_rng(1)
+
+    def owned_dot(a, b):
+        return comm.sum(float(np.vdot(
+            to_host(a).astype(np.float64), to_host(b).astype(np.float64))))
+
+    u = decomposition.real_field("u", dtype=dtype)
+    u.s[...] = xp.asarray(
+        rng.standard_normal((1, *nb_grid_pts))[local], dtype=dtype)
+    g = collection.real_field("g", (3,), "centre", dtype=dtype)
+    g.s[...] = xp.asarray(
+        rng.standard_normal((3, 1, *nb_grid_pts))[local], dtype=dtype)
+    gu = collection.real_field("gu", (3,), "centre", dtype=dtype)
+    tg = decomposition.real_field("tg", dtype=dtype)
+    tgu = decomposition.real_field("tgu", dtype=dtype)
+
+    decomposition.communicate_ghosts(u)
+    op.apply(u, gu)
+    decomposition.communicate_ghosts(g)
+    decomposition.communicate_ghosts(gu)
+    if weights is None:
+        op.transpose(g, tg)
+        op.transpose(gu, tgu)
+    else:
+        op.transpose(g, tg, weights=weights)
+        op.transpose(gu, tgu, weights=weights)
+
+    tolerance = 1e-12 if dtype == np.float64 else 1e-5
+    energy = c * owned_dot(gu.s, gu.s)
+    assert energy > 0
+    # the two sides of the adjoint identity are sums of either sign
+    scale = c * np.sqrt(owned_dot(gu.s, gu.s) * owned_dot(g.s, g.s))
+    np.testing.assert_allclose(
+        owned_dot(u.s, tg.s), c * owned_dot(gu.s, g.s), rtol=0,
+        atol=tolerance * scale)
+    np.testing.assert_allclose(
+        owned_dot(u.s, tgu.s), energy, rtol=tolerance)
+
+
 def test_reduced_element_is_rejected_where_it_does_not_apply():
     """2D has no reduced element; the fused stiffness would be rank
     deficient."""
