@@ -1102,11 +1102,24 @@ if args.preconditioner == "reference":
                 sig_voigt = arr.einsum("ij,jq...->iq...", C_ref_dev, eps_voigt)
             voigt_to_stress(sig_voigt, stress)
 
+        # The gradient and stress buffers have the solver's precision; a
+        # preconditioner of another precision probes through a pair of
+        # scratch fields of the solver's.
+        _ref_cast = np.dtype(prec_dtype) != np.dtype(dtype)
+        if _ref_cast:
+            _u_ref = fc.real_field("reference-u", (dim,), dtype=dtype)
+            _f_ref = fc.real_field("reference-f", (dim,), dtype=dtype)
+
         # Apply Kʳᵉᶠ = Dᵀ W Cʳᵉᶠ D to a displacement field.
         def apply_reference_stiffness(u_in, f_out):
-            compute_strain(u_in, strain_arr)
+            u, f = (_u_ref, _f_ref) if _ref_cast else (u_in, f_out)
+            if _ref_cast:
+                u.sg[...] = u_in.sg
+            compute_strain(u, strain_arr)
             reference_stress(strain_arr, stress_arr)
-            compute_divergence(f_out)
+            compute_divergence(f)
+            if _ref_cast:
+                f_out.sg[...] = f.sg
 
     with timer("preconditioner_setup"):
         # The generic assembly (impulse response -> per-mode symbol -> block
