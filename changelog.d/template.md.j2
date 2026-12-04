@@ -1,0 +1,12 @@
+{%- set title = "v" ~ versiondata.version ~ " (" ~ versiondata.date ~ ")" -%}
+{{ title }}
+{{ "-" * title|length }}
+
+{% for section in sections -%}
+{% for category in definitions if category in sections[section] -%}
+{% for text in sections[section][category] -%}
+- {{ definitions[category]["name"] }}: {{ text }}
+{% endfor -%}
+{% endfor -%}
+{% endfor -%}
+{{ "\n" }}
