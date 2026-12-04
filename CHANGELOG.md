@@ -54,8 +54,6 @@ v1.7.0 (not yet released)
   scale per voxel from a file, and a preconditioner precision of its own
 - ENH: The preconditioner benchmark compares several preconditioners per study, records their
   setup time and adds a high-contrast phase-field study
-- ENH: The 3D trilinear hexahedron gradient can use one quadrature point per voxel, which
-  makes quadrature fields 8 times smaller
 
 v1.6.2 (13Nov26)
 ----------------
