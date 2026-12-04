@@ -115,6 +115,9 @@ def test_setup_check_reaches_small_subdomains(comm):
     from python_heterogeneous_multigrid_tests import LAMBDA_0, MU_0
 
     power_of_two_ranks(comm)
+    if comm.size > 4:
+        pytest.skip("an 8 x 8 grid leaves a rank fewer than 4 nodes on an "
+                    "axis beyond 4 ranks, and then has no coarse level")
     n = (8, 8)
     problem = FusedProblem(n, comm=comm)
     problem.set_scale(phase_field(n, 1e2))
