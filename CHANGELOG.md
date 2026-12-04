@@ -16,6 +16,40 @@ Style for this changelog (keep to it so entries stay uniform):
 Change log for µGrid
 ====================
 
+v1.7.0 (not yet released)
+-------------------------
+
+- ENH: Geometric multigrid preconditioner for heterogeneous operators, its coarse levels measured
+  from the operator's action (no element built in); CPU, GPU, MPI and single precision
+- ENH: Its Chebyshev smoother uses a guaranteed eigenvalue bound on every level, not an estimate,
+  so a crack or other mode that appears after setup cannot make the cycle diverge
+- ENH: Optional re-discretised coarse levels for the fused isotropic operator, as muFFTTO's:
+  a setup without probing (16x faster at 128^3) and no stored stencils, at a few more CG iterations
+- PERF: The multigrid setup keeps no double copies of the stencils and frees its check vectors:
+  about 250 bytes per voxel less at the peak; its Jacobi step and casts run on contiguous buffers
+- ENH: Every multigrid setup compares the declared scales, the coarsening material and the
+  single-precision operator with the operator, and refuses NaN, inf or all-zero scales (optional)
+- BUG: The multigrid's operator comparison passed on NaN; non-finite values now fail it
+- BUG: Re-discretised multigrid levels refuse a negative bulk or shear modulus and a declared
+  Lamé ratio that the fields do not have (an indefinite cycle); auxetic materials are admitted
+- API: The multigrid refuses a grid whose coarsest level would exceed 4096 unknowns (100^3 stops at
+  25^3: a dense solve of 16 GiB) instead of attempting it; the limit is a constructor argument
+- BUG: The multigrid rejects a smoother degree below 1 and an interval ratio not above 1, which
+  gave a cycle that is not a fixed operator or a division by zero
+- BUG: The multigrid's coarsest solve removes the translations exactly, not by a cut-off: grids
+  from 1024^2 no longer stop CG ("r^T M r is not positive"), single precision keeps soft modes
+- API: A single-precision multigrid rounds its coarse operators at every level of the setup (CG counts
+  moved by at most 2, from contrast 1e8) and keeps its coarsest pseudo-inverse in double
+- DOC: The multigrid documentation states where a single-precision setup rounds
+- ENH: Nodal operator with its own symmetric 3^d stencil at every node, on host and device
+- ENH: The multigrid grid transfer (prolongation and restriction) runs on GPUs
+- BUG: The 3D isotropic stiffness operator on GPUs read material values past the end of their
+  fields when an extent was not a multiple of its tile, which could fail with an illegal address
+- ENH: The homogenization example offers the heterogeneous multigrid and Green-Jacobi, a material
+  scale per voxel from a file, and a preconditioner precision of its own
+- ENH: The preconditioner benchmark compares several preconditioners per study, records their
+  setup time and adds a high-contrast phase-field study
+
 v1.6.2 (13Nov26)
 ----------------
 
