@@ -1321,15 +1321,17 @@ def tr_newton_bounded(
                     ops.copy(trial_gradient, gradient)
                     objective = trial_objective
                     if callback is not None:
+                        # max_grad of the accepted point
+                        free_part(gradient, projected)
+                        max_grad = ops.norm_inf(projected)
                         stop = callback(iteration, {
                             "x": x, "gradient": gradient,
                             "fun": objective, "max_grad": max_grad,
                             "delta": delta / math.sqrt(nb_dof),
                             "rho": rho})
                         if stop is True:
-                            free_part(gradient, projected)
                             return result(
-                                False, iteration, ops.norm_inf(projected),
+                                False, iteration, max_grad,
                                 "STOP: callback requested the stop")
                 elif delta < 1e-14 * delta_cap:
                     return result(False, iteration, max_grad, collapsed)

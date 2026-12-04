@@ -176,6 +176,23 @@ def test_callback_can_stop():
     assert seen[1][1] < seen[0][1]
 
 
+@serial_only
+def test_callback_gets_max_grad_of_the_accepted_point():
+    seen = []
+
+    def callback(iteration, state):
+        x, gradient = (to_host(state[key].s).ravel() for key in ("x", "gradient"))
+        pinned = (((x <= 0.0) & (gradient >= 0.0))
+                  | ((x >= 1.0) & (gradient <= 0.0)))
+        seen.append((state["max_grad"], np.abs(gradient[~pinned]).max()))
+        return len(seen) == 3
+
+    result, _ = on_fields("convex", "cpu", gtol=1e-12, callback=callback)
+    for reported, expected in seen:
+        assert reported == expected
+    assert result.max_grad == seen[-1][1]
+
+
 def quadratic_up_to(limit, beyond):
     """``fun`` and ``hessp`` of 0.5 |x - 2|^2 on fields, with the objective
     `beyond` where an entry exceeds `limit`."""
