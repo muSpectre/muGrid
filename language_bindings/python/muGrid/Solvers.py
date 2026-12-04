@@ -138,10 +138,9 @@ def _warn_unreliable_energy_rtol(dtype, rtol, solver):
             f"energy error estimate (~{FLOAT32_ENERGY_RTOL_FLOOR:.0e}). The "
             "estimate is built from recursively updated scalars, which keep "
             "decreasing after the true energy error has stagnated. The "
-            "check against the true residual at the end of the solve will "
-            "then raise ConvergenceError (without that check, the solve "
-            "returns with a true energy error above the tolerance). Use a "
-            "looser rtol or a float64 right-hand side.",
+            "solve then returns with a true energy error above the "
+            "tolerance (with verify=True it raises ConvergenceError "
+            "instead). Use a looser rtol or a float64 right-hand side.",
             RuntimeWarning,
             stacklevel=3,
         )
@@ -157,6 +156,19 @@ def _reject_indefinite_preconditioner(rz, rr, tol_sq, iteration,
             f"{solver}: r^T M r = {rz:.6e} is not positive at iteration "
             f"{iteration} while |r|^2 = {rr:.6e} is above the tolerance "
             f"{tol_sq:.6e}; the preconditioner is not positive definite."
+        )
+
+
+def _reject_zero_rz_of_nonzero_residual(comm, r, iteration, solver):
+    """Raise if the residual ``r``, whose ``r^T M r`` is exactly zero, does
+    not vanish itself: the preconditioner M is then not positive definite.
+    This costs one global reduction, on a path taken once per solve."""
+    rr = float(comm.sum(linalg.norm_sq(r)))
+    if rr > 0.0:
+        raise ConvergenceError(
+            f"{solver}: r^T M r is zero at iteration {iteration} while "
+            f"|r|^2 = {rr:.6e} is not; the preconditioner is not positive "
+            "definite."
         )
 
 
@@ -772,7 +784,7 @@ def conjugate_gradients_energy(
         maxiter: int = 1000,
         callback: callable = None,
         timer=None,
-        verify: bool = None,
+        verify: bool = False,
 ):
     """
     Preconditioned conjugate gradients, stopped on an estimate of the
@@ -827,8 +839,8 @@ def conjugate_gradients_energy(
     checks for it (that needs the operator product this solver saves).
 
     In single precision the attainable accuracy is within reach of common
-    tolerances, so a float32 solve is verified before it returns (`verify`).
-    When the estimate meets the tolerance, the true residual
+    tolerances. With `verify` the estimate is checked before the solve
+    returns: when it meets the tolerance, the true residual
     :math:`r = b - A x` is computed, at the cost of one operator product.
 
     - If :math:`r^T M r` is as small as the recursive residuals led to
@@ -844,13 +856,19 @@ def conjugate_gradients_energy(
       :class:`ConvergenceError` if the verified error did not decrease
       from one check to the next.
 
-    The restart costs iterations (measured on dense float32 systems of
-    condition 1e4 to 1e6: 1 to 13 % more operator products), which are
-    spent on a solve that would otherwise have returned short of the
-    tolerance. The check narrows the gap but is no certificate, because it
-    rests on a lower estimate too: at the floor on a system of condition
-    1e6 it returned 1.5 times the tolerance, where the unverified solve
-    returned 58 times.
+    A restart that succeeds costs a few iterations (measured on a dense
+    float32 system of condition 1e6 at rtol 1e-3: 4 more operator
+    products). Where the tolerance is beyond the accuracy attainable in
+    float32, the restarted iteration drifts as the first one did, and the
+    solve raises after two or more rounds (same kind of system, condition
+    1e4 and 1e6 at the floor: 43 and 115 % more operator products than the
+    unverified solve, which returned 1.3 and 74 times the tolerance). The
+    iterate left with the exception is no better than the unverified
+    result (measured: 4 times further from the solution). The check is no
+    certificate, because it rests on a lower estimate too, and it can
+    raise for a solve whose unverified result meets the tolerance
+    (condition 1e4 at rtol 3e-5: 0.6 times the tolerance). It is therefore
+    off by default, also in single precision.
 
     For float32 fields keep `rtol` at or above
     :data:`FLOAT32_ENERGY_RTOL_FLOOR` (1e-5); a smaller value triggers a
@@ -898,7 +916,10 @@ def conjugate_gradients_energy(
         - "rz": global inner product :math:`r^T z`
         - "energy_error_sq": latest accepted estimate of
           :math:`\\|x - x_\\ell\\|_A^2`, or None before the first one
-        - "energy_error_iteration": the iterate :math:`\\ell` it belongs to
+        - "energy_error_iteration": the iterate :math:`\\ell` it belongs
+          to, counted like ``iteration`` (0 is the start vector), or None.
+          After a restart from the true residual (`verify`) both entries
+          are None until the restarted iteration has its first estimate.
         - "energy_sq": the squared energy the estimate is compared with,
           i.e. the current lower estimate of :math:`\\|x\\|_A^2` (it can be
           negative in the first iterations of a warm start)
@@ -906,8 +927,7 @@ def conjugate_gradients_energy(
         Timer for the individual solver operations.
     verify : bool, optional
         Whether to verify the estimate against the true residual before
-        returning, see above. The default None verifies float32 solves
-        only.
+        returning, see above. Default False.
 
     Returns
     -------
@@ -941,8 +961,6 @@ def conjugate_gradients_energy(
 
     dtype = getattr(b, "dtype", np.float64)
     _warn_unreliable_energy_rtol(dtype, rtol, solver)
-    if verify is None:
-        verify = np.dtype(dtype) == np.dtype(np.float32)
 
     estimator = EnergyErrorEstimate(tau=tau, d_min=d_min)
     # True while the iteration restarted from the true residual has not
@@ -950,11 +968,16 @@ def conjugate_gradients_energy(
     verifying = False
     # Squared energy error found by the previous verification
     verified_error_sq = None
+    # Iteration of the latest restart: the estimator counts its iterates
+    # from there, the callback from the start of the solve
+    restart_iteration = 0
 
     def state(rz, energy_sq):
         return {"x": x, "r": r, "p": p, "z": z, "rz": rz,
                 "energy_error_sq": estimator.error_sq,
-                "energy_error_iteration": estimator.iteration,
+                "energy_error_iteration": (
+                    None if estimator.iteration is None
+                    else restart_iteration + estimator.iteration),
                 "energy_sq": energy_sq}
 
     with _WorkFields(fc, "cg-energy") as work:
@@ -1006,6 +1029,7 @@ def conjugate_gradients_energy(
             # r^T M r = 0 for positive definite M means r = 0: the start
             # vector is the solution.
             if rz == 0.0:
+                _reject_zero_rz_of_nonzero_residual(comm, r, 0, solver)
                 return x
             if rz < 0.0:
                 raise ConvergenceError(
@@ -1055,7 +1079,17 @@ def conjugate_gradients_energy(
                     with timed("callback"):
                         callback(iteration, state(next_rz, energy_sq))
 
-                if verifying and estimator.error_sq is not None:
+                # The recursive residual vanished exactly, so CG has
+                # terminated and x is the solution as far as the recursion
+                # can tell (this happens on small systems, before an
+                # estimate is accepted). Like an estimate below the
+                # tolerance, this is checked against the true residual.
+                vanished = next_rz == 0.0
+                if vanished:
+                    _reject_zero_rz_of_nonzero_residual(
+                        comm, r, iteration, solver)
+
+                if verifying and (estimator.error_sq is not None or vanished):
                     # First estimate since the restart from the true
                     # residual. The sum of all steps since then estimates
                     # the error of the iterate at the restart, the one the
@@ -1081,8 +1115,10 @@ def conjugate_gradients_energy(
                         )
                     verified_error_sq = restart_error_sq
 
-                if (not verifying and estimator.error_sq is not None
-                        and estimator.error_sq < rtol * rtol * energy_sq):
+                if not verifying and (
+                        vanished
+                        or (estimator.error_sq is not None
+                            and estimator.error_sq < rtol * rtol * energy_sq)):
                     if not verify:
                         return x
                     # The recursive scalars say converged. Restart from the
@@ -1108,6 +1144,8 @@ def conjugate_gradients_energy(
                     _reject_non_finite(rz, "r^T M r", iteration, dtype,
                                        solver)
                     if rz == 0.0:
+                        _reject_zero_rz_of_nonzero_residual(
+                            comm, r, iteration, solver)
                         return x
                     if rz < 0.0:
                         raise ConvergenceError(
@@ -1125,14 +1163,10 @@ def conjugate_gradients_energy(
                         return x
                     linalg.copy(z, p)
                     estimator = EnergyErrorEstimate(tau=tau, d_min=d_min)
+                    restart_iteration = iteration
                     verifying = True
                     continue
 
-                # The residual vanished exactly, so x is the solution (this
-                # happens on small systems, where CG terminates before an
-                # estimate is accepted).
-                if next_rz == 0.0:
-                    return x
                 if next_rz < 0.0:
                     raise ConvergenceError(
                         f"{solver}: r^T M r = {next_rz:.6e} is negative at "
