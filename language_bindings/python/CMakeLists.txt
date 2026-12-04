@@ -122,6 +122,7 @@ install(FILES
     muGrid/MemoryProfiler.py
     muGrid/Multigrid.py
     muGrid/MultigridCoarsening.py
+    muGrid/Optimize.py
     muGrid/Parallel.py
     muGrid/Preconditioners.py
     muGrid/Solvers.py

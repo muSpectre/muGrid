@@ -277,6 +277,171 @@ reduction_result_t<T> axpy_norm_sq(T alpha,
                                    const TypedField<T, MemorySpace>& x,
                                    TypedField<T, MemorySpace>& y);
 
+/* ---------------------------------------------------------------------- */
+/* Kernels for bound-constrained optimisation                              */
+/*                                                                         */
+/* A box-constrained minimiser (muGrid.Optimize.l_bfgs_bounded) needs      */
+/* three operations beyond the BLAS-like ones above. Each is one pass over */
+/* the fields. The bounds are either two scalars or two fields; the scalar */
+/* form needs no bound fields at all. Real and Real32 fields only.         */
+/* ---------------------------------------------------------------------- */
+
+/**
+ * A variable counts as sitting on a bound when it is within this distance
+ * of it (the value NuMPI's bounded L-BFGS uses).
+ */
+constexpr Real BOUND_TOLERANCE = 1e-12;
+
+/**
+ * Largest absolute value `max_{i∈Ω} |x_i|` over the interior (ghosts
+ * excluded), 0 for an empty field and NaN if an entry is NaN.
+ *
+ * @return the local maximum (not MPI-reduced), in double precision
+ */
+template <typename T, typename MemorySpace>
+Real norm_inf(const TypedField<T, MemorySpace>& x);
+
+/**
+ * Step along a direction, projected onto the box:
+ * `out = min(max(x + alpha * d, lower), upper)`, entry by entry.
+ *
+ * Operates on the full buffer. `out` may be one of the inputs.
+ *
+ * @param alpha step length
+ * @param d direction
+ * @param x start of the step
+ * @param lower,upper the bounds; ±infinity for no bound
+ * @param out the projected point
+ */
+template <typename T, typename MemorySpace>
+void axpy_clip(T alpha,
+               const TypedField<T, MemorySpace>& d,
+               const TypedField<T, MemorySpace>& x,
+               T lower, T upper,
+               TypedField<T, MemorySpace>& out);
+
+//! axpy_clip with one lower and one upper bound per entry.
+template <typename T, typename MemorySpace>
+void axpy_clip(T alpha,
+               const TypedField<T, MemorySpace>& d,
+               const TypedField<T, MemorySpace>& x,
+               const TypedField<T, MemorySpace>& lower,
+               const TypedField<T, MemorySpace>& upper,
+               TypedField<T, MemorySpace>& out);
+
+/**
+ * Restrict a vector to the free variables of a box-constrained problem:
+ * `out = 0` where the variable is bound-active, `out = v` elsewhere.
+ *
+ * A variable is bound-active when it sits on a bound and the objective
+ * decreases only by leaving the box there:
+ *
+ *     x <= lower + BOUND_TOLERANCE and gradient >= 0, or
+ *     x >= upper - BOUND_TOLERANCE and gradient <= 0.
+ *
+ * With `v = gradient` the result is the projected gradient, whose norm
+ * measures how far `x` is from a constrained minimiser. With any other `v`
+ * it applies the 0/1 projector onto the free variables. The set is
+ * recomputed from `gradient` and `x` on every call, so no mask is stored.
+ *
+ * Operates on the full buffer. `out` may be `v`.
+ *
+ * @param gradient gradient of the objective at `x`
+ * @param x current point
+ * @param lower,upper the bounds; ±infinity for no bound
+ * @param v vector to restrict
+ * @param out the restricted vector
+ */
+template <typename T, typename MemorySpace>
+void mask_bound_active(const TypedField<T, MemorySpace>& gradient,
+                       const TypedField<T, MemorySpace>& x,
+                       T lower, T upper,
+                       const TypedField<T, MemorySpace>& v,
+                       TypedField<T, MemorySpace>& out);
+
+//! mask_bound_active with one lower and one upper bound per entry.
+template <typename T, typename MemorySpace>
+void mask_bound_active(const TypedField<T, MemorySpace>& gradient,
+                       const TypedField<T, MemorySpace>& x,
+                       const TypedField<T, MemorySpace>& lower,
+                       const TypedField<T, MemorySpace>& upper,
+                       const TypedField<T, MemorySpace>& v,
+                       TypedField<T, MemorySpace>& out);
+
+/* ---------------------------------------------------------------------- */
+/* Kernels for L-BFGS in the free subspace                                 */
+/*                                                                         */
+/* muGrid.Optimize.l_bfgs_subspace keeps the set of free variables as a    */
+/* field `mask` of the scalar type of the unknowns: 1 on a free variable,  */
+/* 0 on a pinned one. The two-loop recursion then needs the curvature      */
+/* pairs restricted to the free variables, without masked copies of them.  */
+/* Real and Real32 fields only.                                            */
+/* ---------------------------------------------------------------------- */
+
+/**
+ * Masked AXPY: `y += alpha * mask * x`, entry by entry.
+ *
+ * With a 0/1 `mask` this adds `alpha * x` on the entries where the mask is
+ * one and leaves the others untouched. Operates on the full buffer.
+ *
+ * @param alpha scalar multiplier
+ * @param mask field of weights (0 or 1 for a projector)
+ * @param x input field
+ * @param y input/output field
+ */
+template <typename T, typename MemorySpace>
+void masked_axpy(T alpha,
+                 const TypedField<T, MemorySpace>& mask,
+                 const TypedField<T, MemorySpace>& x,
+                 TypedField<T, MemorySpace>& y);
+
+/**
+ * Fused interior reduction for the first loop of the two-loop recursion in
+ * the free subspace. In one pass over `mask`, `s`, `y` and `q` it returns
+ *
+ *     {0} = Σ mask s y    {1} = Σ mask s s    {2} = Σ mask y y    {3} = Σ s q
+ *
+ * over the interior (ghosts excluded), as local (not MPI-reduced) values
+ * accumulated in double. The first three are the curvature of the pair
+ * `(s, y)` on the free variables; the fourth is the plain inner product
+ * (`q` is zero on the pinned variables already).
+ */
+template <typename T, typename MemorySpace>
+std::array<Real, 4> masked_pair_dots(const TypedField<T, MemorySpace>& mask,
+                                     const TypedField<T, MemorySpace>& s,
+                                     const TypedField<T, MemorySpace>& y,
+                                     const TypedField<T, MemorySpace>& q);
+
+/**
+ * Pin the free variables that sit on a bound while the direction `d` points
+ * out of the box there:
+ *
+ *     mask != 0 and (x <= lower + BOUND_TOLERANCE and d < 0, or
+ *                    x >= upper - BOUND_TOLERANCE and d > 0)
+ *
+ * On these entries `mask` and `d` are set to zero; all other entries are
+ * left as they are. Operates on the full buffer. The number of entries
+ * pinned follows from the sum of `mask` before and after.
+ *
+ * @param x current point
+ * @param lower,upper the bounds; ±infinity for no bound
+ * @param d direction (modified in place)
+ * @param mask 0/1 field of the free variables (modified in place)
+ */
+template <typename T, typename MemorySpace>
+void block_outward(const TypedField<T, MemorySpace>& x,
+                   T lower, T upper,
+                   TypedField<T, MemorySpace>& d,
+                   TypedField<T, MemorySpace>& mask);
+
+//! block_outward with one lower and one upper bound per entry.
+template <typename T, typename MemorySpace>
+void block_outward(const TypedField<T, MemorySpace>& x,
+                   const TypedField<T, MemorySpace>& lower,
+                   const TypedField<T, MemorySpace>& upper,
+                   TypedField<T, MemorySpace>& d,
+                   TypedField<T, MemorySpace>& mask);
+
 /**
  * Scale operation with per-pixel multiplier: x[c, i] *= alpha[c, i].
  *

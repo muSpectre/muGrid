@@ -67,6 +67,7 @@ nav:
       - FFT engine design: fft_design.md
       - Operator kernel design: kernel_design.md
       - Energy-error CG: cg_energy.md
+      - L-BFGS on fields: lbfgs.md
 
 exclude_docs: |
   requirements.txt

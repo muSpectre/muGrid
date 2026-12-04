@@ -38,7 +38,11 @@
 #include "collection/field_collection_global.hh"
 #include "core/exception.hh"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <complex>
+#include <limits>
 #include <sstream>
 
 namespace muGrid {
@@ -801,6 +805,492 @@ void leray_project<HostSpace>(const TypedField<Real32, HostSpace>& k,
     internal::leray_buffers(k.view().data(), invk.view().data(),
                             N.view().data(), out.view().data(), npix, soa);
 }
+
+/* ---------------------------------------------------------------------- */
+/* Kernels for bound-constrained optimisation                              */
+/* ---------------------------------------------------------------------- */
+
+namespace internal {
+
+//! Throw unless `other` has the collection and the size of `reference`.
+template <typename T>
+void check_same_layout(const char* op,
+                       const TypedField<T, HostSpace>& reference,
+                       const TypedField<T, HostSpace>& other) {
+    if (&reference.get_collection() != &other.get_collection()) {
+        throw FieldError(std::string(op) +
+                         ": fields must belong to the same collection");
+    }
+    if (reference.get_nb_entries() != other.get_nb_entries() ||
+        reference.get_nb_components() != other.get_nb_components()) {
+        throw FieldError(std::string(op) +
+                         ": fields must have the same number of entries");
+    }
+}
+
+//! The larger of `largest` and `value`, and NaN if either is NaN: std::max
+//! would drop a NaN `value`.
+inline Real max_or_nan(Real largest, Real value) {
+    return (value > largest || value != value) ? value : largest;
+}
+
+/**
+ * `max |a_i|` of values added in contiguous pieces: 0 for none, NaN if one
+ * is NaN. A vectorised maximum keeps or drops a NaN depending on where it
+ * sits (so does Eigen's maxCoeff, whose NaN-propagating variant is three
+ * times slower). Hence the magnitudes are summed along with it: their sum
+ * is NaN exactly if an entry is. Both in 64 bytes of independent lanes.
+ */
+template <typename T>
+class MaxAbs {
+   public:
+    void add(const T* a, Index_t n) {
+        // local copies: `a` could alias the members, as far as the
+        // compiler knows, and would keep them out of the registers
+        Lanes largest_so_far{this->largest};
+        Lanes sum_so_far{this->sum};
+        Index_t i{0};
+        for (; i + nb_lanes <= n; i += nb_lanes) {
+            Eigen::Map<const Lanes> values(a + i);
+            largest_so_far = largest_so_far.max(values.abs());
+            sum_so_far += values.abs();
+        }
+        this->largest = largest_so_far;
+        this->sum = sum_so_far;
+        for (; i < n; ++i) {
+            this->rest =
+                max_or_nan(this->rest, static_cast<Real>(std::abs(a[i])));
+        }
+    }
+
+    Real result() const {
+        if (std::isnan(this->sum.sum())) {
+            return std::numeric_limits<Real>::quiet_NaN();
+        }
+        return max_or_nan(this->rest,
+                          static_cast<Real>(this->largest.maxCoeff()));
+    }
+
+   private:
+    static constexpr Index_t nb_lanes = 64 / sizeof(T);
+    using Lanes = Eigen::Array<T, nb_lanes, 1>;
+    Lanes largest{Lanes::Zero()};
+    Lanes sum{Lanes::Zero()};
+    Real rest{0};  // the entries that do not fill the lanes
+};
+
+/**
+ * `max |a|` over the interior (non-ghost) region, NaN if an entry is NaN.
+ * The bounds and strides are those of interior_vecdot.
+ */
+template <typename T>
+Real interior_max_abs(const T* a_data, const GlobalFieldCollection& coll,
+                      Index_t nb_components_per_pixel) {
+    const auto spatial_dim = coll.get_spatial_dim();
+    const auto& nb_pts = coll.get_nb_subdomain_grid_pts_with_ghosts();
+    const auto& nb_ghosts_left = coll.get_nb_ghosts_left();
+    const auto& nb_ghosts_right = coll.get_nb_ghosts_right();
+    const auto& strides = coll.get_pixels_with_ghosts().get_strides();
+
+    if (spatial_dim < 1 || spatial_dim > 3) {
+        throw FieldError("norm_inf only supports 1D, 2D and 3D fields");
+    }
+    check_interior_reduction_layout(coll, nb_components_per_pixel, "norm_inf");
+
+    // Interior bounds; unused trailing dimensions degenerate to one pass
+    Index_t start[3]{0, 0, 0};
+    Index_t end[3]{1, 1, 1};
+    Index_t stride[3]{0, 0, 0};
+    for (Dim_t d = 0; d < spatial_dim; ++d) {
+        start[d] = nb_ghosts_left[d];
+        end[d] = nb_pts[d] - nb_ghosts_right[d];
+        stride[d] = strides[d];
+    }
+
+    MaxAbs<T> max_abs{};
+    Real result{0};
+    for (Index_t iz = start[2]; iz < end[2]; ++iz) {
+        for (Index_t iy = start[1]; iy < end[1]; ++iy) {
+            if (stride[0] == 1) {
+                // x fastest with unit stride: the interior of one grid row
+                // is contiguous, so Eigen can vectorise it
+                const Index_t row_len =
+                    (end[0] - start[0]) * nb_components_per_pixel;
+                if (row_len <= 0) {
+                    continue;
+                }
+                const Index_t offset =
+                    (start[0] + iy * stride[1] + iz * stride[2]) *
+                    nb_components_per_pixel;
+                max_abs.add(a_data + offset, row_len);
+                continue;
+            }
+            for (Index_t ix = start[0]; ix < end[0]; ++ix) {
+                const Index_t offset =
+                    (ix * stride[0] + iy * stride[1] + iz * stride[2]) *
+                    nb_components_per_pixel;
+                for (Index_t c = 0; c < nb_components_per_pixel; ++c) {
+                    result = max_or_nan(
+                        result,
+                        static_cast<Real>(std::abs(a_data[offset + c])));
+                }
+            }
+        }
+    }
+    return max_or_nan(result, max_abs.result());
+}
+
+template <typename T>
+Real norm_inf_host(const TypedField<T, HostSpace>& x) {
+    const auto& coll = x.get_collection();
+    if (coll.get_domain() == FieldCollection::ValidityDomain::Global) {
+        const auto& global_coll =
+            static_cast<const GlobalFieldCollection&>(coll);
+        if (has_ghosts(global_coll)) {
+            return interior_max_abs(
+                x.data(), global_coll,
+                x.get_nb_components() * x.get_nb_sub_pts());
+        }
+    }
+    // No ghosts: the whole buffer is interior
+    MaxAbs<T> max_abs{};
+    max_abs.add(x.data(), static_cast<Index_t>(x.eigen_vec().size()));
+    return max_abs.result();
+}
+
+// The scalar and the field form of the bounds share one body: `lower` and
+// `upper` are either scalars or Eigen array expressions of the bound fields.
+template <typename T, typename Lower, typename Upper>
+void axpy_clip_host(T alpha, const TypedField<T, HostSpace>& d,
+                    const TypedField<T, HostSpace>& x, const Lower& lower,
+                    const Upper& upper, TypedField<T, HostSpace>& out) {
+    check_same_layout("axpy_clip", x, d);
+    check_same_layout("axpy_clip", x, out);
+    out.eigen_vec().array() =
+        (x.eigen_vec().array() + alpha * d.eigen_vec().array())
+            .max(lower)
+            .min(upper);
+}
+
+// `lower_at(i)` and `upper_at(i)` return the bounds of entry i: a constant for
+// scalar bounds, the entry of a bound field otherwise.
+template <typename T, typename LowerAt, typename UpperAt>
+void mask_bound_active_host(const TypedField<T, HostSpace>& gradient,
+                            const TypedField<T, HostSpace>& x,
+                            const LowerAt& lower_at, const UpperAt& upper_at,
+                            const TypedField<T, HostSpace>& v,
+                            TypedField<T, HostSpace>& out) {
+    check_same_layout("mask_bound_active", x, gradient);
+    check_same_layout("mask_bound_active", x, v);
+    check_same_layout("mask_bound_active", x, out);
+    const T tolerance{static_cast<T>(BOUND_TOLERANCE)};
+    const T zero{0};
+    const Index_t n{static_cast<Index_t>(x.eigen_vec().size())};
+    const T* x_values{x.data()};
+    const T* g_values{gradient.data()};
+    const T* v_values{v.data()};
+    T* out_values{out.data()};
+    // Entry i of the output depends on entry i of the inputs only, so the
+    // loop may be vectorised even when `out` is `v`. Without the hint the
+    // compiler emits a scalar loop with a branch that random data
+    // mispredicts half of the time (17 ns per value instead of about 1).
+#if defined(_MSC_VER)
+    #pragma loop(ivdep)
+#elif defined(__clang__)
+    #pragma clang loop vectorize(enable) interleave(enable)
+#elif defined(__GNUC__) && !defined(__NVCOMPILER)
+    #pragma GCC ivdep
+#endif
+    for (Index_t i = 0; i < n; ++i) {
+        // on the lower bound and pushed further down, or on the upper bound
+        // and pushed further up
+        const T x_i{x_values[i]};
+        const T g_i{g_values[i]};
+        const int on_lower{x_i <= lower_at(i) + tolerance};
+        const int on_upper{x_i >= upper_at(i) - tolerance};
+        const int pushed_down{g_i >= zero};
+        const int pushed_up{g_i <= zero};
+        const int active{(on_lower & pushed_down) | (on_upper & pushed_up)};
+        out_values[i] = active ? zero : v_values[i];
+    }
+}
+
+}  // namespace internal
+
+#define MUGRID_LINALG_HOST_BOUND_KERNELS(T)                                    \
+    template <>                                                                \
+    Real norm_inf<T, HostSpace>(const TypedField<T, HostSpace>& x) {           \
+        return internal::norm_inf_host(x);                                     \
+    }                                                                          \
+    template <>                                                                \
+    void axpy_clip<T, HostSpace>(T alpha, const TypedField<T, HostSpace>& d,   \
+                                 const TypedField<T, HostSpace>& x, T lower,   \
+                                 T upper, TypedField<T, HostSpace>& out) {     \
+        internal::axpy_clip_host(alpha, d, x, lower, upper, out);              \
+    }                                                                          \
+    template <>                                                                \
+    void axpy_clip<T, HostSpace>(T alpha, const TypedField<T, HostSpace>& d,   \
+                                 const TypedField<T, HostSpace>& x,            \
+                                 const TypedField<T, HostSpace>& lower,        \
+                                 const TypedField<T, HostSpace>& upper,        \
+                                 TypedField<T, HostSpace>& out) {              \
+        internal::check_same_layout("axpy_clip", x, lower);                    \
+        internal::check_same_layout("axpy_clip", x, upper);                    \
+        internal::axpy_clip_host(alpha, d, x, lower.eigen_vec().array(),       \
+                                 upper.eigen_vec().array(), out);              \
+    }                                                                          \
+    template <>                                                                \
+    void mask_bound_active<T, HostSpace>(                                      \
+        const TypedField<T, HostSpace>& gradient,                              \
+        const TypedField<T, HostSpace>& x, T lower, T upper,                   \
+        const TypedField<T, HostSpace>& v, TypedField<T, HostSpace>& out) {    \
+        internal::mask_bound_active_host(                                      \
+            gradient, x, [lower](Index_t) { return lower; },                   \
+            [upper](Index_t) { return upper; }, v, out);                       \
+    }                                                                          \
+    template <>                                                                \
+    void mask_bound_active<T, HostSpace>(                                      \
+        const TypedField<T, HostSpace>& gradient,                              \
+        const TypedField<T, HostSpace>& x,                                     \
+        const TypedField<T, HostSpace>& lower,                                 \
+        const TypedField<T, HostSpace>& upper,                                 \
+        const TypedField<T, HostSpace>& v, TypedField<T, HostSpace>& out) {    \
+        internal::check_same_layout("mask_bound_active", x, lower);            \
+        internal::check_same_layout("mask_bound_active", x, upper);            \
+        const T* lower_values{lower.data()};                                   \
+        const T* upper_values{upper.data()};                                   \
+        internal::mask_bound_active_host(                                      \
+            gradient, x,                                                       \
+            [lower_values](Index_t i) { return lower_values[i]; },             \
+            [upper_values](Index_t i) { return upper_values[i]; }, v, out);    \
+    }
+MUGRID_LINALG_HOST_BOUND_KERNELS(Real)
+MUGRID_LINALG_HOST_BOUND_KERNELS(Real32)
+#undef MUGRID_LINALG_HOST_BOUND_KERNELS
+
+/* ---------------------------------------------------------------------- */
+/* Kernels for L-BFGS in the free subspace                                 */
+/* ---------------------------------------------------------------------- */
+
+namespace internal {
+
+/**
+ * Call `run(offset, length)` for contiguous runs of buffer values that
+ * together cover the interior of `f` exactly once. With ghosts and x as the
+ * fastest index a run is the interior of one grid row; without ghosts it is
+ * the whole buffer.
+ */
+template <typename T, typename Run>
+void for_interior_runs(const TypedField<T, HostSpace>& f, const char* name,
+                       const Run& run) {
+    const auto& coll = f.get_collection();
+    const Index_t nb_components_per_pixel{f.get_nb_components() *
+                                          f.get_nb_sub_pts()};
+    if (coll.get_domain() == FieldCollection::ValidityDomain::Global) {
+        const auto& global_coll =
+            static_cast<const GlobalFieldCollection&>(coll);
+        if (has_ghosts(global_coll)) {
+            const auto spatial_dim = global_coll.get_spatial_dim();
+            const auto& nb_pts =
+                global_coll.get_nb_subdomain_grid_pts_with_ghosts();
+            const auto& nb_ghosts_left = global_coll.get_nb_ghosts_left();
+            const auto& nb_ghosts_right = global_coll.get_nb_ghosts_right();
+            const auto& strides =
+                global_coll.get_pixels_with_ghosts().get_strides();
+            if (spatial_dim < 1 || spatial_dim > 3) {
+                throw FieldError(std::string(name) +
+                                 " only supports 1D, 2D and 3D fields");
+            }
+            check_interior_reduction_layout(global_coll,
+                                            nb_components_per_pixel, name);
+            Index_t start[3]{0, 0, 0};
+            Index_t end[3]{1, 1, 1};
+            Index_t stride[3]{0, 0, 0};
+            for (Dim_t d = 0; d < spatial_dim; ++d) {
+                start[d] = nb_ghosts_left[d];
+                end[d] = nb_pts[d] - nb_ghosts_right[d];
+                stride[d] = strides[d];
+            }
+            for (Index_t iz = start[2]; iz < end[2]; ++iz) {
+                for (Index_t iy = start[1]; iy < end[1]; ++iy) {
+                    if (stride[0] == 1) {
+                        const Index_t row_len{(end[0] - start[0]) *
+                                              nb_components_per_pixel};
+                        if (row_len > 0) {
+                            run((start[0] + iy * stride[1] + iz * stride[2]) *
+                                    nb_components_per_pixel,
+                                row_len);
+                        }
+                        continue;
+                    }
+                    for (Index_t ix = start[0]; ix < end[0]; ++ix) {
+                        run((ix * stride[0] + iy * stride[1] +
+                             iz * stride[2]) *
+                                nb_components_per_pixel,
+                            nb_components_per_pixel);
+                    }
+                }
+            }
+            return;
+        }
+    }
+    // No ghosts: the whole buffer is interior
+    const Index_t n{static_cast<Index_t>(f.eigen_vec().size())};
+    if (n > 0) {
+        run(0, n);
+    }
+}
+
+template <typename T>
+void masked_axpy_host(T alpha, const TypedField<T, HostSpace>& mask,
+                      const TypedField<T, HostSpace>& x,
+                      TypedField<T, HostSpace>& y) {
+    check_same_layout("masked_axpy", y, mask);
+    check_same_layout("masked_axpy", y, x);
+    y.eigen_vec().array() +=
+        alpha * mask.eigen_vec().array() * x.eigen_vec().array();
+}
+
+template <typename T>
+std::array<Real, 4> masked_pair_dots_host(
+    const TypedField<T, HostSpace>& mask, const TypedField<T, HostSpace>& s,
+    const TypedField<T, HostSpace>& y, const TypedField<T, HostSpace>& q) {
+    check_same_layout("masked_pair_dots", mask, s);
+    check_same_layout("masked_pair_dots", mask, y);
+    check_same_layout("masked_pair_dots", mask, q);
+    const T* mask_values{mask.data()};
+    const T* s_values{s.data()};
+    const T* y_values{y.data()};
+    const T* q_values{q.data()};
+    // One pass with LANES independent partial sums per product: the inner
+    // loop has a fixed trip count and no dependence between its iterations,
+    // so the compiler vectorises it without reordering a floating-point sum
+    // on its own. Single-precision values are widened before they are
+    // multiplied.
+    constexpr Index_t LANES{8};
+    Real partial[4][LANES] = {};
+    Real tail[4] = {0, 0, 0, 0};
+    for_interior_runs(
+        mask, "masked_pair_dots", [&](Index_t offset, Index_t length) {
+            const T* m_run{mask_values + offset};
+            const T* s_run{s_values + offset};
+            const T* y_run{y_values + offset};
+            const T* q_run{q_values + offset};
+            Index_t i{0};
+            for (; i + LANES <= length; i += LANES) {
+                for (Index_t lane = 0; lane < LANES; ++lane) {
+                    const Real m_i{static_cast<Real>(m_run[i + lane])};
+                    const Real s_i{static_cast<Real>(s_run[i + lane])};
+                    const Real y_i{static_cast<Real>(y_run[i + lane])};
+                    const Real q_i{static_cast<Real>(q_run[i + lane])};
+                    const Real masked_s{m_i * s_i};
+                    partial[0][lane] += masked_s * y_i;
+                    partial[1][lane] += masked_s * s_i;
+                    partial[2][lane] += m_i * y_i * y_i;
+                    partial[3][lane] += s_i * q_i;
+                }
+            }
+            for (; i < length; ++i) {
+                const Real m_i{static_cast<Real>(m_run[i])};
+                const Real s_i{static_cast<Real>(s_run[i])};
+                const Real y_i{static_cast<Real>(y_run[i])};
+                const Real q_i{static_cast<Real>(q_run[i])};
+                tail[0] += m_i * s_i * y_i;
+                tail[1] += m_i * s_i * s_i;
+                tail[2] += m_i * y_i * y_i;
+                tail[3] += s_i * q_i;
+            }
+        });
+    std::array<Real, 4> result{tail[0], tail[1], tail[2], tail[3]};
+    for (int product = 0; product < 4; ++product) {
+        for (Index_t lane = 0; lane < LANES; ++lane) {
+            result[product] += partial[product][lane];
+        }
+    }
+    return result;
+}
+
+// `lower_at(i)` and `upper_at(i)` return the bounds of entry i, as in
+// mask_bound_active_host.
+template <typename T, typename LowerAt, typename UpperAt>
+void block_outward_host(const TypedField<T, HostSpace>& x,
+                        const LowerAt& lower_at, const UpperAt& upper_at,
+                        TypedField<T, HostSpace>& d,
+                        TypedField<T, HostSpace>& mask) {
+    check_same_layout("block_outward", x, d);
+    check_same_layout("block_outward", x, mask);
+    const T tolerance{static_cast<T>(BOUND_TOLERANCE)};
+    const T zero{0};
+    const Index_t n{static_cast<Index_t>(x.eigen_vec().size())};
+    const T* x_values{x.data()};
+    T* d_values{d.data()};
+    T* mask_values{mask.data()};
+#if defined(_MSC_VER)
+    #pragma loop(ivdep)
+#elif defined(__clang__)
+    #pragma clang loop vectorize(enable) interleave(enable)
+#elif defined(__GNUC__) && !defined(__NVCOMPILER)
+    #pragma GCC ivdep
+#endif
+    for (Index_t i = 0; i < n; ++i) {
+        const T x_i{x_values[i]};
+        const T d_i{d_values[i]};
+        const T m_i{mask_values[i]};
+        const int is_free{m_i != zero};
+        const int on_lower{x_i <= lower_at(i) + tolerance};
+        const int on_upper{x_i >= upper_at(i) - tolerance};
+        const int points_down{d_i < zero};
+        const int points_up{d_i > zero};
+        const int blocked{is_free &
+                          ((on_lower & points_down) | (on_upper & points_up))};
+        d_values[i] = blocked ? zero : d_i;
+        mask_values[i] = blocked ? zero : m_i;
+    }
+}
+
+}  // namespace internal
+
+#define MUGRID_LINALG_HOST_SUBSPACE_KERNELS(T)                                 \
+    template <>                                                                \
+    void masked_axpy<T, HostSpace>(T alpha,                                    \
+                                   const TypedField<T, HostSpace>& mask,       \
+                                   const TypedField<T, HostSpace>& x,          \
+                                   TypedField<T, HostSpace>& y) {              \
+        internal::masked_axpy_host(alpha, mask, x, y);                         \
+    }                                                                          \
+    template <>                                                                \
+    std::array<Real, 4> masked_pair_dots<T, HostSpace>(                        \
+        const TypedField<T, HostSpace>& mask,                                  \
+        const TypedField<T, HostSpace>& s, const TypedField<T, HostSpace>& y,  \
+        const TypedField<T, HostSpace>& q) {                                   \
+        return internal::masked_pair_dots_host(mask, s, y, q);                 \
+    }                                                                          \
+    template <>                                                                \
+    void block_outward<T, HostSpace>(const TypedField<T, HostSpace>& x,        \
+                                     T lower, T upper,                         \
+                                     TypedField<T, HostSpace>& d,              \
+                                     TypedField<T, HostSpace>& mask) {         \
+        internal::block_outward_host(                                          \
+            x, [lower](Index_t) { return lower; },                             \
+            [upper](Index_t) { return upper; }, d, mask);                      \
+    }                                                                          \
+    template <>                                                                \
+    void block_outward<T, HostSpace>(const TypedField<T, HostSpace>& x,        \
+                                     const TypedField<T, HostSpace>& lower,    \
+                                     const TypedField<T, HostSpace>& upper,    \
+                                     TypedField<T, HostSpace>& d,              \
+                                     TypedField<T, HostSpace>& mask) {         \
+        internal::check_same_layout("block_outward", x, lower);                \
+        internal::check_same_layout("block_outward", x, upper);                \
+        const T* lower_values{lower.data()};                                   \
+        const T* upper_values{upper.data()};                                   \
+        internal::block_outward_host(                                          \
+            x, [lower_values](Index_t i) { return lower_values[i]; },          \
+            [upper_values](Index_t i) { return upper_values[i]; }, d, mask);   \
+    }
+MUGRID_LINALG_HOST_SUBSPACE_KERNELS(Real)
+MUGRID_LINALG_HOST_SUBSPACE_KERNELS(Real32)
+#undef MUGRID_LINALG_HOST_SUBSPACE_KERNELS
 
 }  // namespace linalg
 }  // namespace muGrid
