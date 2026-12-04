@@ -1215,8 +1215,15 @@ elif args.preconditioner == "heterogeneous-multigrid":
                               dtype=field_dtype)
         mu_f = fc.real_field(f"mu-{np.dtype(field_dtype).name}",
                              dtype=field_dtype)
-        lam_f.sg[...] = lambda_field.sg
-        mu_f.sg[...] = mu_field.sg
+        if scaled and np.dtype(field_dtype) == np.dtype(np.float64):
+            # float32 Lame fields are rounded one by one, so they are a
+            # multiple of (lam0, mu0) to 1e-7 only: the double setup operator
+            # takes the scaled reference of local_matrices itself (below)
+            lam_f.sg[...] = mg_scale.sg * lam0
+            mu_f.sg[...] = mg_scale.sg * mu0
+        else:
+            lam_f.sg[...] = lambda_field.sg
+            mu_f.sg[...] = mu_field.sg
         return lam_f, mu_f
 
     def _mg_operator(field_dtype):
