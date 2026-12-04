@@ -2,13 +2,14 @@
 Matrix-free, MPI-parallel Krylov solvers for symmetric positive definite
 systems :math:`A x = b` on muGrid fields.
 
-Both solvers take the operator as a callable ``hessp(input, output)`` that
+The solvers take the operator as a callable ``hessp(input, output)`` that
 writes :math:`A p` and an optional preconditioner ``prec(input, output)``
 that writes :math:`M r` with :math:`M \\approx A^{-1}` symmetric positive
 definite. Vector updates go through :mod:`muGrid.linalg` (host or device);
 global inner products are local reductions summed with ``comm.sum``.
 
-Convergence is declared on the true residual :math:`r = b - A x`,
+Unless stated otherwise, convergence is declared on the true residual
+:math:`r = b - A x`,
 
 .. math::
 
@@ -22,6 +23,9 @@ reaches the order of the tolerance.
 - :func:`conjugate_gradients_pipelined` -- Ghysels--Vanroose pipelined CG
   with one (non-blocking) global reduction per iteration and residual
   replacement.
+- :func:`conjugate_gradients_energy` -- preconditioned CG stopped on an
+  estimate of the energy-norm error (:class:`EnergyErrorEstimate`) instead
+  of the residual.
 """
 
 import warnings
@@ -114,6 +118,34 @@ def _warn_unreachable_rtol(dtype, rtol, solver):
         )
 
 
+#: Relative energy-norm tolerance below which a float32 solve stopped on the
+#: energy-error estimate (:func:`conjugate_gradients_energy`) is unreliable.
+#: The estimate is built from recursively updated scalars, which keep
+#: shrinking after the true error has stagnated at the accuracy attainable in
+#: float32. Measured on dense systems with logarithmically spread
+#: eigenvalues, the true relative energy error stagnates at 4e-7, 2e-6 and
+#: 1e-5 for the condition numbers 1e2, 1e4 and 1e6.
+FLOAT32_ENERGY_RTOL_FLOOR = 1e-5
+
+
+def _warn_unreliable_energy_rtol(dtype, rtol, solver):
+    """Warn if a single-precision solve stopped on the energy-error estimate
+    is given a tolerance below the float32 floor of that estimate."""
+    if (np.dtype(dtype) == np.dtype(np.float32)
+            and 0.0 < rtol < FLOAT32_ENERGY_RTOL_FLOOR):
+        warnings.warn(
+            f"{solver}: rtol={rtol:.1e} is below the float32 floor of the "
+            f"energy error estimate (~{FLOAT32_ENERGY_RTOL_FLOOR:.0e}). The "
+            "estimate is built from recursively updated scalars, which keep "
+            "decreasing after the true energy error has stagnated. The "
+            "solve then returns with a true energy error above the "
+            "tolerance (with verify=True it raises ConvergenceError "
+            "instead). Use a looser rtol or a float64 right-hand side.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+
+
 def _reject_indefinite_preconditioner(rz, rr, tol_sq, iteration,
                                       solver="conjugate_gradients"):
     """Raise if ``r^T M r`` is not positive for a residual above the
@@ -124,6 +156,19 @@ def _reject_indefinite_preconditioner(rz, rr, tol_sq, iteration,
             f"{solver}: r^T M r = {rz:.6e} is not positive at iteration "
             f"{iteration} while |r|^2 = {rr:.6e} is above the tolerance "
             f"{tol_sq:.6e}; the preconditioner is not positive definite."
+        )
+
+
+def _reject_zero_rz_of_nonzero_residual(comm, r, iteration, solver):
+    """Raise if the residual ``r``, whose ``r^T M r`` is exactly zero, does
+    not vanish itself: the preconditioner M is then not positive definite.
+    This costs one global reduction, on a path taken once per solve."""
+    rr = float(comm.sum(linalg.norm_sq(r)))
+    if rr > 0.0:
+        raise ConvergenceError(
+            f"{solver}: r^T M r is zero at iteration {iteration} while "
+            f"|r|^2 = {rr:.6e} is not; the preconditioner is not positive "
+            "definite."
         )
 
 
@@ -533,6 +578,616 @@ def conjugate_gradients(
             "Preconditioned conjugate gradient algorithm did not converge in "
             f"{maxiter} iterations (recursive |r| = {np.sqrt(rr_val):.6e}, "
             f"tolerance {np.sqrt(tol_sq):.6e})"
+        )
+
+
+class EnergyErrorEstimate:
+    """
+    Lower estimate of the energy-norm error of conjugate gradients, with an
+    adaptively chosen delay.
+
+    CG makes steps that are orthogonal in the energy (:math:`A`) inner
+    product, so the squared energy error of iterate :math:`x_k` is the sum
+    of the squared lengths of all steps still to come,
+
+    .. math::
+
+        \\|x - x_k\\|_A^2 = \\sum_{j \\ge k} \\Delta_j, \\qquad
+        \\Delta_j = \\alpha_j\\, r_j^T z_j = \\|x_{j+1} - x_j\\|_A^2 .
+
+    The :math:`\\Delta_j` are products of scalars CG computes anyway.
+    Keeping only the steps made so far, :math:`j = k, \\dots, k + d - 1`,
+    gives a lower estimate of the error of :math:`x_k` that is available
+    :math:`d` iterations later (Strakoš & Tichý 2002). The delay :math:`d`
+    must be long enough for the neglected rest of the sum to be small. The
+    rule of Meurant, Papež & Tichý (2021) decides this from the scalars
+    alone: the estimate for iterate :math:`\\ell` is accepted at iteration
+    :math:`k` when
+
+    .. math::
+
+        \\frac{S\\, \\Delta_k}{\\sum_{j=\\ell}^{k-1} \\Delta_j} \\le \\tau ,
+
+    where :math:`S\\,\\Delta_k` estimates the neglected rest (see
+    :meth:`_safety_factor`). The rule aims at an estimate of at least
+    :math:`1 - \\tau` times the true squared error. This is a heuristic,
+    because the rest of the sum can only be guessed from the past; that the
+    estimate never exceeds the true error is certain.
+
+    The object holds scalars only, which are the same on every MPI rank. It
+    is fed once per CG iteration::
+
+        estimator = EnergyErrorEstimate()
+        ...
+        estimator.update(alpha, rz)      # alpha_k and r_k^T z_k
+        if estimator.error_sq is not None:
+            ...                          # estimate of |x - x_l|_A^2,
+                                         # l = estimator.iteration
+
+    Parameters
+    ----------
+    tau : float, optional
+        Targeted relative underestimation of the squared error, between 0
+        and 1. Smaller values give a sharper estimate and a longer delay.
+        The default 0.25 is the value recommended by Meurant, Papež & Tichý.
+    d_min : int, optional
+        Minimal number of steps an estimate must contain. The default 0
+        leaves the delay to the adaptive rule alone. A larger value guards
+        against accepting an estimate too early when CG stagnates for a
+        while and then converges on, which the adaptive rule cannot foresee.
+
+    Attributes
+    ----------
+    error_sq : float or None
+        Latest accepted estimate of :math:`\\|x - x_\\ell\\|_A^2`; None
+        until the first estimate is accepted.
+    iteration : int or None
+        The iterate :math:`\\ell` that `error_sq` belongs to (0 is the
+        start vector). Later iterates have a smaller error.
+    initial_error_sq : float
+        Sum of all steps so far: the estimate of
+        :math:`\\|x - x_0\\|_A^2`, which grows towards the true value.
+
+    References
+    ----------
+    Z. Strakoš, P. Tichý, On error estimation in the conjugate gradient
+    method and why it works in finite precision computations, Electron.
+    Trans. Numer. Anal. 13 (2002) 56-80.
+
+    G. Meurant, J. Papež, P. Tichý, Accurate error estimation in CG, Numer.
+    Algorithms 88 (2021) 1337-1359.
+    """
+
+    #: An earlier iterate takes part in the safety factor only while its
+    #: estimated squared error is less than this factor above the one of the
+    #: iterate being estimated (Meurant, Papež & Tichý use 1e4).
+    SAFETY_WINDOW = 1e4
+
+    def __init__(self, tau=0.25, d_min=0):
+        if not 0.0 < tau < 1.0:
+            raise ValueError(f"tau must lie between 0 and 1, got {tau}")
+        if d_min < 0:
+            raise ValueError(f"d_min must not be negative, got {d_min}")
+        self.tau = tau
+        self.d_min = d_min
+        # steps[j] = Delta_j, the squared energy length of CG step j
+        self._steps = []
+        # tails[j] = Delta_j + ... + Delta_k with k the latest step: the
+        # current lower estimate of the squared error of iterate j
+        self._tails = []
+        # residuals[j] = r_j^T z_j of iterate j
+        self._residuals = []
+        # the iterate whose error is estimated next (l in the docstring)
+        self._next = 0
+        self.error_sq = None
+        self.iteration = None
+
+    @property
+    def initial_error_sq(self):
+        return self._tails[0] if self._tails else 0.0
+
+    def update(self, alpha, rz):
+        """
+        Register one CG step and accept the estimates that have become
+        reliable.
+
+        Parameters
+        ----------
+        alpha : float
+            Step length :math:`\\alpha_k = r_k^T z_k / p_k^T A p_k`.
+        rz : float
+            :math:`r_k^T z_k` of the residual *before* the step.
+        """
+        step = float(alpha) * float(rz)
+        self._steps.append(step)
+        self._residuals.append(float(rz))
+        # every earlier iterate is one step further from the solution than
+        # was known so far
+        self._tails = [tail + step for tail in self._tails] + [step]
+
+        # An estimate is the sum of the steps next, ..., k. It is split into
+        # the latest step and the steps before it (`previous`); the latest
+        # step, scaled by the safety factor, stands for the neglected rest
+        # of the sum.
+        #
+        # The loop accepts estimates for consecutive iterates as long as the
+        # rule holds, so a fast phase of convergence shortens the delay
+        # again. As in the reference implementation of Meurant, Papež &
+        # Tichý, `previous` must contain at least two steps.
+        if len(self._steps) - 1 - self._next < 2:
+            return
+        neglected = self._safety_factor() * step
+        while len(self._steps) - 1 - self._next >= 2:
+            previous = float(np.sum(self._steps[self._next:-1]))
+            reliable = previous > 0.0 and neglected / previous <= self.tau
+            long_enough = len(self._steps) - self._next >= self.d_min
+            if not (reliable and long_enough):
+                break
+            self.error_sq = previous + step
+            self.iteration = self._next
+            self._next += 1
+
+    def error_per_residual(self, window=5):
+        """
+        Largest ratio of the estimated squared error to :math:`r^T z` over
+        the iterate of the latest estimate and the `window` iterates before
+        it; None before the first estimate.
+
+        Multiplied with :math:`r^T z` of another residual of the same
+        solve, this gives a guess of the squared error that belongs to it.
+        The guess is cautious for the true residual of an iterate whose
+        recursive residual has drifted: the drift is rounding noise, which
+        the inverse operator amplifies less than a late CG residual.
+        """
+        if self.iteration is None:
+            return None
+        window = slice(max(self.iteration - window, 0), self.iteration + 1)
+        ratios = [tail / residual for tail, residual
+                  in zip(self._tails[window], self._residuals[window])
+                  if residual > 0.0]
+        return max(ratios) if ratios else None
+
+    def _safety_factor(self):
+        """
+        The factor :math:`S` that turns the latest step into an estimate of
+        the neglected rest of the sum.
+
+        If the error decreased from now on at the rate seen so far, the
+        ratio (error of iterate j) / (step j) would stay the same, and the
+        rest of the sum after step k would be that ratio times
+        :math:`\\Delta_k`. :math:`S` is the largest such ratio over the
+        recent iterates, which is the cautious choice. "Recent" excludes
+        the iterates from the last one whose estimated error is still
+        `SAFETY_WINDOW` times larger than that of the iterate being
+        estimated: the convergence rate of that early phase says nothing
+        about the present one.
+        """
+        tails = np.array(self._tails)
+        steps = np.array(self._steps)
+        much_larger = np.flatnonzero(
+            tails[self._next] / tails <= 1.0 / self.SAFETY_WINDOW)
+        start = much_larger[-1] if much_larger.size > 0 else 0
+        # the latest iterate is left out: its tail is its own step
+        return float(np.max(tails[start:-1] / steps[start:-1]))
+
+
+def conjugate_gradients_energy(
+        comm,
+        fc,
+        b,
+        x,
+        hessp: callable,
+        prec: callable = None,
+        rtol: float = 1e-6,
+        d_min: int = 0,
+        tau: float = 0.25,
+        maxiter: int = 1000,
+        callback: callable = None,
+        timer=None,
+        verify: bool = False,
+):
+    """
+    Preconditioned conjugate gradients, stopped on an estimate of the
+    energy-norm error instead of the residual.
+
+    The iteration is the one of :func:`conjugate_gradients`. It stops when
+
+    .. math::
+
+        \\|x - x_\\ell\\|_A \\le \\mathrm{rtol}\\, \\|x\\|_A ,
+
+    where :math:`x` is the solution of :math:`A x = b`, whatever the start
+    vector :math:`x_0`. The left-hand side is the lower estimate of
+    :class:`EnergyErrorEstimate` for an iterate :math:`\\ell` a few
+    iterations back. The energy of the solution on the right follows from
+    the identity (:math:`r_0 = b - A x_0 = A (x - x_0)`)
+
+    .. math::
+
+        \\|x\\|_A^2 = x_0^T A x_0 + 2\\, x_0^T r_0 + \\|x - x_0\\|_A^2 ,
+
+    with the last term replaced by its estimate, the sum of all steps made
+    so far. This is a lower estimate of :math:`\\|x\\|_A^2` that grows towards
+    it during the solve, so the test is, if anything, stricter than stated.
+    For the start :math:`x_0 = 0` it is the sum of the steps alone.
+
+    The first two terms cancel against the third when the start vector has a
+    much larger energy than the solution. The energy of the solution is then
+    known to a relative accuracy of about
+    :math:`\\varepsilon\\, \\|x_0\\|_A^2 / \\|x\\|_A^2` only, with
+    :math:`\\varepsilon` the round-off of the working precision; start from
+    zero in that case. A system with the solution :math:`x = 0` (that is
+    :math:`b = 0`) cannot meet a relative tolerance from a nonzero start.
+
+    The energy error is the quantity CG minimises, and it is what matters
+    when the solution enters an energy, e.g. a homogenised stiffness or a
+    compliance. The residual norm can be orders of magnitude away from it,
+    by a factor that depends on the conditioning.
+
+    The estimate uses scalars CG computes anyway. Compared with
+    :func:`conjugate_gradients`, a solve needs one global reduction per
+    iteration less (:math:`|r|^2` is not needed) and one ``hessp`` less (the
+    true residual is not recomputed at the end). The returned iterate is the
+    latest one, not :math:`x_\\ell`, so its error is smaller than the
+    estimate that stopped the solve.
+
+    Because the recursively updated scalars are trusted, the estimate is
+    only meaningful above the accuracy attainable in the working precision:
+    below it the scalars keep decreasing while the true error stagnates, and
+    the solve would return without having reached the tolerance. In double
+    precision this happens far below any tolerance in use, and nothing
+    checks for it (that needs the operator product this solver saves).
+
+    In single precision the attainable accuracy is within reach of common
+    tolerances. With `verify` the estimate is checked before the solve
+    returns: when it meets the tolerance, the true residual
+    :math:`r = b - A x` is computed, at the cost of one operator product.
+
+    - If :math:`r^T M r` is as small as the recursive residuals led to
+      expect (:meth:`EnergyErrorEstimate.error_per_residual`), these had
+      not drifted and the solve returns. This is the usual case, and the
+      result is the one of an unverified solve.
+    - Otherwise CG is restarted from the true residual with a fresh
+      estimate. The first estimate of the restarted iteration is one of
+      the error at the restart, built on the true residual. If it meets
+      the tolerance (:math:`(1 - \\tau)\\, \\mathrm{rtol}^2` for the
+      squares, because it is a lower estimate), the solve returns.
+      Otherwise it carries on to the next such check, and raises
+      :class:`ConvergenceError` if the verified error did not decrease
+      from one check to the next.
+
+    A restart that succeeds costs a few iterations (measured on a dense
+    float32 system of condition 1e6 at rtol 1e-3: 4 more operator
+    products). Where the tolerance is beyond the accuracy attainable in
+    float32, the restarted iteration drifts as the first one did, and the
+    solve raises after two or more rounds (same kind of system, condition
+    1e4 and 1e6 at the floor: 43 and 115 % more operator products than the
+    unverified solve, which returned 1.3 and 74 times the tolerance). The
+    iterate left with the exception is no better than the unverified
+    result (measured: 4 times further from the solution). The check is no
+    certificate, because it rests on a lower estimate too, and it can
+    raise for a solve whose unverified result meets the tolerance
+    (condition 1e4 at rtol 3e-5: 0.6 times the tolerance). It is therefore
+    off by default, also in single precision.
+
+    For float32 fields keep `rtol` at or above
+    :data:`FLOAT32_ENERGY_RTOL_FLOOR` (1e-5); a smaller value triggers a
+    :class:`RuntimeWarning`. The level at which the error stagnates grows
+    with the condition number, see :data:`FLOAT32_ENERGY_RTOL_FLOOR`.
+
+    Parameters
+    ----------
+    comm : muGrid.Communicator
+        Communicator for the global reductions.
+    fc : muGrid.GlobalFieldCollection, muGrid.LocalFieldCollection, or
+         muGrid.CartesianDecomposition
+        Collection holding the work fields. They are named
+        ``cg-energy-work<depth>-<role>-...`` and stay registered for the
+        next solve to reuse.
+    b : muGrid.Field
+        Right-hand side. Its dtype sets the working precision.
+    x : muGrid.Field
+        Start vector, overwritten with the solution.
+    hessp : callable
+        ``hessp(input_field, output_field)`` writes the product with A.
+    prec : callable, optional
+        ``prec(input_field, output_field)`` writes :math:`z = M r` with M
+        symmetric positive definite. Default: no preconditioner.
+    rtol : float, optional
+        Energy-norm error, relative to the energy norm of the solution, at
+        which the solve stops. The default is 1e-6.
+    d_min : int, optional
+        Minimal number of steps in an error estimate, see
+        :class:`EnergyErrorEstimate`. The default is 0.
+    tau : float, optional
+        Targeted relative underestimation of the squared error, see
+        :class:`EnergyErrorEstimate`. The default is 0.25.
+    maxiter : int, optional
+        Maximum number of iterations. The default is 1000. With 0 the solve
+        raises unless the start vector solves the system exactly.
+    callback : callable, optional
+        Called once before the first iteration (with iteration 0) and after
+        each iteration as ``callback(iteration, state_dict)``, where
+        state_dict contains:
+
+        - "x", "r", "p", "z": solution, recursive residual, search
+          direction and preconditioned residual fields ("z" is "r" when
+          `prec` is None)
+        - "rz": global inner product :math:`r^T z`
+        - "energy_error_sq": latest accepted estimate of
+          :math:`\\|x - x_\\ell\\|_A^2`, or None before the first one
+        - "energy_error_iteration": the iterate :math:`\\ell` it belongs
+          to, counted like ``iteration`` (0 is the start vector), or None.
+          After a restart from the true residual (`verify`) both entries
+          are None until the restarted iteration has its first estimate.
+        - "energy_sq": the squared energy the estimate is compared with,
+          i.e. the current lower estimate of :math:`\\|x\\|_A^2` (it can be
+          negative in the first iterations of a warm start)
+    timer : muGrid.Timer, optional
+        Timer for the individual solver operations.
+    verify : bool, optional
+        Whether to verify the estimate against the true residual before
+        returning, see above. Default False.
+
+    Returns
+    -------
+    x : muGrid.Field
+        The solution (same as the input field x).
+
+    Raises
+    ------
+    ConvergenceError
+        If the estimate does not fall below the tolerance within `maxiter`
+        iterations; if the verified energy error stagnates above the
+        tolerance (`verify`); if ``p^T A p`` or ``r^T M r`` is not positive or the
+        energy ``x^T A x`` of the start vector is negative, i.e. the
+        operator or the preconditioner is not positive definite; or if one
+        of these scalars becomes NaN or infinite.
+    """
+    solver = "conjugate_gradients_energy"
+
+    # Timer context manager (no-op if timer is None)
+    from contextlib import nullcontext
+
+    def timed(name):
+        return timer(name) if timer is not None else nullcontext()
+
+    # Without a preconditioner z is identically r: alias the two fields and
+    # skip the apply, as in conjugate_gradients.
+    unpreconditioned = prec is None
+    if unpreconditioned:
+        def prec(src, dst):
+            return None
+
+    dtype = getattr(b, "dtype", np.float64)
+    _warn_unreliable_energy_rtol(dtype, rtol, solver)
+
+    estimator = EnergyErrorEstimate(tau=tau, d_min=d_min)
+    # True while the iteration restarted from the true residual has not
+    # yet produced its first estimate
+    verifying = False
+    # Squared energy error found by the previous verification
+    verified_error_sq = None
+    # Iteration of the latest restart: the estimator counts its iterates
+    # from there, the callback from the start of the solve
+    restart_iteration = 0
+
+    def state(rz, energy_sq):
+        return {"x": x, "r": r, "p": p, "z": z, "rz": rz,
+                "energy_error_sq": estimator.error_sq,
+                "energy_error_iteration": (
+                    None if estimator.iteration is None
+                    else restart_iteration + estimator.iteration),
+                "energy_sq": energy_sq}
+
+    with _WorkFields(fc, "cg-energy") as work:
+        with timed("startup"):
+            r = work.field("residual", b, dtype)
+            p = work.field("search-direction", b, dtype)
+            if unpreconditioned:
+                z = r
+            else:
+                z = work.field("preconditioned-residual", b, dtype)
+            Ap = work.field("hessian-product", b, dtype)
+
+            # The product A x_0 gives the initial residual and, with two
+            # more dot products, what the energy of the solution x exceeds
+            # that of x - x_0 by:
+            #   |x|_A^2 = x_0^T A x_0 + 2 x_0^T r_0 + |x - x_0|_A^2.
+            # The last term is what the estimator sums up. Both dot products
+            # vanish for the start x_0 = 0.
+            hessp(x, Ap)
+            start_energy_sq = float(comm.sum(linalg.vecdot(x, Ap)))
+            _reject_non_finite(start_energy_sq, "the start energy x^T A x",
+                               0, dtype, solver)
+            if start_energy_sq < 0.0:
+                raise ConvergenceError(
+                    f"{solver}: the energy x^T A x = {start_energy_sq:.6e} "
+                    "of the start vector is negative; the operator is not "
+                    "positive definite."
+                )
+            linalg.copy(b, r)
+            linalg.axpy(-1.0, Ap, r)
+            start_work = float(comm.sum(linalg.vecdot(x, r)))
+            _reject_non_finite(start_work, "x^T r of the start vector", 0,
+                               dtype, solver)
+            energy_offset = start_energy_sq + 2.0 * start_work
+            # what is known of |x|_A^2 before the first step (and all that
+            # is known if maxiter allows no step)
+            energy_sq = energy_offset
+
+            with timed("prec"):
+                prec(r, z)
+            linalg.copy(z, p)
+            with timed("dot_rz"):
+                rz = float(comm.sum(linalg.vecdot(r, z)))
+            _reject_non_finite(rz, "r^T M r", 0, dtype, solver)
+
+            if callback:
+                callback(0, state(rz, energy_sq))
+
+            # r^T M r = 0 for positive definite M means r = 0: the start
+            # vector is the solution.
+            if rz == 0.0:
+                _reject_zero_rz_of_nonzero_residual(comm, r, 0, solver)
+                return x
+            if rz < 0.0:
+                raise ConvergenceError(
+                    f"{solver}: r^T M r = {rz:.6e} is negative at iteration "
+                    "0; the preconditioner is not positive definite."
+                )
+
+        with timed("iteration"):
+            for iteration in range(1, maxiter + 1):
+                with timed("hessp"):
+                    hessp(p, Ap)
+
+                with timed("dot_pAp"):
+                    pAp = float(comm.sum(linalg.vecdot(p, Ap)))
+                _reject_non_finite(pAp, "the curvature p^T A p", iteration,
+                                   dtype, solver)
+                if pAp <= 0.0:
+                    raise ConvergenceError(
+                        f"{solver}: the curvature p^T A p = {pAp:.6e} is not "
+                        f"positive at iteration {iteration}; the operator is "
+                        "not positive definite (singular along the search "
+                        "direction or indefinite)."
+                    )
+
+                alpha = rz / pAp
+
+                with timed("update_x"):
+                    linalg.axpy(alpha, p, x)
+                with timed("update_r"):
+                    linalg.axpy(-alpha, Ap, r)
+                with timed("prec"):
+                    prec(r, z)
+                with timed("dot_rz"):
+                    next_rz = float(comm.sum(linalg.vecdot(r, z)))
+                _reject_non_finite(next_rz, "r^T M r", iteration, dtype,
+                                   solver)
+
+                # The step just made had the squared energy length
+                # alpha * rz; the estimator needs nothing else.
+                estimator.update(alpha, rz)
+
+                # Energy of the solution, with |x - x_0|_A^2 as estimated
+                # so far (for the start x_0 = 0 the offset is zero).
+                energy_sq = energy_offset + estimator.initial_error_sq
+
+                if callback:
+                    with timed("callback"):
+                        callback(iteration, state(next_rz, energy_sq))
+
+                # The recursive residual vanished exactly, so CG has
+                # terminated and x is the solution as far as the recursion
+                # can tell (this happens on small systems, before an
+                # estimate is accepted). Like an estimate below the
+                # tolerance, this is checked against the true residual.
+                vanished = next_rz == 0.0
+                if vanished:
+                    _reject_zero_rz_of_nonzero_residual(
+                        comm, r, iteration, solver)
+
+                if verifying and (estimator.error_sq is not None or vanished):
+                    # First estimate since the restart from the true
+                    # residual. The sum of all steps since then estimates
+                    # the error of the iterate at the restart, the one the
+                    # recursive scalars declared converged. It is a lower
+                    # estimate, hence the factor 1 - tau.
+                    verifying = False
+                    restart_error_sq = estimator.initial_error_sq
+                    if (restart_error_sq
+                            < (1.0 - tau) * rtol * rtol * energy_sq):
+                        return x
+                    if (verified_error_sq is not None
+                            and restart_error_sq >= verified_error_sq):
+                        raise ConvergenceError(
+                            f"{solver}: the energy error "
+                            f"{np.sqrt(restart_error_sq):.6e}, estimated "
+                            "from the true residual, has stagnated above "
+                            "the tolerance "
+                            f"{rtol * np.sqrt(max(energy_sq, 0.0)):.6e} at "
+                            f"iteration {iteration}; the requested accuracy "
+                            "is not attainable in "
+                            f"{np.dtype(dtype).name} for this system. "
+                            "Loosen rtol or use float64."
+                        )
+                    verified_error_sq = restart_error_sq
+
+                if not verifying and (
+                        vanished
+                        or (estimator.error_sq is not None
+                            and estimator.error_sq < rtol * rtol * energy_sq)):
+                    if not verify:
+                        return x
+                    # The recursive scalars say converged. Restart from the
+                    # true residual; the estimate of the restarted
+                    # iteration decides. A x also renews the energy of the
+                    # solution, by the identity of the start-up.
+                    with timed("true_residual"):
+                        hessp(x, Ap)
+                        start_energy_sq = float(
+                            comm.sum(linalg.vecdot(x, Ap)))
+                        linalg.copy(b, r)
+                        linalg.axpy(-1.0, Ap, r)
+                        start_work = float(comm.sum(linalg.vecdot(x, r)))
+                    _reject_non_finite(start_energy_sq, "the energy x^T A x",
+                                       iteration, dtype, solver)
+                    _reject_non_finite(start_work, "x^T r of the true "
+                                       "residual", iteration, dtype, solver)
+                    energy_offset = start_energy_sq + 2.0 * start_work
+                    with timed("prec"):
+                        prec(r, z)
+                    with timed("dot_rz"):
+                        rz = float(comm.sum(linalg.vecdot(r, z)))
+                    _reject_non_finite(rz, "r^T M r", iteration, dtype,
+                                       solver)
+                    if rz == 0.0:
+                        _reject_zero_rz_of_nonzero_residual(
+                            comm, r, iteration, solver)
+                        return x
+                    if rz < 0.0:
+                        raise ConvergenceError(
+                            f"{solver}: r^T M r = {rz:.6e} of the true "
+                            f"residual is negative at iteration {iteration}; "
+                            "the preconditioner is not positive definite."
+                        )
+                    # If the true residual is no larger than the recursive
+                    # one led to expect, the recursive scalars had not
+                    # drifted and the estimate stands.
+                    error_per_residual = estimator.error_per_residual()
+                    if (error_per_residual is not None
+                            and error_per_residual * rz
+                            < rtol * rtol * energy_sq):
+                        return x
+                    linalg.copy(z, p)
+                    estimator = EnergyErrorEstimate(tau=tau, d_min=d_min)
+                    restart_iteration = iteration
+                    verifying = True
+                    continue
+
+                if next_rz < 0.0:
+                    raise ConvergenceError(
+                        f"{solver}: r^T M r = {next_rz:.6e} is negative at "
+                        f"iteration {iteration}; the preconditioner is not "
+                        "positive definite."
+                    )
+
+                beta = next_rz / rz
+                rz = next_rz
+
+                # p = z + beta * p
+                with timed("update_p"):
+                    linalg.axpby(1.0, z, beta, p)
+
+        estimate = estimator.error_sq
+        raise ConvergenceError(
+            f"{solver} did not converge in {maxiter} iterations (estimated "
+            "energy error "
+            + ("not yet available" if estimate is None
+               else f"{np.sqrt(estimate):.6e}")
+            + f", tolerance {rtol * np.sqrt(max(energy_sq, 0.0)):.6e})"
         )
 
 
