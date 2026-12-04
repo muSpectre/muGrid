@@ -50,13 +50,6 @@ v1.7.0 (not yet released)
 - ENH: The multigrid grid transfer (prolongation and restriction) runs on GPUs
 - BUG: The 3D isotropic stiffness operator on GPUs read material values past the end of their
   fields when an extent was not a multiple of its tile, which could fail with an illegal address
-- ENH: L-BFGS in the free subspace on fields (`muGrid.Optimize.l_bfgs_subspace`), for box
-  constraints and one linear equality (e.g. a volume), with an optional preconditioner as the
-  initial inverse Hessian; all vectors stay on the device and are allocated once
-- ENH: The L-BFGS can keep its curvature pairs in host memory, for grids whose device cannot hold
-  them; the iterates are the same, at the cost of copying the pairs once or twice per iteration
-- ENH: Bound-constrained trust-region Newton-CG on fields, for problems that provide
-  Hessian-vector products
 - ENH: The homogenization example offers the heterogeneous multigrid and Green-Jacobi, a material
   scale per voxel from a file, and a preconditioner precision of its own
 - ENH: The preconditioner benchmark compares several preconditioners per study, records their
