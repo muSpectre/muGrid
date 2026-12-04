@@ -1041,7 +1041,8 @@ def tr_newton_bounded(
     fun : callable
         ``fun(x, gradient) -> float``: writes the gradient at the field `x`
         into the field `gradient` and returns the objective, summed over all
-        ranks.
+        ranks. A trial point with a non-finite objective (e.g. ``inf`` for
+        an inadmissible state) is rejected, and the radius shrinks.
     x : muGrid.Field
         Start vector, overwritten with the solution.
     hessp : callable
@@ -1299,7 +1300,11 @@ def tr_newton_bounded(
 
                 actual = objective - trial_objective
                 floor = 10.0 * np.finfo(float).eps * (1.0 + abs(objective))
-                if predicted <= floor and actual >= -floor:
+                if not math.isfinite(trial_objective):
+                    # an inadmissible point, also for nan and -inf: rejected,
+                    # and the radius shrinks
+                    rho = -math.inf
+                elif predicted <= floor and actual >= -floor:
                     rho = 1.0
                 else:
                     rho = actual / predicted

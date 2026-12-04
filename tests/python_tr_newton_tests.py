@@ -204,6 +204,25 @@ def test_non_finite_objective_at_the_start_is_an_error(start_value):
 
 
 @serial_only
+@pytest.mark.parametrize("beyond", [np.nan, -np.inf, np.inf])
+def test_non_finite_trial_objective_is_rejected(beyond):
+    """An objective that is not finite beyond x = 0.6: the trial point is
+    rejected and the radius shrinks, until the step fits."""
+    fc = GlobalFieldCollection((N,))
+    x = fc.real_field("x")
+    x.s[...] = 0.5
+    fun, hessp = quadratic_up_to(0.6, beyond)
+    result = tr_newton_bounded(Communicator(), fc, fun, x, hessp, upper=None,
+                               maxiter=30)
+    assert np.isfinite(result.fun)
+    assert 0.59 < float(x.s.max()) <= 0.6
+    rejected = [k for k, rho in enumerate(result.rho_history) if rho == -np.inf]
+    assert len(rejected) > 0
+    for k in rejected:
+        assert result.delta_history[k] == 0.25 * result.delta_history[k - 1]
+
+
+@serial_only
 def test_hessp_gets_the_forcing_tolerance():
     xp = np
     fc = GlobalFieldCollection((N,))
