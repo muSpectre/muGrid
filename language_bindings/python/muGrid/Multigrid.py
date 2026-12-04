@@ -174,7 +174,7 @@ def axis_colouring(n):
 
 def galerkin_by_probing(apply_fine, transfer, fine_decomposition,
                         coarse_decomposition, layout, stencil,
-                        name="mg-probe", dtype=np.float64):
+                        name="mg-probe", dtype=np.float64, fine_vectors=None):
     """Measure ``R A P`` into the coarse stencil field ``stencil``.
 
     ``apply_fine(x, y)`` computes ``y = A x`` on nodal fields of
@@ -192,6 +192,13 @@ def galerkin_by_probing(apply_fine, transfer, fine_decomposition,
 
     ``dtype`` is the precision of the probe vectors, i.e. of ``apply_fine``;
     the measured blocks are written into ``stencil`` in its own precision.
+
+    ``fine_vectors``, optional: two nodal fields of ``fine_decomposition`` in
+    ``dtype`` to hold ``P e`` and ``A P e`` (e.g. a multigrid level's own work
+    vectors, free while the setup runs). Without them two fields are created
+    (named ``<name>-Pe``, ``<name>-APe``). Their content on entry does not
+    matter: the prolongation and ``apply_fine`` overwrite the interior, and
+    ghosts are exchanged before they are read.
     """
     nc = layout.nb_components
     dim = layout.dim
@@ -200,8 +207,14 @@ def galerkin_by_probing(apply_fine, transfer, fine_decomposition,
     local = tuple(int(n) for n in coarse_decomposition.nb_subdomain_grid_pts)
 
     probe = _real_field(coarse_decomposition, f"{name}-e", nc, dtype)
-    fine_in = _real_field(fine_decomposition, f"{name}-Pe", nc, dtype)
-    fine_out = _real_field(fine_decomposition, f"{name}-APe", nc, dtype)
+    if fine_vectors is None:
+        fine_in = _real_field(fine_decomposition, f"{name}-Pe", nc, dtype)
+        fine_out = _real_field(fine_decomposition, f"{name}-APe", nc, dtype)
+    else:
+        fine_in, fine_out = fine_vectors
+        if any(np.dtype(v.dtype) != np.dtype(dtype) for v in fine_vectors):
+            raise ValueError("fine_vectors must have the probe precision "
+                             f"{np.dtype(dtype)}")
     response = _real_field(coarse_decomposition, f"{name}-RAPe", nc, dtype)
     xp = _array_module(probe)
 
@@ -304,8 +317,9 @@ def galerkin_rap(fine_stencil, fine_decomposition, coarse_stencil,
     is gathered into a work field (the transposed neighbour block for a
     mirrored ``s``), its ghosts exchanged, and its contributions added to the
     coarse blocks of the stored offsets and the centre, accumulated in double
-    precision. No fine operator applies; ``O(27² nc²)`` operations per coarse
-    node.
+    precision and then stored in the precision of ``coarse_stencil`` (a
+    float32 stencil rounds every entry once per level). No fine operator
+    applies; ``O(27² nc²)`` operations per coarse node.
     """
     nc = layout.nb_components
     dim = layout.dim
@@ -459,8 +473,10 @@ class ScaledLocalMatrices:
     pixel attains it.
 
     Safeguards: :meth:`check_operator` compares the operator with the local
-    sum on random patches (the multigrid calls it once, at construction), and
-    :meth:`check_nonnegative` checks ``s ≥ 0`` (at every setup).
+    sum on random patches (the multigrid calls it once, at construction);
+    at every setup :meth:`check_nonnegative` checks that the scales are
+    finite, ``≥ 0`` and not all zero, and :meth:`node_mismatch` compares the
+    operator with the local sum at random nodes.
 
     Parameters
     ----------
@@ -586,18 +602,82 @@ class ScaledLocalMatrices:
                 self._bounds[level] = best
         return self._bounds[level]
 
+    def translations_are_null(self):
+        """Whether every ``K_k`` annihilates the translations (the same
+        value of a component on all corners): then they are null vectors
+        of ``Σ s_k K_k`` for any scales, by construction."""
+        nc = self.matrices.shape[1] // 2 ** self._dim()
+        translations = np.kron(np.ones((2 ** self._dim(), 1)), np.eye(nc))
+        return bool(np.abs(self.matrices @ translations).max()
+                    <= 1e-10 * np.abs(self.matrices).max())
+
     # -- safeguards ----------------------------------------------------------
 
     def check_nonnegative(self, communicator=None):
-        """Raise unless every ``s_k ≥ 0`` (global minimum)."""
+        """Raise unless every ``s_k`` is finite and ``≥ 0`` and some
+        ``s_k > 0`` (global extrema, one reduction)."""
         values = self.scale_values()
-        local = float(values.min()) if values.size else np.inf
+        # (minimum, -maximum, all finite): reduced together by a minimum. A
+        # NaN is kept out of the reduction, whose result for it is undefined.
+        local = np.array([np.inf, np.inf, 1.0])
+        if values.size:
+            if bool(_array_module(self.scales).isfinite(values).all()):
+                local[:2] = float(values.min()), -float(values.max())
+            else:
+                local[2] = 0.0
         if communicator is not None:
-            local = float(communicator.min(local))
-        if not local >= 0.0:
+            local = _to_host(communicator.min(local))
+        if not local[2]:
+            raise ValueError("the material scales must be finite; they "
+                             "contain NaN or inf")
+        if not local[0] >= 0.0:
             raise ValueError(
                 f"the material scales must be >= 0 everywhere for the "
-                f"multigrid's smoother bound to hold; the minimum is {local}")
+                f"multigrid's smoother bound to hold; the minimum is "
+                f"{local[0]}")
+        if not -local[1] > 0.0:
+            raise ValueError("the material scales are all zero: the operator "
+                             "they describe is zero")
+
+    def node_mismatch(self, x, y, nodes):
+        """The largest relative difference between ``y = A x`` and
+        ``Σ s_k K_k x`` at the interior nodes ``nodes`` (one index array per
+        axis) of this rank; ``inf`` if it is not finite.
+
+        Node ``n`` is corner ``a`` of the pixels ``n - a``: their scales and
+        the values of ``x`` on their corners are read through the ghosts,
+        which must be exchanged (any subdomain size will do). Relative to
+        the sum of the absolute contributions at the node, so that a wrong
+        scale in a soft region counts as much as one in a stiff region.
+        Everything stays on the fields' device."""
+        dim = self._dim()
+        nc = self.matrices.shape[1] // 2 ** dim
+        xp = _array_module(x)
+        nodes = tuple(xp.asarray(n) for n in nodes)
+        g_x, g_s = _ghosts_left(x), _ghosts_left(self.scales)
+        values = x.sg[:, 0]
+        with_ghosts = self.scales.sg
+        scales = with_ghosts.reshape((-1,) + tuple(with_ghosts.shape[-dim:]))
+        expected = xp.zeros((nc, len(nodes[0])))
+        magnitude = xp.zeros_like(expected)
+        corners = _corner_index(dim)
+        for a, corner_a in enumerate(corners):
+            s = scales[(slice(None),) + tuple(
+                n - c + g for n, c, g in zip(nodes, corner_a, g_s))]
+            for b, corner_b in enumerate(corners):
+                v = values[(slice(None),) + tuple(
+                    n - ca + cb + g for n, ca, cb, g
+                    in zip(nodes, corner_a, corner_b, g_x))]
+                for k in range(self.nb_families):
+                    block = xp.asarray(self.matrices[
+                        k, a * nc:(a + 1) * nc, b * nc:(b + 1) * nc])
+                    expected += s[k] * (block @ v)
+                    magnitude += xp.abs(s[k]) * (xp.abs(block) @ xp.abs(v))
+        got = y.s[:, 0][(slice(None),) + nodes]
+        error = xp.abs(got - expected) / xp.maximum(
+            xp.maximum(magnitude, xp.abs(got)), 1e-300)
+        worst = float(error.max()) if error.size else 0.0
+        return worst if np.isfinite(worst) else np.inf
 
     def apply_local(self, x, pixels):
         """``Σ_{p ∈ pixels} s_k(p) K_k x`` for a host array ``x`` of interior
@@ -627,9 +707,24 @@ class ScaledLocalMatrices:
         equal ``Σ s_k K_k x`` from the ``4^d`` pixels touching the patch, and
         vanish elsewhere. Serial runs, or ranks whose subdomain is at least 7
         nodes wide (the patch then does not reach the ghosts), check;
-        the verdict is collective.
+        the verdict is collective. Ranks with smaller subdomains compare
+        nothing here: there the comparison at nodes of the multigrid's every
+        setup (:meth:`node_mismatch`) is the only one.
         """
         comm = _communicator(decomposition, communicator)
+        try:
+            return self._check_operator(apply, decomposition, nb_components,
+                                        comm, nb_patches, seed, rtol)
+        finally:
+            # two vectors of the fine grid, needed only here: freed, not kept
+            # for the whole run (their memory goes once x and y are gone)
+            collection = _collection(decomposition)
+            for name in ("mg-check-x", "mg-check-y"):
+                if collection.field_exists(name):
+                    collection.pop_field(name)
+
+    def _check_operator(self, apply, decomposition, nb_components, comm,
+                        nb_patches, seed, rtol):
         x = _real_field(decomposition, "mg-check-x", nb_components)
         y = _real_field(decomposition, "mg-check-y", nb_components)
         local = tuple(x.s.shape[2:])
@@ -662,13 +757,16 @@ class ScaledLocalMatrices:
                       for off in itertools.product((-2, -1, 0, 1), repeat=dim)]
             expected = self.apply_local(values, pixels)
             scale = max(float(np.abs(expected).max()), 1e-300)
-            worst = max(worst, float(np.abs(got - expected).max()) / scale)
+            error = float(np.abs(got - expected).max()) / scale
+            # a NaN compares false with everything: max() would drop it
+            worst = max(worst, error if np.isfinite(error) else np.inf)
         worst = float(comm.max(worst))
-        if worst > rtol:
+        if not worst <= rtol:
             raise ValueError(
                 "the operator is not Σ_pixels s_k K_k with the given local "
                 f"matrices and scales (relative mismatch {worst:.2e} on a "
-                "random patch). The constant smoother bound would not be "
+                "random patch; inf: not finite). The constant smoother "
+                "bound would not be "
                 "valid; pass local_matrices=None for the bound computed from "
                 "the operator's entries.")
         return worst
@@ -824,6 +922,30 @@ def stencil_diagonal(stencil, layout, out):
         out.s[i] = stencil.s[layout.centre_entry[(i, i)]]
 
 
+def dense_from_local_matrices(local_matrices, nb_components):
+    """Dense matrix ``Σ_pixels Σ_k s_k(p) K_k`` of a periodic operator on
+    the whole (serial) grid of its scales, rows and columns in the order of
+    ``field.s.ravel()`` of a nodal field with ``nb_components``."""
+    lm = local_matrices
+    nc = int(nb_components)
+    scales = _to_host(lm.scale_values()).astype(np.float64)   # (n_k, *grid)
+    grid = tuple(scales.shape[1:])
+    nodes = int(np.prod(grid))
+    corners = _corner_index(len(grid))
+    A = np.zeros((nc * nodes, nc * nodes))
+    for pixel in np.ndindex(*grid):
+        # the pixel's matrix, Σ_k s_k K_k, scattered onto its corner nodes
+        local = np.tensordot(scales[(slice(None),) + pixel], lm.matrices,
+                             axes=1)
+        index = [np.ravel_multi_index(
+            tuple((p + c) % n for p, c, n in zip(pixel, corner, grid)), grid)
+            for corner in corners]
+        rows = np.array([i * nodes + node for node in index
+                         for i in range(nc)])
+        A[np.ix_(rows, rows)] += local
+    return A
+
+
 def dense_from_stencil(stencil, layout):
     """Dense matrix of a periodic stencil field on the whole (serial) grid,
     rows and columns in the order of ``field.s.ravel()``."""
@@ -847,6 +969,63 @@ def dense_from_stencil(stencil, layout):
             if i != j:
                 A[rows[j], rows[i]] += values[(entry, 0) + node]
     return A
+
+
+def coarsest_pseudo_inverse(A, nb_components, translations_null,
+                            rcond=1e-12):
+    """Pseudo-inverse of the dense coarsest matrix ``A`` (rows and columns
+    component by component, as ``field.s.ravel()``), in double precision.
+
+    ``translations_null``: the ``nb_components`` translations are null
+    vectors of the operator by construction (a periodic operator without a
+    mass term). Rounding in the chain of Galerkin products does not keep
+    them: it leaves every node a block row sum ``E(n) = Σ_m A(n, m)``
+    instead of 0, which grows by about 4 per level relative to the largest
+    eigenvalue and moves every piecewise constant mode -- the translations,
+    and a stiff part held by soft layers -- by as much, to either sign.
+    No cut-off relative to the largest eigenvalue can tell that from a
+    genuine soft mode. Instead the known null space is restored and removed:
+
+    1. ``E(n)`` (symmetrised) is subtracted from the centre block of every
+       node, which makes the translations null vectors again, node by node,
+       up to the antisymmetric part of ``E``;
+    2. the matrix is projected onto the complement of the translations,
+       ``Q A Q`` with ``Q = 1 - T Tᵀ``, and inverted there;
+    3. the result is ``Q X Q``: the mean of a right-hand side is ignored and
+       the solution has none.
+
+    What is still cut are eigenvalues of the complement below ``max(1e-12,
+    4 ε)`` of the largest one, ``ε = |A T| / λmax`` after step 1: other
+    exact null vectors (nodes without stiffness, parts held by nothing),
+    which are zero only up to that rounding. ``ε`` is 0 to 1e-13 in double
+    and in 2D float32, up to 5e-8 for a 3D stencil probed in float32.
+
+    Without ``translations_null`` (an operator with a mass or penalty term)
+    nothing is known of the null space: plain pseudo-inverse with the
+    cut-off ``rcond``. The result is symmetric positive semidefinite in
+    both cases."""
+    A = 0.5 * (A + A.T)
+    if not translations_null:
+        return np.linalg.pinv(A, rcond=rcond, hermitian=True)
+    nc = int(nb_components)
+    n = A.shape[0] // nc
+    node = np.arange(n)
+    row_sums = A.reshape(nc, n, nc, n).sum(axis=3)            # E[i, n, j]
+    row_sums = 0.5 * (row_sums + row_sums.transpose(2, 1, 0))
+    for i in range(nc):
+        for j in range(nc):
+            A[i * n + node, j * n + node] -= row_sums[i, :, j]
+    T = np.kron(np.eye(nc), np.full((n, 1), n ** -0.5))       # orthonormal
+    AT = A @ T
+    A = A - T @ AT.T - AT @ T.T + T @ (T.T @ AT) @ T.T        # Q A Q
+    eigenvalues, vectors = np.linalg.eigh(0.5 * (A + A.T))
+    top = max(float(eigenvalues[-1]), 0.0)
+    left = float(np.linalg.norm(AT, 2)) / top if top > 0 else 0.0
+    keep = eigenvalues > max(1e-12, 4.0 * left) * top
+    X = (vectors[:, keep] / eigenvalues[keep]) @ vectors[:, keep].T
+    XT = X @ T
+    X = X - T @ XT.T - XT @ T.T + T @ (T.T @ XT) @ T.T        # Q X Q
+    return 0.5 * (X + X.T)
 
 
 class MultigridPreconditioner(Preconditioner):
@@ -874,19 +1053,45 @@ class MultigridPreconditioner(Preconditioner):
     * With ``local_matrices`` (:class:`ScaledLocalMatrices`, i.e.
       ``A = Σ s_k K_k`` with fixed ``K_k`` and ``s_k ≥ 0``): ``b_l = c_l``, a
       constant per level, independent of the material, computed once. The
-      structure is checked against the operator at construction and
-      ``s ≥ 0`` at every :meth:`setup`.
+      structure is checked against the operator at construction and, with
+      the scales' sign and finiteness, at every :meth:`setup`.
     * Otherwise, and on levels deeper than ``ScaledLocalMatrices.MAX_ATOMS``
       allows: ``b_l = max_i Σ_j |a_ij|/√(a_ii a_jj)`` (Gershgorin) from the
       explicit entries, recomputed at every setup. On the fine level the
       entries are probed (``nc ∏ k_α`` applies).
 
-    Precision: the setup (probing, RAP, bounds, coarsest pseudo-inverse) is
-    done in double precision whatever the cycle's. With
-    ``precision="single"`` the stencils, work vectors and pseudo-inverse are
-    stored in float32 and the cycle runs in float32 between the caller's
+    Coarsening: by default (``coarsening="galerkin"``) the coarse operators
+    are the Galerkin products above, measured at every :meth:`setup` and
+    stored as stencils. A coarsening rule (e.g.
+    :class:`muGrid.MultigridCoarsening.IsotropicRediscretisation`) instead
+    re-discretises the operator on every coarse level with the material
+    averaged onto it: no probing, no stencils, a fused kernel per level. The
+    diagonals, the guaranteed bounds and the coarsest matrix then come from
+    the local matrices of the rule's levels.
+
+    Precision: with ``precision="single"`` the stencils and work vectors
+    are stored in float32 and the cycle runs in float32 between the caller's
     float64 vectors. The fine level runs in float32 when ``operator_single``
-    is given, else in double precision.
+    is given, else in double precision. The setup of a single-precision
+    cycle is in mixed precision, with no double copy of the coarse
+    operators:
+
+    * probing: with ``operator_single`` the products ``R A₀ P e`` are formed
+      in float32 throughout (probe, prolongation, operator, restriction);
+      without it in double, and rounded into the float32 stencil;
+    * deeper levels: each ``R A P`` reads the float32 stencil of the level
+      above, accumulates in double and is rounded to float32 once;
+    * diagonals and bounds: in double, from the double operator or the
+      scales on the fine level, from the float32 entries on coarse levels;
+    * coarsest level: assembled from its float32 stencil (with a coarsening
+      rule: from the float32 averaged material), pseudo-inverted in double
+      and kept in double (:func:`coarsest_pseudo_inverse`).
+
+    Coarsest level: where the translations are null vectors of the operator
+    by construction (no mass term; decided from the local matrices, else
+    from the operator's action), they are removed from the coarsest matrix
+    exactly instead of by a cut-off relative to its largest eigenvalue,
+    which rounding in a deep Galerkin hierarchy defeats.
 
     Parameters
     ----------
@@ -906,11 +1111,18 @@ class MultigridPreconditioner(Preconditioner):
         stiffness operator's ``assemble_diagonal``). Default: from
         ``local_matrices``, else probed.
     degree : int
-        Chebyshev steps per smoothing (2: the V(2, 2) cycle).
+        Chebyshev steps per smoothing (2: the V(2, 2) cycle), at least 1.
     alpha : float
-        Smoothing interval ``[b/α, b]``.
+        Smoothing interval ``[b/α, b]``; finite and greater than 1.
     n_coarsest : int
         Coarsen while every axis stays even and at least this wide.
+    max_coarsest_unknowns : int
+        Most unknowns (nodes × components) the coarsest grid may have. It is
+        solved by a dense pseudo-inverse (kept in double: 8 n² bytes),
+        whose setup takes about 40 n² bytes and O(n³) operations for n
+        unknowns: at the default 4096 about 0.7 GB and 10 s.
+        A grid that stops coarsening above it (an axis with
+        an odd factor, or a thin one) is refused at construction.
     precision : {"double", "single"}
         Precision of the cycle (see above).
     operator_single : callable, optional
@@ -923,13 +1135,26 @@ class MultigridPreconditioner(Preconditioner):
         Records "setup" stages and "vcycle".
     name : str
         Prefix of the work fields.
+    coarsening : "galerkin" or a coarsening rule
+        How the coarse operators are made (see above). Default
+        ``"galerkin"``.
+    check_at_setup : bool
+        Whether every :meth:`setup` compares what the caller declared with
+        the operator (see :meth:`check_consistency`): the smoother's bound is
+        only guaranteed while they agree, and in an optimisation loop the
+        material changes at every setup. It costs one to three fine operator
+        applies: a few percent of a Galerkin setup in 3D, but more than a
+        whole setup with a coarsening rule. In a float32 cycle with
+        ``operator_single`` it needs two or three transient double vectors.
+        Default True; the scales' sign is checked regardless.
     """
 
     def __init__(self, operator, decomposition, nb_components,
                  local_matrices=None, diagonal=None, degree=2, alpha=30.0,
                  n_coarsest=4, n_agglomerate=16, precision="double",
                  operator_single=None, communicator=None, timer=None,
-                 name="mg"):
+                 name="mg", coarsening="galerkin",
+                 max_coarsest_unknowns=4096, check_at_setup=True):
         if precision not in ("double", "single"):
             raise ValueError(f"precision must be 'double' or 'single', got "
                              f"{precision!r}")
@@ -942,14 +1167,34 @@ class MultigridPreconditioner(Preconditioner):
         self.alpha = float(alpha)
         self.n_coarsest = int(n_coarsest)
         self.n_agglomerate = int(n_agglomerate)
+        self.max_coarsest_unknowns = int(max_coarsest_unknowns)
+        self.check_at_setup = bool(check_at_setup)
+        self._nb_checks = 0
         self.precision = precision
         self._timer = timer
         self._name = name
+        if isinstance(coarsening, str):
+            if coarsening != "galerkin":
+                raise ValueError(f"coarsening must be 'galerkin' or a "
+                                 f"coarsening rule, got {coarsening!r}")
+            coarsening = None
+        #: the coarsening rule, or None for Galerkin coarse operators
+        self.coarsening = coarsening
         self.comm = _communicator(decomposition, communicator)
         nb_grid_pts = tuple(int(n) for n in decomposition.nb_domain_grid_pts)
         self.dim = dim = len(nb_grid_pts)
         if self.n_coarsest < 3:
             raise ValueError("n_coarsest must be at least 3")
+        if self.degree < 1:
+            # without a step the smoother leaves its output as it found it
+            raise ValueError("degree must be at least 1 (Chebyshev steps "
+                             f"per smoothing), got {degree!r}")
+        if not (self.alpha > 1.0 and np.isfinite(self.alpha)):
+            raise ValueError("alpha must be finite and greater than 1 (the "
+                             f"smoothing interval is [b/alpha, b]), got "
+                             f"{alpha!r}")
+        _check_coarsest_size(nb_grid_pts, nc, self.n_coarsest,
+                             self.max_coarsest_unknowns)
         self.layout = StencilLayout(dim, nc)
         self.transfer = GridTransfer(dim)
         dtype = np.float32 if precision == "single" else np.float64
@@ -989,8 +1234,8 @@ class MultigridPreconditioner(Preconditioner):
                 self.comm, list(level_pts), nb_subdivisions=subdivisions,
                 nb_ghosts_left=[1] * dim, nb_ghosts_right=[1] * dim,
                 device=device)
-            self.levels.append(_Level(len(self.levels), coarse, self.layout,
-                                      dtype, name))
+            self.levels.append(self._coarse_level(len(self.levels), coarse,
+                                                  dtype, name))
         if len(self.levels) < 2:
             raise ValueError(
                 f"{nb_grid_pts} cannot be coarsened towards n_coarsest="
@@ -1018,10 +1263,9 @@ class MultigridPreconditioner(Preconditioner):
                             nb_subdivisions=[1] * dim,
                             nb_ghosts_left=[1] * dim,
                             nb_ghosts_right=[1] * dim, device=device)
-                    self.tail.append(_Level(
+                    self.tail.append(self._coarse_level(
                         len(self.levels) - 1 + len(self.tail),
-                        tail_decomposition, self.layout, dtype,
-                        f"{name}-tail"))
+                        tail_decomposition, dtype, f"{name}-tail"))
                     if not _coarsenable(level_pts, self.n_coarsest):
                         break
                     level_pts = tuple(n // 2 for n in level_pts)
@@ -1041,9 +1285,26 @@ class MultigridPreconditioner(Preconditioner):
                         if self.levels[0].dtype != self.levels[1].dtype
                         else None)
         self._coarse_pinv = None
+        self._translations_null = False
         if local_matrices is not None:
             local_matrices.check_operator(operator, decomposition, nc,
                                           self.comm)
+        if self.coarsening is not None:
+            self.coarsening.check(operator, decomposition, nc, self.comm)
+            self.coarsening.check_material(self.comm)
+
+    def _coarse_level(self, index, decomposition, dtype, name):
+        """A coarse level: a Galerkin stencil level, or with a coarsening
+        rule an operator level applying the rule's operator (kept as
+        ``level.rule``)."""
+        if self.coarsening is None:
+            return _Level(index, decomposition, self.layout, dtype, name)
+        rule = self.coarsening.level(index, decomposition, dtype,
+                                     f"{name}-l{index}")
+        level = _Level(index, decomposition, self.layout, dtype, name,
+                       operator=rule.apply)
+        level.rule = rule
+        return level
 
     def _timed(self, label):
         return self._timer(label) if self._timer is not None else nullcontext()
@@ -1055,40 +1316,43 @@ class MultigridPreconditioner(Preconditioner):
         Jacobi diagonals, smoother bounds and the coarsest pseudo-inverse.
         Call after every change of the operator (material update).
 
-        Computed in double precision into transient fields, then stored in the
-        cycle's precision; the transient fields are freed."""
+        The coarse stencils are measured straight into the levels' own
+        fields, in the cycle's precision (see :meth:`_setup_stencils`); the
+        diagonal of the fine level is computed in double precision. Fields
+        used only by the setup are freed at its end."""
         if self.local_matrices is not None:
             self.local_matrices.check_nonnegative(self.comm)
-        # double-precision fine level for the setup: the cycle's own, or a
-        # transient twin applying the double operator
+        if self.coarsening is not None:
+            self.coarsening.check_material(self.comm)
+        if self.check_at_setup:
+            with self._timed("setup: check"):
+                self.check_consistency()
+        if self.coarsening is not None:
+            self._setup_rediscretised()
+            return
         fine = self.levels[0]
-        setup_fine = fine if fine.dtype == np.float64 else _Level(
-            0, self.decomposition, self.layout, np.float64,
-            f"{self._name}-setup", operator=self.operator)
+        setup_fine, diagonal_0 = self._fine_setup_level()
         stencils = self._setup_stencils(self.levels[1:])
-        diagonal_0 = (setup_fine.dinv if setup_fine is fine
-                      else setup_fine.vector("dinv"))
 
         with self._timed("setup: diagonal"):
             self._fine_diagonal(setup_fine, diagonal_0)
         with self._timed("setup: galerkin"):
             # A float32 fine level probes with its float32 operator: on
             # GPUs with weak double throughput the double operator costs ~10x
-            # more, and probing dominates the setup. The blocks are summed in
-            # double either way (R A P is accumulated in the stencil field).
+            # more, and probing dominates the setup. The whole product
+            # R A P e is then formed in float32 (probe, prolongation,
+            # operator and restriction) and its blocks are float32 values.
+            # The probe vectors on the fine grid are the fine level's own
+            # work vectors d and t (free while the setup runs).
             galerkin_by_probing(fine.operator, self.transfer,
                                 self.decomposition,
                                 self.levels[1].decomposition, self.layout,
                                 stencils[1], name=f"{self._name}-probe",
-                                dtype=fine.dtype)
+                                dtype=fine.dtype,
+                                fine_vectors=(fine.d, fine.t))
             self._rap_chain(self.levels[1:], stencils)
         with self._timed("setup: bounds"):
-            fine.decomposition.communicate_ghosts(diagonal_0)
-            fine.bound, fine.bound_source = self._bound(
-                fine, setup_fine, None, diagonal_0)
-            _invert_in_place(diagonal_0)
-            if diagonal_0 is not fine.dinv:
-                _copy_cast(diagonal_0, fine.dinv)
+            self._fine_smoother(setup_fine, diagonal_0)
             self._smoother_setup(self.levels[1:-1], stencils, setup_fine)
         with self._timed("setup: coarsest"):
             if self.tail is None:
@@ -1099,21 +1363,252 @@ class MultigridPreconditioner(Preconditioner):
                                         self.levels[-1])
                 if self.comm.rank == 0:
                     self._setup_tail(gathered)
-        self._install(self.levels[1:], stencils)
         if setup_fine is not fine:
             for field_name in ("dinv", "r", "d", "t"):
                 setup_fine.pop(field_name)
         self._free_probe_fields()
 
+    def check_consistency(self, rtol=1e-8, rtol_single=1e-4, nb_nodes=1024):
+        """Raise unless what the caller declared still agrees with the
+        operator; :meth:`setup` calls it unless ``check_at_setup=False``.
+
+        The double operator is applied once to a vector ``x`` that differs
+        from call to call, ``y = A x``. Then
+
+        * ``y`` must be finite (a NaN or inf anywhere in the material);
+        * with ``local_matrices``: ``y = Σ s_k K_k x`` at ``nb_nodes`` random
+          nodes per rank, other ones at every call
+          (:meth:`ScaledLocalMatrices.node_mismatch`, relative ``rtol``);
+        * with a coarsening rule: its level-0 operator, i.e. its material
+          fields, gives ``y`` (largest difference ``rtol`` of ``max |y|``);
+        * with ``operator_single``: it gives ``y`` to ``rtol_single``.
+
+        One reduction; every rank raises. In a double cycle the vectors are
+        the fine level's own work vectors, else transient fields."""
+        fine, nc = self.levels[0], self.nb_components
+        decomposition, rule = self.decomposition, self.coarsening
+        lm = self.local_matrices
+        self._nb_checks += 1
+        own = fine.dtype == np.float64
+        names = ["d", "t", "r"] if own else [
+            "check-x", "check-y", "check-z"][:3 if rule is not None else 2]
+        # (non-finite, |y|, nodes, rule, single): local maxima
+        local = np.zeros(5)
+        try:
+            x, y = (_real_field(decomposition, f"{self._name}-{n}", nc)
+                    if not own else fine.vector(n) for n in names[:2])
+            xp = _array_module(x)
+            self._fill_check_vector(x, self._nb_checks)
+            self.operator(x, y)
+            local[1] = float(xp.abs(y.s).max()) if y.s.size else 0.0
+            local[0] = not np.isfinite(local[1])
+            if lm is not None and x.s.size:
+                decomposition.communicate_ghosts(lm.scales)
+                rng = np.random.default_rng([self._nb_checks, self.comm.rank])
+                local[2] = lm.node_mismatch(x, y, tuple(
+                    rng.integers(0, n, nb_nodes) for n in x.s.shape[2:]))
+            if self._own_fine_vectors:
+                _copy_cast(x, fine.d)
+                fine.operator(fine.d, fine.t)
+                local[4] = float(xp.abs(fine.t.s - y.s).max()) \
+                    if y.s.size else 0.0
+            if rule is not None:
+                z = (_real_field(decomposition, f"{self._name}-{names[2]}",
+                                 nc) if not own else fine.vector(names[2]))
+                rule.apply_fine(x, z)
+                local[3] = float(xp.abs(z.s - y.s).max()) if y.s.size else 0.0
+        finally:
+            if not own:
+                collection = _collection(decomposition)
+                for n in names:
+                    if collection.field_exists(f"{self._name}-{n}"):
+                        collection.pop_field(f"{self._name}-{n}")
+        # a NaN is kept out of the reduction (its result is undefined)
+        local[~np.isfinite(local)] = np.inf
+        not_finite, scale, nodes, coarsening, single = _to_host(
+            self.comm.max(local))
+        if not_finite or not scale < np.inf:
+            raise ValueError(
+                "the operator applied to a finite vector is not finite: its "
+                "material contains NaN or inf")
+        if not nodes <= rtol:
+            raise ValueError(
+                "the operator is not Σ_pixels s_k K_k with the scales of "
+                f"local_matrices (relative mismatch {nodes:.2e} at a node): "
+                "were the scales updated with the material? The constant "
+                "smoother bound would not be valid.")
+        if not coarsening <= rtol * scale:
+            raise ValueError(
+                "the coarsening rule does not reproduce the operator "
+                f"(relative mismatch {coarsening / max(scale, 1e-300):.2e}): "
+                "were its (lambda, mu) fields updated with the material?")
+        if not single <= rtol_single * scale:
+            raise ValueError(
+                "operator_single does not agree with operator (relative "
+                f"mismatch {single / max(scale, 1e-300):.2e}): were its "
+                "float32 material fields updated with the material?")
+
+    def _fill_check_vector(self, x, seed):
+        """``x_i(n) = Σ_α r_iα[n_α]`` with random ``r_iα`` per component and
+        axis, in the global index (the same vector for every decomposition):
+        no zero strain anywhere, and made from 1D arrays alone."""
+        rng = np.random.default_rng(seed)
+        xp = _array_module(x)
+        dim, pts = self.dim, self.levels[0].nb_grid_pts
+        location = tuple(int(o) for o in
+                         self.decomposition.subdomain_locations)
+        local = tuple(x.s.shape[2:])
+        for i in range(self.nb_components):
+            total = xp.zeros(local)
+            for a in range(dim):
+                shape = [1] * dim
+                shape[a] = local[a]
+                total += xp.asarray(rng.standard_normal(pts[a])[
+                    location[a]:location[a] + local[a]]).reshape(shape)
+            x.s[i, 0][...] = total
+
+    def _fine_setup_level(self):
+        """The double-precision fine level of the setup and its diagonal
+        field: the cycle's own fine level, or a transient twin applying the
+        double operator (its fields are freed at the end of the setup)."""
+        fine = self.levels[0]
+        if fine.dtype == np.float64:
+            return fine, fine.dinv
+        twin = _Level(0, self.decomposition, self.layout, np.float64,
+                      f"{self._name}-setup", operator=self.operator)
+        return twin, twin.vector("dinv")
+
+    def _fine_smoother(self, setup_fine, diagonal):
+        """Bound and inverse diagonal of the fine level from its double
+        diagonal."""
+        fine = self.levels[0]
+        fine.decomposition.communicate_ghosts(diagonal)
+        self._translations_null = self._translations_are_null(setup_fine,
+                                                              diagonal)
+        fine.bound, fine.bound_source = self._bound(fine, setup_fine, None,
+                                                    diagonal)
+        _invert_in_place(diagonal)
+        if diagonal is not fine.dinv:
+            _copy_cast(diagonal, fine.dinv)
+
+    def _translations_are_null(self, setup_fine, diagonal):
+        """Whether the translations are null vectors of the operator by
+        construction, which decides how the coarsest level is inverted
+        (:func:`coarsest_pseudo_inverse`). Galerkin products keep such a
+        null space in exact arithmetic (``P`` reproduces constants), and a
+        coarsening rule's levels are the same kind of operator. From the
+        local matrices if there are any; else the double operator is
+        applied to the ``nc`` translations (the probed bound of that case
+        costs far more), ``|A t| ≤ 1e-10 max diag(A)``."""
+        if self.local_matrices is not None:
+            return self.local_matrices.translations_are_null()
+        x, y = setup_fine.vector("d"), setup_fine.vector("t")
+        xp = _array_module(x)
+        local = np.zeros(2)
+        for i in range(self.nb_components):
+            x.set_zero()
+            x.s[i] = 1.0
+            setup_fine.apply(x, y)
+            if y.s.size:
+                local[0] = max(local[0], float(xp.abs(y.s).max()))
+        if diagonal.s.size:
+            local[1] = float(xp.abs(diagonal.s).max())
+        local[~np.isfinite(local)] = np.inf
+        worst, scale = _to_host(self.comm.max(local))
+        return bool(worst <= 1e-10 * scale)
+
+    def _setup_rediscretised(self):
+        """The setup with a coarsening rule: the fine diagonal and bound as
+        with Galerkin; then per coarse level the material averaged from the
+        next finer one, the diagonal from the level's local matrices and
+        their guaranteed bound; the coarsest pseudo-inverse from the local
+        matrices of the coarsest level. No probing, no stencils."""
+        fine = self.levels[0]
+        setup_fine, diagonal_0 = self._fine_setup_level()
+        with self._timed("setup: diagonal"):
+            self._fine_diagonal(setup_fine, diagonal_0)
+        with self._timed("setup: bounds"):
+            self._fine_smoother(setup_fine, diagonal_0)
+        if setup_fine is not fine:
+            for field_name in ("dinv", "r", "d", "t"):
+                setup_fine.pop(field_name)
+        with self._timed("setup: coarse material"):
+            finer = None
+            for level in self.levels[1:]:
+                level.rule.coarsen_from(finer)
+                finer = level.rule
+        with self._timed("setup: bounds"):
+            self._rediscretised_smoothers(self.levels[1:-1])
+        with self._timed("setup: coarsest"):
+            if self.tail is None:
+                self._factorise_coarsest_from_local_matrices(self.levels[-1])
+            else:
+                # the serial tail on rank 0 starts from the material of the
+                # last distributed level
+                last = self.levels[-1]
+                gathered = [self._gather(field, last)
+                            for field in last.rule.material_fields()]
+                if self.comm.rank == 0:
+                    tail = self.tail
+                    tail[0].rule.set_material(*gathered)
+                    for upper, lower in zip(tail[:-1], tail[1:]):
+                        lower.rule.coarsen_from(upper.rule)
+                    self._rediscretised_smoothers(tail[:-1])
+                    self._factorise_coarsest_from_local_matrices(tail[-1])
+
+    def _rediscretised_smoothers(self, levels):
+        """Diagonal, bound and inverse diagonal of re-discretised smoothed
+        levels: ``diag(A_l) = Σ s_k diag(K_k)`` from the level's local
+        matrices, and the rule's bound of the element matrix, which is
+        guaranteed for every material the rule admits (mediant inequality;
+        the rule's ``check_material`` at every setup) and needs no
+        reduction over ranks."""
+        for level in levels:
+            lm = level.rule.local_matrices
+            diagonal = (level.dinv if self.dtype == np.float64
+                        else level.vector("dinv64", np.float64))
+            self._diagonal_from_local_matrices(diagonal, lm,
+                                               level.decomposition)
+            level.decomposition.communicate_ghosts(diagonal)
+            level.bound = level.rule.bound()
+            level.bound_source = "local matrices (re-discretised)"
+            _invert_in_place(diagonal)
+            if diagonal is not level.dinv:
+                _copy_cast(diagonal, level.dinv)
+                level.pop("dinv64")
+
+    def _factorise_coarsest_from_local_matrices(self, level):
+        """Dense pseudo-inverse of a re-discretised coarsest level, the
+        matrix assembled in double from its local matrices and its averaged
+        material (on the host); see :meth:`_factorise_coarsest`. Its
+        translations are null vectors to round-off (1e-15 of the largest
+        eigenvalue, whatever the depth)."""
+        A = dense_from_local_matrices(level.rule.local_matrices,
+                                      self.nb_components)
+        self._store_coarsest(level, A, level.dtype)
+
+    def _store_coarsest(self, level, A, dtype):
+        """Pseudo-invert the coarsest matrix ``A``, assembled from data of
+        precision ``dtype``, and keep the result on the level's device."""
+        pinv = coarsest_pseudo_inverse(
+            A, self.nb_components, self._translations_null,
+            rcond=1e-12 if np.dtype(dtype) == np.float64 else 1e-5)
+        self._coarse_pinv = _array_module(level.x).asarray(pinv)
+
     def _setup_stencils(self, levels):
-        """The double-precision stencils of the setup: the levels' own in a
-        double cycle, transient copies in a single one."""
-        if self.dtype == np.float64:
-            return {level.index: level.stencil for level in levels}
-        return {level.index: make_stencil_field(
-                    level.decomposition, self.layout,
-                    f"{level.name}-stencil64")
-                for level in levels}
+        """The stencils the setup measures into: the levels' own, in the
+        cycle's precision. In a single-precision cycle a float32 fine level
+        probes with its float32 operator (the measured entries are float32
+        values), every RAP reads the float32 stencil above it, accumulates
+        in double and rounds each entry once per level, the Gershgorin bound
+        promotes the entries to double, and the coarsest level is factorised
+        in double on the host. Against double copies of the stencils during
+        the setup (as before) the PCG iteration counts were the same up to a
+        contrast of 1e6 and within 2 at 1e8-1e9 (2D 64², 3D 32³, inclusions
+        and random soft voxels).
+        Those transient double copies were the largest part of the setup's
+        memory (about 175 bytes per fine voxel in 3D elasticity)."""
+        return {level.index: level.stencil for level in levels}
 
     def _rap_chain(self, levels, stencils):
         for upper, lower in zip(levels[:-1], levels[1:]):
@@ -1135,14 +1630,6 @@ class MultigridPreconditioner(Preconditioner):
                 _copy_cast(diagonal, level.dinv)
                 level.pop("dinv64")
 
-    def _install(self, levels, stencils):
-        """Store the double setup stencils in the cycle's precision."""
-        if self.dtype == np.float64:
-            return
-        for level in levels:
-            _copy_cast(stencils[level.index], level.stencil)
-            level.pop("stencil64")
-
     def _setup_tail(self, gathered):
         """Rank 0: the serial hierarchy below the last distributed level,
         starting from that level's gathered stencil."""
@@ -1157,7 +1644,6 @@ class MultigridPreconditioner(Preconditioner):
         self._smoother_setup(tail[:-1], stencils,
                              comm=_serial_communicator())
         self._factorise_coarsest(tail[-1], stencils[tail[-1].index])
-        self._install(tail, stencils)
 
     def _free_probe_fields(self):
         """The fine probe vectors and the RAP block are setup-only."""
@@ -1213,12 +1699,16 @@ class MultigridPreconditioner(Preconditioner):
         else:
             self._probe_diagonal(setup_fine, out)
 
-    def _diagonal_from_local_matrices(self, out):
+    def _diagonal_from_local_matrices(self, out, lm=None,
+                                      decomposition=None):
         """``diag(A) = Σ_a Σ_k K_k[a, a] s_k(n - a)``: node ``n`` is corner
-        ``a`` of pixel ``n - a``, read through the ghosts of the scales."""
-        lm = self.local_matrices
+        ``a`` of pixel ``n - a``, read through the ghosts of the scales.
+        Default: the fine operator's local matrices."""
+        lm = self.local_matrices if lm is None else lm
+        decomposition = (self.decomposition if decomposition is None
+                         else decomposition)
         nc, dim = self.nb_components, self.dim
-        self.decomposition.communicate_ghosts(lm.scales)
+        decomposition.communicate_ghosts(lm.scales)
         with_ghosts = lm.scales.sg
         s = with_ghosts.reshape((-1,) + tuple(with_ghosts.shape[-dim:]))
         g = _ghosts_left(lm.scales)
@@ -1321,20 +1811,30 @@ class MultigridPreconditioner(Preconditioner):
         return float(self.comm.max(local_max))
 
     def _factorise_coarsest(self, level, stencil):
-        """Dense pseudo-inverse of the coarsest operator (periodic: the
-        constants are its null space), from its double-precision stencil.
+        """Dense pseudo-inverse of the coarsest operator, from its stencil,
+        in double precision on the host (:func:`coarsest_pseudo_inverse`).
 
-        The cut-off is relative to the largest eigenvalue: 1e-12 when the
-        hierarchy was probed in double, 1e-5 when in single precision, where
-        rounding leaves the null space at about 1e-7 instead of 0 (it must be
-        cut, not inverted); the smallest nonzero eigenvalue of a 4^d grid is
-        O(0.1) of the largest."""
+        A periodic operator without a mass term has the translations as
+        null vectors, by construction; they are then removed exactly, not
+        by a cut-off, since rounding in the Galerkin chain moves their
+        eigenvalue (and that of every other piecewise constant mode) by
+        about 4 per level relative to the largest eigenvalue. 2D,
+        homogeneous, on a GPU: 9e-15 with 5 levels (64²), 2e-12 with 9
+        (1024²) in double; 4e-6 with 5 levels, 1e-3 with 9 in float32 with
+        a float32 fine operator. A relative cut-off (formerly 1e-12, or
+        1e-5 for a float32 stencil) inverted these eigenvalues on deep
+        hierarchies -- PCG stopped with "r^T M r is not positive" from
+        1024² (GPU) or 2048² (CPU) in double -- and in float32 removed
+        every genuine mode softer than 1e-5.
+
+        The pseudo-inverse is kept in double also in a float32 cycle: its
+        entries span the condition of the coarsest matrix, which float32
+        does not hold once soft modes are kept (the product with the
+        float32 right-hand side is formed in double and rounded once). An
+        operator whose translations are not null vectors keeps the plain
+        cut-off, 1e-12 for a double stencil and 1e-5 for a float32 one."""
         A = dense_from_stencil(stencil, self.layout)
-        A = 0.5 * (A + A.T)
-        rcond = 1e-12 if self.levels[0].dtype == np.float64 else 1e-5
-        pinv = np.linalg.pinv(A, rcond=rcond, hermitian=True)
-        xp = _array_module(level.x)
-        self._coarse_pinv = xp.asarray(pinv.astype(level.dtype))
+        self._store_coarsest(level, A, stencil.dtype)
 
     # -- the cycle ---------------------------------------------------------------
 
@@ -1430,9 +1930,22 @@ class MultigridPreconditioner(Preconditioner):
 
     @staticmethod
     def _jacobi(level, r, z):
-        """``z = D⁻¹ r`` on the interior."""
+        """``z = D⁻¹ r``, exact on the interior.
+
+        On a GPU the product runs over the whole contiguous buffers (see
+        :func:`_contiguous_view`): an elementwise kernel on the strided
+        ghost-free views ``.s`` computes a multi-dimensional index per
+        element and took a sixth of a V-cycle at 128³. The ghost entries of
+        ``z`` then hold ``dinv · r`` of the ghosts; they are finite (``dinv``
+        is inverted on the whole buffer) and every reader of ``z`` exchanges
+        its ghosts first."""
         xp = _array_module(r)
-        xp.multiply(level.dinv.s, r.s, out=z.s)
+        dim = len(level.nb_grid_pts)
+        views = [_contiguous_view(field, dim) for field in (level.dinv, r, z)]
+        if all(view is not None for view in views):
+            xp.multiply(views[0], views[1], out=views[2])
+        else:
+            xp.multiply(level.dinv.s, r.s, out=z.s)
 
     # -- diagnostics -------------------------------------------------------------
 
@@ -1446,6 +1959,33 @@ class MultigridPreconditioner(Preconditioner):
 def _coarsenable(nb_grid_pts, n_coarsest):
     """Whether a grid can be halved with every axis staying >= n_coarsest."""
     return all(n % 2 == 0 and n // 2 >= n_coarsest for n in nb_grid_pts)
+
+
+def _check_coarsest_size(nb_grid_pts, nb_components, n_coarsest,
+                         max_unknowns):
+    """Raise if the coarsest grid of ``nb_grid_pts`` -- where the halving
+    stops, serial or distributed -- has more than ``max_unknowns`` unknowns:
+    its dense pseudo-inverse would not be affordable. A grid that cannot be
+    halved at all is left to the caller's own error."""
+    coarsest = tuple(nb_grid_pts)
+    while _coarsenable(coarsest, n_coarsest):
+        coarsest = tuple(n // 2 for n in coarsest)
+    unknowns = int(nb_components) * int(np.prod(coarsest, dtype=np.int64))
+    if coarsest == tuple(nb_grid_pts) or unknowns <= max_unknowns:
+        return
+    stopped = ", ".join(
+        f"axis {a} ({n} points: " + ("odd" if n % 2 else "too thin") + ")"
+        for a, n in enumerate(coarsest) if n % 2 or n // 2 < n_coarsest)
+    raise ValueError(
+        f"the grid {tuple(nb_grid_pts)} coarsens only down to {coarsest}: "
+        f"{unknowns} unknowns, more than max_coarsest_unknowns="
+        f"{max_unknowns}. The coarsest grid is solved by a dense "
+        f"pseudo-inverse, here a matrix of {unknowns ** 2 * 8 / 2 ** 30:.3g} "
+        "GiB and several times that to compute. Every axis is halved while "
+        f"all stay even and at least n_coarsest={n_coarsest} wide; this "
+        f"stopped at {stopped}. Use grid sizes with more factors of two on "
+        "every axis (e.g. 96 or 128 instead of 100), or pass a larger "
+        "max_coarsest_unknowns to accept the cost.")
 
 
 def _serial_communicator():
@@ -1466,10 +2006,37 @@ def _invert_in_place(field):
     xp.divide(1.0, values, out=values)
 
 
+def _contiguous_view(field, dim):
+    """The whole buffer of a device field (ghosts included) as a C-contiguous
+    array, or None if there is no such view (host fields keep the components
+    of a node together).
+
+    On a device muGrid stores a field component by component with the grid
+    points innermost, x fastest: reversing the spatial axes of ``field.sg``
+    gives a C-contiguous array ``[components..., sub-points, z, y, x]``.
+    Elementwise kernels on it run at memory bandwidth; use it for pointwise
+    operations whose result on the ghosts does not matter."""
+    values = field.sg
+    if _array_module(field) is np:
+        return None
+    lead = values.ndim - dim
+    view = values.transpose(*range(lead), *reversed(range(lead, values.ndim)))
+    return view if view.flags.c_contiguous else None
+
+
 def _copy_cast(source, target):
     """``target = source`` for fields of possibly different precision (whole
-    buffers, ghosts included)."""
+    buffers, ghosts included). On a device the cast runs over the contiguous
+    buffers (:func:`_contiguous_view`): on the component-first strided view
+    ``.sg`` the elementwise kernel computes an index per element, which made
+    the two casts per V-cycle 7 ms of 43 at 256³ on an L40S."""
     if np.dtype(source.dtype) == np.dtype(target.dtype):
         linalg.copy(source, target)
+        return
+    dim = len(_ghosts_left(source))
+    source_view = _contiguous_view(source, dim)
+    target_view = _contiguous_view(target, dim)
+    if source_view is not None and target_view is not None:
+        target_view[...] = source_view
     else:
         target.sg[...] = source.sg
