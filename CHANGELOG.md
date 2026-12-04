@@ -19,6 +19,11 @@ Change log for µGrid
 v1.7.0 (not yet released)
 -------------------------
 
+- ENH: Conjugate gradients can stop on an estimate of the energy-norm error relative to the
+  solution's energy, at one global reduction per iteration less than the residual test
+- ENH: A solve stopped on the energy-error estimate can be checked against the true residual
+  before it returns (`verify=True`); a float32 solve can otherwise return up to 74 times over
+  the tolerance on ill-conditioned systems
 - ENH: Geometric multigrid preconditioner for heterogeneous operators, its coarse levels measured
   from the operator's action (no element built in); CPU, GPU, MPI and single precision
 - ENH: Its Chebyshev smoother uses a guaranteed eigenvalue bound on every level, not an estimate,

@@ -143,6 +143,7 @@ jobs:
               tests/python_ghost_overlap_tests.py \
               tests/python_decomposition_tests.py \
               tests/python_solvers_tests.py \
+              tests/python_cg_energy_tests.py \
               tests/python_optimize_tests.py \
               --cov=muGrid "$report"' || true
 
@@ -288,6 +289,7 @@ jobs:
               tests/python_ghost_overlap_tests.py \
               tests/python_decomposition_tests.py \
               tests/python_solvers_tests.py \
+              tests/python_cg_energy_tests.py \
               tests/python_optimize_tests.py \
               --cov=muGrid "$report"' || true
 

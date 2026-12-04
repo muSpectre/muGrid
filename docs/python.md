@@ -630,7 +630,8 @@ They work for host and device fields and in MPI runs.
 
 ```python
 from muGrid.Solvers import (conjugate_gradients,
-                            conjugate_gradients_pipelined, ConvergenceError)
+                            conjugate_gradients_pipelined,
+                            conjugate_gradients_energy, ConvergenceError)
 ```
 
 ### conjugate_gradients
@@ -685,6 +686,79 @@ Pipelined CG (Ghysels–Vanroose) with one non-blocking global reduction per
 iteration, overlapped with the operator and preconditioner applications, and
 periodic residual replacement every `replacement_interval` iterations.
 Parameters, return value and exceptions are as for `conjugate_gradients`.
+
+### conjugate_gradients_energy
+
+```python
+conjugate_gradients_energy(comm, fc, b, x, hessp, prec=None, rtol=1e-6,
+                           d_min=0, tau=0.25, maxiter=1000, callback=None,
+                           timer=None, verify=False)
+```
+
+Preconditioned CG stopped on the energy-norm error instead of the residual:
+the solve ends when an estimate of
+$\|\mathbf{x} - \mathbf{x}_k\|_\mathbf{A}$ falls below
+$\mathrm{rtol}\,\|\mathbf{x}\|_\mathbf{A}$, with $\mathbf{x}$ the solution of
+$\mathbf{A}\mathbf{x} = \mathbf{b}$. The energy error is what CG
+minimises and what matters when the solution enters an energy, such as a
+homogenised stiffness or a compliance; the residual can differ from it by
+orders of magnitude, depending on the conditioning.
+
+The estimate is the sum of the squared energy lengths
+$\alpha_j\,\mathbf{r}_j^T\mathbf{z}_j$ of the CG steps after iterate $k$
+(Strakoš & Tichý 2002). It is a lower estimate, and it becomes available a
+few iterations later; the delay is chosen adaptively from the same scalars
+(Meurant, Papež & Tichý 2021). It costs nothing: compared with
+`conjugate_gradients`, each iteration has one global reduction less and the
+solve one operator product less.
+
+The tolerance is relative to the energy norm of the solution for any start
+vector $\mathbf{x}_0$. With
+$\mathbf{r}_0 = \mathbf{b} - \mathbf{A}\mathbf{x}_0$,
+
+$$
+\|\mathbf{x}\|_\mathbf{A}^2 = \mathbf{x}_0^T\mathbf{A}\mathbf{x}_0
++ 2\,\mathbf{x}_0^T\mathbf{r}_0
++ \|\mathbf{x} - \mathbf{x}_0\|_\mathbf{A}^2 ,
+$$
+
+and the last term is the sum of all CG steps, taken as far as it is known.
+This is a lower estimate of the energy of the solution, so the test is never
+looser than stated. The first two terms cancel against the third when the
+start vector has a much larger energy than the solution; the energy is then
+known to about $\varepsilon\,\|\mathbf{x}_0\|_\mathbf{A}^2 /
+\|\mathbf{x}\|_\mathbf{A}^2$ only ($\varepsilon$: round-off of the working
+precision). A system with $\mathbf{b} = \mathbf{0}$ cannot meet a relative
+tolerance from a nonzero start.
+
+| Parameter | Description |
+|-----------|-------------|
+| `comm`, `fc`, `b`, `x`, `hessp`, `prec`, `maxiter`, `timer` | As for `conjugate_gradients`. The work fields' names start with `cg-energy-work`. |
+| `rtol` | Energy-norm error, relative to the energy norm of the solution, at which the solve stops. Default `1e-6`. |
+| `d_min` | Minimal number of CG steps in an error estimate. Default `0`: the adaptive rule alone. A larger value guards against stopping in a phase of stagnation. |
+| `tau` | Targeted relative underestimation of the squared error, between 0 and 1. Default `0.25`. |
+| `verify` | Check the estimate against the true residual before returning (below). Default `False`. |
+| `callback` | `callback(iteration, state)`; `state` holds `x`, `r`, `p`, `z`, `rz`, and `energy_error_sq`, `energy_error_iteration`, `energy_sq`: the latest estimate (`None` before the first, and again after a restart from the true residual until the next one), the iterate it belongs to, numbered like `iteration`, and the squared energy it is compared with (the current lower estimate of $\|\mathbf{x}\|_\mathbf{A}^2$). |
+
+The estimate is built from CG's recursively updated scalars, which keep
+decreasing after the true error has stagnated at the accuracy of the working
+precision. In double precision that is far below any tolerance in use and
+nothing checks for it. In float32 it is within reach of common tolerances:
+an `rtol` below `muGrid.Solvers.FLOAT32_ENERGY_RTOL_FLOOR` (`1e-5`)
+triggers a `RuntimeWarning`, and on ill-conditioned systems the solve can
+return above the tolerance already at looser ones (measured: 4 times at
+`rtol = 1e-4` for a condition number of 1e6). With `verify=True` the solve
+is checked before it returns: the true residual is computed (one operator
+product), and if it is larger than the recursive residuals led to expect,
+CG restarts from it and the estimate of the restarted iteration decides.
+The solve raises `ConvergenceError` when the error so verified stops
+decreasing. The check is off by default because close to the attainable
+accuracy it also raises for solves whose result meets the tolerance.
+
+Returns `x`. Raises `ConvergenceError` at `maxiter` and for an operator or
+preconditioner that is not positive definite. The estimator is also available
+on its own as `EnergyErrorEstimate`, fed with $\alpha_k$ and
+$\mathbf{r}_k^T\mathbf{z}_k$ once per iteration.
 
 ## Preconditioners
 
