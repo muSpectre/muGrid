@@ -1241,7 +1241,8 @@ elif args.preconditioner == "heterogeneous-multigrid":
     local_matrices = None
     if scaled:
         mg_scale = fc.real_field("mg-scale", dtype=np.float64)
-        mg_scale.sg[...] = lambda_field.sg / lam0
+        # from mu: lam0 = 0 for nu = 0
+        mg_scale.sg[...] = mu_field.sg / mu0
         local_matrices = ScaledLocalMatrices.isotropic_stiffness(
             fused_stiffness_op, lam0, mu0, mg_scale)
     with timer("preconditioner_setup"):
