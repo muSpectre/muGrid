@@ -120,6 +120,8 @@ install(FILES
     muGrid/Field.py
     muGrid/linalg.py
     muGrid/MemoryProfiler.py
+    muGrid/Multigrid.py
+    muGrid/MultigridCoarsening.py
     muGrid/Optimize.py
     muGrid/Parallel.py
     muGrid/Preconditioners.py

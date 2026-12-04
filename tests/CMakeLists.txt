@@ -186,8 +186,10 @@ if(MUGRID_ENABLE_PYTHON)
             NAME mugrid_python_binding_tests
             COMMAND ${MUGRID_PYTHON_EXECUTABLE} -m pytest -v -s ${CMAKE_CURRENT_SOURCE_DIR}
         )
+        # 297 s on the GPU coverage runner before the multigrid setup tests
+        # were added: same limit as the MPI variants below.
         set_tests_properties(mugrid_python_binding_tests PROPERTIES
-            TIMEOUT 300
+            TIMEOUT 900
             ENVIRONMENT "${PYTHON_TEST_ENV}"
         )
 
