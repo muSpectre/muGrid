@@ -139,6 +139,51 @@ def test_block_outward(comm, device, dtype, bounds):
     np.testing.assert_array_equal(to_host(d.s), np.where(blocked, 0, d0))
 
 
+NAN_POSITIONS = ["all", "first", "middle", "last"]
+
+
+def with_nan(shape, dtype, where):
+    """Ones, with NaN at one place of the flattened array or everywhere."""
+    values = np.ones(shape, dtype)
+    index = {"all": slice(None), "first": 0, "middle": values.size // 2 + 3,
+             "last": -1}[where]
+    values.reshape(-1)[index] = np.nan
+    return values
+
+
+@pytest.mark.parametrize("device", get_test_devices())
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("where", NAN_POSITIONS)
+def test_norm_inf_is_nan_for_a_nan_entry(comm, device, dtype, where):
+    """A maximum by comparisons drops a NaN, or keeps it only at some
+    places; norm_inf returns NaN wherever it sits."""
+    skip_if_gpu_unavailable(device)
+    setup = KernelSetup(comm, device, dtype)
+    x = setup.field("x")
+    x.s[...] = setup.xp.asarray(with_nan(x.s.shape, dtype, where))
+    assert np.isnan(linalg.norm_inf(x))
+    # ... but not for a NaN in the ghosts
+    x.sg[...] = np.nan
+    x.s[...] = 0.25
+    assert linalg.norm_inf(x) == 0.25
+
+
+@pytest.mark.parametrize("device", get_test_devices())
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("where", NAN_POSITIONS)
+def test_norm_inf_without_ghosts_is_nan_for_a_nan_entry(device, dtype, where):
+    skip_if_gpu_unavailable(device)
+    xp = get_array_module(device)
+    kwargs = {} if device == "cpu" else {"device": create_device(device)}
+    fc = GlobalFieldCollection((37, 61), **kwargs)   # several cache blocks
+    x = fc.real_field("x", (3,), dtype=dtype)
+    x.s[...] = xp.asarray(with_nan(x.s.shape, dtype, where))
+    assert np.isnan(linalg.norm_inf(x))
+    x.s[...] = xp.asarray(np.where(np.isnan(with_nan(x.s.shape, dtype, where)),
+                                   np.inf, -0.5).astype(dtype))
+    assert linalg.norm_inf(x) == np.inf
+
+
 def test_subspace_kernels_reject_fields_of_another_collection():
     fc, other = GlobalFieldCollection((4, 4)), GlobalFieldCollection((4, 4))
     a, b, c = (fc.real_field(name) for name in "abc")
@@ -434,6 +479,50 @@ def test_already_converged_at_start():
 
 
 @serial_only
+@pytest.mark.parametrize("arithmetic", ["kernels", "numpy"])
+def test_multiplier_releases_a_pinned_variable(arithmetic):
+    """f = x0 + 2 x1 with x0 + x1 = 1, from (0, 1): no variable is inside
+    the box, so x0 is pinned with the multiplier 0, while the multiplier of
+    the free set, 2, pushes it into the box. The minimum is at (1, 0)."""
+    fc = GlobalFieldCollection((2,))
+    x, weights = fc.real_field("x"), fc.real_field("weights")
+    x.s[...] = np.array([0.0, 1.0]).reshape(x.s.shape)
+    weights.s[...] = 1.0
+
+    def fun(point, gradient):
+        gradient.s[...] = np.array([1.0, 2.0]).reshape(gradient.s.shape)
+        return float(point.s.ravel() @ np.array([1.0, 2.0]))
+
+    result = l_bfgs_subspace(
+        Communicator(), fc, fun, x, _arithmetic=arithmetic,
+        linear_constraint=LinearConstraint(weights, 1.0))
+    assert result.success, result.message
+    assert result.fun == pytest.approx(1.0, abs=1e-12)
+    np.testing.assert_allclose(x.s.ravel(), [1.0, 0.0], atol=1e-12)
+
+
+@serial_only
+@pytest.mark.parametrize("arithmetic", ["kernels", "numpy"])
+def test_free_variables_without_weight_keep_their_direction(arithmetic):
+    """Weights (1, 0): the only variable with a weight is pinned, and the
+    direction of the other one is tangent to the equality as it is."""
+    fc = GlobalFieldCollection((2,))
+    x, weights = fc.real_field("x"), fc.real_field("weights")
+    x.s[...] = np.array([0.0, 0.5]).reshape(x.s.shape)
+    weights.s[...] = np.array([1.0, 0.0]).reshape(x.s.shape)
+
+    def fun(point, gradient):
+        gradient.s[...] = point.s
+        return 0.5 * float(np.sum(point.s ** 2))
+
+    result = l_bfgs_subspace(
+        Communicator(), fc, fun, x, _arithmetic=arithmetic,
+        linear_constraint=LinearConstraint(weights, 0.0))
+    assert result.success, result.message
+    np.testing.assert_allclose(x.s.ravel(), [0.0, 0.0], atol=1e-5)
+
+
+@serial_only
 def test_maxiter_is_reported_not_raised():
     result, _ = on_fields("laplace", gtol=1e-12, maxiter=3)
     assert not result.success
@@ -464,6 +553,16 @@ def test_callback_can_stop():
                           callback=lambda iteration, state: iteration == 5)
     assert result.success and result.nit == 5
     assert result.message == "STOPPED BY CALLBACK"
+
+
+@serial_only
+def test_callback_stop_reports_max_grad_of_the_returned_point():
+    result, x = on_fields("laplace", gtol=1e-12,
+                          callback=lambda iteration, state: iteration == 5)
+    assert result.message == "STOPPED BY CALLBACK"
+    gradient = to_host(result.gradient.s).ravel()
+    pinned = ((x <= 0.0) & (gradient >= 0.0)) | ((x >= 1.0) & (gradient <= 0.0))
+    assert result.max_grad == np.abs(gradient[~pinned]).max()
 
 
 @serial_only
@@ -669,3 +768,24 @@ def test_distributed_host_pairs_give_the_iterates_of_device_pairs(
                                   solutions["device"][0])
     assert solutions["host"][1:] == solutions["device"][1:]
     assert solutions["host"][2] > 4
+
+
+@pytest.mark.parametrize("device", get_test_devices())
+def test_nan_gradient_is_not_convergence(comm, device):
+    """A gradient that is NaN on the last process and zero elsewhere, with
+    a finite objective: the maximum over the entries, and over the
+    processes, must not lose the NaN."""
+    skip_if_gpu_unavailable(device)
+    decomposition = muGrid.CartesianDecomposition(
+        comm, NB_GRID_PTS, nb_ghosts_left=(1, 1), nb_ghosts_right=(1, 1),
+        device=create_device(device))
+    x = decomposition.real_field("x")
+    x.p[...] = 0.5
+
+    def fun(point, gradient):
+        gradient.p[...] = np.nan if comm.rank == comm.size - 1 else 0.0
+        return 1.0
+
+    result = l_bfgs_subspace(comm, decomposition, fun, x)
+    assert not result.success
+    assert np.isnan(result.max_grad)

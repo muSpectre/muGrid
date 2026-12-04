@@ -177,6 +177,69 @@ def test_callback_can_stop():
 
 
 @serial_only
+def test_callback_gets_max_grad_of_the_accepted_point():
+    seen = []
+
+    def callback(iteration, state):
+        x, gradient = (to_host(state[key].s).ravel() for key in ("x", "gradient"))
+        pinned = (((x <= 0.0) & (gradient >= 0.0))
+                  | ((x >= 1.0) & (gradient <= 0.0)))
+        seen.append((state["max_grad"], np.abs(gradient[~pinned]).max()))
+        return len(seen) == 3
+
+    result, _ = on_fields("convex", "cpu", gtol=1e-12, callback=callback)
+    for reported, expected in seen:
+        assert reported == expected
+    assert result.max_grad == seen[-1][1]
+
+
+def quadratic_up_to(limit, beyond):
+    """``fun`` and ``hessp`` of 0.5 |x - 2|^2 on fields, with the objective
+    `beyond` where an entry exceeds `limit`."""
+    def fun(point, gradient):
+        if float(point.s.max()) > limit:
+            gradient.s[...] = 0.0
+            return beyond
+        gradient.s[...] = point.s - 2.0
+        return 0.5 * float(np.sum((point.s - 2.0) ** 2))
+
+    def hessp(point, v, out):
+        out.s[...] = v.s
+
+    return fun, hessp
+
+
+@serial_only
+@pytest.mark.parametrize("start_value", [np.nan, np.inf, -np.inf])
+def test_non_finite_objective_at_the_start_is_an_error(start_value):
+    fc = GlobalFieldCollection((N,))
+    x = fc.real_field("x")
+    x.s[...] = 0.5
+    fun, hessp = quadratic_up_to(0.4, start_value)     # a zero gradient
+    with pytest.raises(ValueError, match="must be finite"):
+        tr_newton_bounded(Communicator(), fc, fun, x, hessp)
+
+
+@serial_only
+@pytest.mark.parametrize("beyond", [np.nan, -np.inf, np.inf])
+def test_non_finite_trial_objective_is_rejected(beyond):
+    """An objective that is not finite beyond x = 0.6: the trial point is
+    rejected and the radius shrinks, until the step fits."""
+    fc = GlobalFieldCollection((N,))
+    x = fc.real_field("x")
+    x.s[...] = 0.5
+    fun, hessp = quadratic_up_to(0.6, beyond)
+    result = tr_newton_bounded(Communicator(), fc, fun, x, hessp, upper=None,
+                               maxiter=30)
+    assert np.isfinite(result.fun)
+    assert 0.59 < float(x.s.max()) <= 0.6
+    rejected = [k for k, rho in enumerate(result.rho_history) if rho == -np.inf]
+    assert len(rejected) > 0
+    for k in rejected:
+        assert result.delta_history[k] == 0.25 * result.delta_history[k - 1]
+
+
+@serial_only
 def test_hessp_gets_the_forcing_tolerance():
     xp = np
     fc = GlobalFieldCollection((N,))
@@ -273,3 +336,30 @@ def test_grid_problem_matches_serial_numpi(comm, device, dtype):
     assert result.fun == pytest.approx(expected.fun,
                                        rel=1e-12 if double else 1e-6)
     assert solution.min() >= 0.0 and solution.max() <= 0.5
+
+
+@pytest.mark.parametrize("device", get_test_devices())
+def test_nan_gradient_is_not_convergence(comm, device):
+    """A gradient that is NaN on the last process and zero elsewhere, with
+    a finite objective: reported, and without running the subproblem."""
+    skip_if_gpu_unavailable(device)
+    decomposition = muGrid.CartesianDecomposition(
+        comm, NB_GRID_PTS, nb_ghosts_left=(1, 1), nb_ghosts_right=(1, 1),
+        device=create_device(device))
+    x = decomposition.real_field("x")
+    x.p[...] = 0.5
+    nb_hessp = 0
+
+    def fun(point, gradient):
+        gradient.p[...] = np.nan if comm.rank == comm.size - 1 else 0.0
+        return 1.0
+
+    def hessp(point, v, out):
+        nonlocal nb_hessp
+        nb_hessp += 1
+        out.p[...] = v.p
+
+    result = tr_newton_bounded(comm, decomposition, fun, x, hessp)
+    assert not result.success and "not finite" in result.message
+    assert np.isnan(result.max_grad)
+    assert nb_hessp == 0

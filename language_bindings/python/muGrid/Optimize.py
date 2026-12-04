@@ -71,8 +71,17 @@ class _KernelOperations:
     def dot(self, a, b):
         return float(self.comm.sum(linalg.vecdot(a, b)))
 
+    def _max(self, local):
+        """The maximum over the processes, nan if one of them has nan: the
+        reduction of MPI keeps or drops a nan depending on its rank, so it
+        travels as inf, and only an infinite result is looked at again."""
+        largest = float(self.comm.max(math.inf if math.isnan(local) else local))
+        if math.isinf(largest) and self.comm.max(float(math.isnan(local))) > 0:
+            return math.nan
+        return largest
+
     def norm_inf(self, a):
-        return float(self.comm.max(linalg.norm_inf(a)))
+        return self._max(linalg.norm_inf(a))
 
     def copy(self, source, destination):
         linalg.copy(source, destination)
@@ -140,7 +149,7 @@ class _NumpyOperations(_KernelOperations):
         return float(self.comm.sum(float(np.sum(a.s.ravel() * b.s.ravel()))))
 
     def norm_inf(self, a):
-        return float(self.comm.max(float(np.max(np.abs(a.s)))))
+        return self._max(float(np.max(np.abs(a.s))))
 
     def copy(self, source, destination):
         destination.s[...] = source.s
@@ -626,9 +635,28 @@ def l_bfgs_subspace(
             ops.multiply(mask, residual)
             return mu
 
+        def release(mu):
+            """Free the pinned variables that the multiplier `mu` of the
+            free set pushes into the box, if one of them is pushed harder
+            than `gtol`; True if any were freed. `unclipped`,
+            `trial_gradient` and `direction` are scratch."""
+            ops.copy(gradient, unclipped)
+            ops.axpy(-mu, weights, unclipped)           # g - mu a
+            ops.fill(1.0, direction)
+            ops.free_part(unclipped, x, lower, upper, direction, direction)
+            ops.copy(direction, trial_gradient)
+            ops.multiply(mask, trial_gradient)
+            ops.axpy(-1.0, trial_gradient, direction)   # 1: pinned, free by mu
+            ops.multiply(direction, unclipped)
+            if ops.norm_inf(unclipped) <= gtol:
+                return False
+            ops.axpy(1.0, direction, mask)
+            return True
+
         def free_set():
             """The free set of the current iterate into `mask`, and its
-            residual; returns the multiplier of the equality."""
+            residual; returns the multiplier of the equality and the
+            largest absolute entry of the residual."""
             projected = gradient
             if weights is not None:
                 # the projected gradient that decides which variables are
@@ -640,7 +668,15 @@ def l_bfgs_subspace(
                 projected = residual
             ops.fill(1.0, mask)
             ops.free_part(projected, x, lower, upper, mask, mask)
-            return residual_on_free_set()
+            mu = residual_on_free_set()
+            norm = ops.norm_inf(residual)
+            # The residual takes its multiplier from the free set. Where it
+            # vanishes, that multiplier decides on the pinned variables:
+            # one that it pushes into the box is not stationary.
+            while weights is not None and norm <= gtol and release(mu):
+                mu = residual_on_free_set()
+                norm = ops.norm_inf(residual)
+            return mu, norm
 
         def masked_operator(v, out, v_is_masked=False):
             """out = P M P v. `out` may be `v`."""
@@ -709,8 +745,7 @@ def l_bfgs_subspace(
                     shift = scaling
             denominator = ops.dot(free_weights, shift)
             if denominator == 0.0:
-                ops.scale(0.0, direction)
-                return
+                return      # no free variable has a weight: tangent already
             ops.axpy(-ops.dot(free_weights, direction) / denominator, shift,
                      direction)
 
@@ -875,8 +910,7 @@ def l_bfgs_subspace(
 
         for iteration in range(maxiter + 1):
             with timed("optimizer"):
-                mu = free_set()
-                max_grad = ops.norm_inf(residual)
+                mu, max_grad = free_set()
             if max_grad <= gtol:
                 return result(
                     True, "CONVERGENCE: NORM_OF_PROJECTED_GRADIENT_<=_GTOL")
@@ -941,12 +975,13 @@ def l_bfgs_subspace(
                         "step": alpha})
                 if stop is True:
                     iteration += 1
+                    with timed("optimizer"):
+                        _, max_grad = free_set()
                     return result(True, "STOPPED BY CALLBACK")
             if message is not None:
                 iteration += 1
                 with timed("optimizer"):
-                    free_set()
-                    max_grad = ops.norm_inf(residual)
+                    _, max_grad = free_set()
                 return result(True, message)
 
         return result(False, "NO CONVERGENCE: MAXITERATIONS REACHED")
@@ -1015,7 +1050,8 @@ def tr_newton_bounded(
     fun : callable
         ``fun(x, gradient) -> float``: writes the gradient at the field `x`
         into the field `gradient` and returns the objective, summed over all
-        ranks.
+        ranks. A trial point with a non-finite objective (e.g. ``inf`` for
+        an inadmissible state) is rejected, and the radius shrinks.
     x : muGrid.Field
         Start vector, overwritten with the solution.
     hessp : callable
@@ -1062,6 +1098,11 @@ def tr_newton_bounded(
     TrustRegionResult
         Reaching `maxiter` or a collapsed trust region is reported by
         ``success = False``, not by an exception.
+
+    Raises
+    ------
+    ValueError
+        If the objective at the (projected) start is not finite.
     """
     if _arithmetic == "kernels":
         ops = _KernelOperations(comm)
@@ -1199,6 +1240,9 @@ def tr_newton_bounded(
             # ---- feasible start --------------------------------------------
             ops.step(0.0, x, x, lower, upper, x)
             objective = evaluate(x, gradient)
+            if not math.isfinite(objective):
+                raise ValueError("the objective at the (projected) start is "
+                                 f"{objective}; it must be finite")
 
             nb_dof = int(round(comm.sum(float(x.s.size))))
             delta = float(delta0) * math.sqrt(nb_dof)
@@ -1215,6 +1259,11 @@ def tr_newton_bounded(
                     return result(
                         True, iteration - 1, max_grad,
                         "CONVERGENCE: NORM_OF_PROJECTED_GRADIENT_<=_GTOL")
+                if not math.isfinite(max_grad):
+                    # the subproblem would run to inner_maxiter on nan
+                    return result(
+                        False, iteration - 1, max_grad,
+                        "NO CONVERGENCE: the projected gradient is not finite")
                 if max_grad0 is None:
                     max_grad0 = max_grad
                 if inner_tol is None:
@@ -1265,7 +1314,11 @@ def tr_newton_bounded(
 
                 actual = objective - trial_objective
                 floor = 10.0 * np.finfo(float).eps * (1.0 + abs(objective))
-                if predicted <= floor and actual >= -floor:
+                if not math.isfinite(trial_objective):
+                    # an inadmissible point, also for nan and -inf: rejected,
+                    # and the radius shrinks
+                    rho = -math.inf
+                elif predicted <= floor and actual >= -floor:
                     rho = 1.0
                 else:
                     rho = actual / predicted
@@ -1282,15 +1335,17 @@ def tr_newton_bounded(
                     ops.copy(trial_gradient, gradient)
                     objective = trial_objective
                     if callback is not None:
+                        # max_grad of the accepted point
+                        free_part(gradient, projected)
+                        max_grad = ops.norm_inf(projected)
                         stop = callback(iteration, {
                             "x": x, "gradient": gradient,
                             "fun": objective, "max_grad": max_grad,
                             "delta": delta / math.sqrt(nb_dof),
                             "rho": rho})
                         if stop is True:
-                            free_part(gradient, projected)
                             return result(
-                                False, iteration, ops.norm_inf(projected),
+                                False, iteration, max_grad,
                                 "STOP: callback requested the stop")
                 elif delta < 1e-14 * delta_cap:
                     return result(False, iteration, max_grad, collapsed)

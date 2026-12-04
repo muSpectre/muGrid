@@ -294,7 +294,7 @@ constexpr Real BOUND_TOLERANCE = 1e-12;
 
 /**
  * Largest absolute value `max_{i∈Ω} |x_i|` over the interior (ghosts
- * excluded), 0 for an empty field.
+ * excluded), 0 for an empty field and NaN if an entry is NaN.
  *
  * @return the local maximum (not MPI-reduced), in double precision
  */
