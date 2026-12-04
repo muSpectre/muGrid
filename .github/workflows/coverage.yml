@@ -141,6 +141,7 @@ jobs:
               -p no:cacheprovider \
               tests/python_multigrid_tests.py \
               tests/python_ghost_overlap_tests.py \
+              tests/python_fem_q1_reduced_tests.py \
               tests/python_decomposition_tests.py \
               tests/python_solvers_tests.py \
               tests/python_cg_energy_tests.py \
@@ -287,6 +288,7 @@ jobs:
               -p no:cacheprovider \
               tests/python_multigrid_tests.py \
               tests/python_ghost_overlap_tests.py \
+              tests/python_fem_q1_reduced_tests.py \
               tests/python_decomposition_tests.py \
               tests/python_solvers_tests.py \
               tests/python_cg_energy_tests.py \
