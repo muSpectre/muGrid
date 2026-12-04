@@ -95,12 +95,15 @@ namespace muGrid {
          * Applies: quad_data += alpha * Op * nodal_data, i.e. for every
          * non-zero i and every computable pixel p
          *   quad[p + quad_indices[i]] += alpha c_i nodal[p + nodal_indices[i]].
-         * Cost O(nnz x nx ny nz); the output is swept nnz times.
+         * Cost O(nnz x nx ny nz); each output row is swept nnz times while
+         * it is in cache, so the field is read from memory about once.
          *
-         * Loop structure is optimized for SIMD vectorization:
-         * - Stencil entries are in the outermost loop (constant per x-sweep)
-         * - X-dimension is innermost for contiguous memory access
-         * - Compiler can vectorize the x-loop when strides are 1
+         * Loop structure: the (z, y) rows of the grid are the outer loops,
+         * the stencil entries loop inside them and x is innermost. All
+         * stencil entries of a row are applied while its data are in cache;
+         * with the stencil loop outermost every entry swept the whole field,
+         * which streams the field from memory once per non-zero (576 times
+         * for the 3D hexahedron gradient) as soon as it exceeds the cache.
          */
         // Templated on the field scalar type T (Real or Real32). The sparse
         // operator's coefficients stay in double (`op_values`) and are cast to
@@ -130,22 +133,16 @@ namespace muGrid {
             const Index_t quad_stride_y = params.quad_stride_y;
             const Index_t quad_stride_z = params.quad_stride_z;
 
-            // Restructured loop: stencil entries outside, x inside for SIMD
-            // This allows the compiler to:
-            // 1. Hoist op_values[i] and index offsets out of the x-loop
-            // 2. Vectorize the x-loop with predictable stride access
-            for (Index_t i = 0; i < nnz; ++i) {
-                const Index_t nodal_idx = nodal_indices[i];
-                const Index_t quad_idx = quad_indices[i];
-                const T scaled_op_val = alpha * static_cast<T>(op_values[i]);
+            // Rows outside, stencil entries inside, x innermost (see above)
+            for (Index_t z = 0; z < nz; ++z) {
+                for (Index_t y = 0; y < ny; ++y) {
+                    const Index_t nodal_row = nodal_base + z * nodal_stride_z + y * nodal_stride_y;
+                    const Index_t quad_row = quad_base + z * quad_stride_z + y * quad_stride_y;
 
-                for (Index_t z = 0; z < nz; ++z) {
-                    const Index_t nodal_z = nodal_base + z * nodal_stride_z + nodal_idx;
-                    const Index_t quad_z = quad_base + z * quad_stride_z + quad_idx;
-
-                    for (Index_t y = 0; y < ny; ++y) {
-                        const Index_t nodal_yz = nodal_z + y * nodal_stride_y;
-                        const Index_t quad_yz = quad_z + y * quad_stride_y;
+                    for (Index_t i = 0; i < nnz; ++i) {
+                        const Index_t nodal_yz = nodal_row + nodal_indices[i];
+                        const Index_t quad_yz = quad_row + quad_indices[i];
+                        const T scaled_op_val = alpha * static_cast<T>(op_values[i]);
 
                         // Innermost loop over x - vectorizable with stride access
                         #if defined(_MSC_VER)
@@ -177,7 +174,7 @@ namespace muGrid {
          * nullptr. Each pixel writes only its own nodal entries, so the
          * transpose needs no atomics (and the loop runs sequentially here).
          *
-         * Loop structure is optimized for SIMD vectorization (same as apply).
+         * Loop structure as in apply (rows outside, stencil entries inside).
          */
         template <typename T>
         inline void transpose_convolution_kernel(
@@ -206,22 +203,19 @@ namespace muGrid {
             const Index_t quad_stride_y = params.quad_stride_y;
             const Index_t quad_stride_z = params.quad_stride_z;
 
-            // Restructured loop: stencil entries outside, x inside for SIMD
-            for (Index_t i = 0; i < nnz; ++i) {
-                const Index_t nodal_idx = nodal_indices[i];
-                const Index_t quad_idx = quad_indices[i];
-                const T w = (weights != nullptr)
-                                ? static_cast<T>(weights[quad_pt_indices[i]])
-                                : T{1};
-                const T scaled_op_val = alpha * w * static_cast<T>(op_values[i]);
+            // Rows outside, stencil entries inside, x innermost (as in apply)
+            for (Index_t z = 0; z < nz; ++z) {
+                for (Index_t y = 0; y < ny; ++y) {
+                    const Index_t nodal_row = nodal_base + z * nodal_stride_z + y * nodal_stride_y;
+                    const Index_t quad_row = quad_base + z * quad_stride_z + y * quad_stride_y;
 
-                for (Index_t z = 0; z < nz; ++z) {
-                    const Index_t nodal_z = nodal_base + z * nodal_stride_z + nodal_idx;
-                    const Index_t quad_z = quad_base + z * quad_stride_z + quad_idx;
-
-                    for (Index_t y = 0; y < ny; ++y) {
-                        const Index_t nodal_yz = nodal_z + y * nodal_stride_y;
-                        const Index_t quad_yz = quad_z + y * quad_stride_y;
+                    for (Index_t i = 0; i < nnz; ++i) {
+                        const Index_t nodal_yz = nodal_row + nodal_indices[i];
+                        const Index_t quad_yz = quad_row + quad_indices[i];
+                        const T w = (weights != nullptr)
+                                        ? static_cast<T>(weights[quad_pt_indices[i]])
+                                        : T{1};
+                        const T scaled_op_val = alpha * w * static_cast<T>(op_values[i]);
 
                         // Innermost loop over x - vectorizable with stride access
                         #if defined(_MSC_VER)
