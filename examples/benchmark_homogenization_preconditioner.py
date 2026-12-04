@@ -121,7 +121,7 @@ def run(device, precond, n, dim, maxiter, tol, nranks=1, precision="double",
             return None
     r, c = d["results"], d["config"]
     return dict(npts=c["nb_grid_pts_total"], iters=r["total_cg_iterations"],
-                secs=r["total_time_seconds"], setup=_setup_seconds(d))
+                secs=r["total_time_seconds"], setup_secs=_setup_seconds(d))
 
 
 def _resolve(fields, runner, prov, args):
@@ -165,7 +165,7 @@ def collect_iterations(args, prov):
             continue
         rows.append({**prov, **fields, "npts": r["npts"],
                      "iters": r["iters"], "secs": r["secs"],
-                     "setup_secs": r.get("setup")})
+                     "setup_secs": r.get("setup_secs")})
         sys.stderr.write(f"  iter {P:9s} {n}^{args.dim} ({r['npts']} pts): "
                          f"{r['iters']:5d} it, {r['secs']:.3f} s{tag}\n")
     return rows
@@ -237,7 +237,7 @@ def collect_timing(args, prov):
                     continue
                 rows.append({**base, "npts": r["npts"], "status": "ok",
                              "iters": r["iters"], "secs": r["secs"],
-                             "setup_secs": r.get("setup")})
+                             "setup_secs": r.get("setup_secs")})
                 sys.stderr.write(f"  time {label} {P} {n}^{args.dim} "
                                  f"({r['npts']} pts): {r['iters']} it, "
                                  f"{r['secs']:.3f} s{tag}\n")
@@ -324,9 +324,9 @@ def collect_phase_field(args, prov):
                 continue
             rows.append({**base, "npts": r["npts"], "status": "ok",
                          "iters": r["iters"], "secs": r["secs"],
-                         "setup_secs": r.get("setup")})
+                         "setup_secs": r.get("setup_secs")})
             sys.stderr.write(f"  phase {P} {n}^3: {r['iters']} it, "
-                             f"{r['secs']:.3f} s (setup {r.get('setup')}){tag}\n")
+                             f"{r['secs']:.3f} s (setup {r.get('setup_secs')}){tag}\n")
     return rows
 
 
