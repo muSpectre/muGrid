@@ -311,6 +311,19 @@ namespace muGrid {
                 throw RuntimeError{err.str()};
             }
 
+            // The kernels hard-code the dof interleaving, and the stencil
+            // field always has several components per pixel.
+            const StorageOrder expected_order{
+                device ? StorageOrder::StructureOfArrays
+                       : StorageOrder::ArrayOfStructures};
+            if (fc->get_storage_order() != expected_order) {
+                std::stringstream err{};
+                err << op << " was compiled for " << expected_order
+                    << " dof storage, but the field collection stores its "
+                    << "fields in " << fc->get_storage_order() << " order";
+                throw RuntimeError{err.str()};
+            }
+
             const auto & pixel_strides{
                 fc->get_pixels_with_ghosts().get_strides()};
             const auto & with_ghosts{
