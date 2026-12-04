@@ -73,13 +73,15 @@ conjugate_gradients(comm, decomposition.collection, b, x,
 | `nb_components` | unknowns per node (1, 2 or 3), one nodal point per pixel |
 | `local_matrices` | a `ScaledLocalMatrices` (below); makes the smoother bound a constant per level. Without it the bound is computed from the operator's entries |
 | `diagonal` | optional `diagonal(field)` writing diag(A) (e.g. `IsotropicStiffnessOperator.assemble_diagonal`); default: from `local_matrices`, else probed |
-| `degree`, `alpha` | Chebyshev steps per smoothing (2) and interval [b/α, b] (30) |
+| `degree`, `alpha` | Chebyshev steps per smoothing (2, at least 1) and interval [b/α, b] (30, above 1) |
 | `n_coarsest` | coarsen while every axis stays even and at least this wide (4) |
+| `max_coarsest_unknowns` | most unknowns (nodes × components) of the coarsest grid, which is solved densely (4096); a grid that stops coarsening above it is refused at construction |
 | `n_agglomerate` | MPI: grids of this size and coarser are gathered and solved on rank 0 (16) |
 | `precision` | `"double"` or `"single"`: the cycle runs in float32 between float64 CG vectors |
 | `operator_single` | the operator on float32 fields; with `"single"` the fine level then runs in float32 too |
 | `communicator` | needed under MPI with a `CartesianDecomposition` (an `FFTEngine` brings its own) |
 | `coarsening` | `"galerkin"` (default) or a coarsening rule such as `IsotropicRediscretisation` (below) |
+| `check_at_setup` | compare the declared scales, the rule's material and `operator_single` with `operator` at every `setup()` (True); see [Safeguards](#smoother-and-its-guaranteed-bound) for its cost |
 
 `ScaledLocalMatrices(matrices, scales)` declares A = Σ_pixels Σ_k s_k(pixel) K_k:
 - `matrices` has shape `(n_k, 2^d nc, 2^d nc)`. These are the fixed local matrices of a pixel's corner
@@ -132,7 +134,7 @@ The [homogenization example](examples.md#homogenization) runs it with
   - Cost: nc ∏ k_α fine applies, k_α the colours of axis α. In 3D elasticity on power-of-two grids that
     is 3 · 4³ = 192.
 - **Deeper levels:** A_{l+1} = R A_l P is formed algebraically from the explicit stencils, accumulated
-  in double precision.
+  in double precision and stored in the cycle's precision.
 - **Storage:** the operator is symmetric, so a stencil stores the blocks of the 13 (3D) or 4 (2D)
   "positive" offsets plus the upper triangle of the centre block. That is 123 values per node in 3D
   elasticity. `muGrid.VariableStencilOperator` applies it (host and device kernels, float64 and
@@ -149,8 +151,18 @@ The [homogenization example](examples.md#homogenization) runs it with
   (one family with `lambda_over_mu`, else the two families λ, μ), so the diagonal, the guaranteed
   bound (the mediant inequality of the element matrix: a constant) and the coarsest dense matrix all
   come from its local matrices.
-- **Safeguard:** at construction the rule's operator at spacing h with the fine λ, μ is compared with
-  the caller's operator on a random vector, which catches a wrong spacing, element or field.
+- **Admissible materials:** the bound needs every voxel's element matrix to be positive semidefinite:
+  μ ≥ 0 and a bulk modulus λ + 2μ/d ≥ 0 (means of such voxels are such voxels, so all levels follow
+  from the fine one). λ itself may be negative (auxetic): with two families the bound is then
+  max(c_λ, c_μ, c_μ / (1 − (2/d) ρ)), ρ the largest ratio of the diagonals of K_λ and K_μ; for the
+  elements here the last term is the smallest (3D cubes: 13.5, 2.25, 2.7). With `lambda_over_mu`
+  (at least −2/d) the levels are built from μ and that ratio alone, so the fields must have it:
+  with a declared ratio below the real one the diagonals are too small for the bound (ratio 1.5
+  declared as 0, 16² phase field: λmax(D⁻¹A) = 3.5 against the bound 2, a V-cycle with 25 negative
+  eigenvalues, PCG stops). Every `setup()` tests all of this in one reduction and raises.
+- **Safeguard:** at construction and at every `setup()` the rule's operator at spacing h with the
+  fine λ, μ is compared with the caller's operator on a random vector, which catches a wrong spacing,
+  element or field, and fields that a material update left behind.
 - **MPI:** the material of the last distributed level is gathered on rank 0, which averages it down its
   serial tail.
 - **Trade-off** (CH3D, contrast 1e4, 128³, float32, laptop GPU): 14 instead of 12 CG iterations, a
@@ -181,22 +193,63 @@ The [homogenization example](examples.md#homogenization) runs it with
   Gershgorin one is usually the tighter there.
 - **Without local structure:** the operator is a black box, and the fine level's Gershgorin bound comes
   from probed entries, which costs one more probing pass.
-- **Safeguards:**
-  - At construction, the operator is compared with Σ s_k K_k on random patches. A mismatch raises.
-  - Every `setup()` checks s ≥ 0 globally. A negative scale raises.
+- **Safeguards:** the bound is guaranteed only while the declared state agrees with the operator.
+  - At construction, the operator is compared with Σ s_k K_k on random patches (on ranks whose
+    subdomain is at least 7 nodes wide). A mismatch raises.
+  - Every `setup()` checks globally that the scales are finite, ≥ 0 and not all zero.
+  - Every `setup()` applies the operator once to a new vector x and requires that A x is finite, that
+    it equals Σ s_k K_k x at 1024 random nodes per rank (other ones every time, any subdomain size),
+    that the coarsening rule's material reproduces it, and that `operator_single` does to 1e-4. A
+    material update that leaves the scales, the rule's fields or the float32 material behind raises
+    here instead of giving an indefinite cycle.
+  - This check costs one to three fine applies: 0.5–13 % of a Galerkin setup, but 0.6–3 times a
+    whole setup with re-discretised levels (2D 256², 3D 64³, CPU and laptop GPU). In a float32 cycle
+    with `operator_single` it also needs two transient double vectors, three with a rule.
+    `check_at_setup=False` skips it; the test of the scales stays.
   - Eigenvalue estimates are used only in the tests, to check the bounds.
 
 ### Coarsest level, precision, MPI, GPU
 
-- **Coarsest level:** a dense pseudo-inverse assembled from its stencil. The periodic operator is
-  singular; its constants are cut off.
-- **Single precision:**
-  - Stencils, work vectors and the pseudo-inverse are stored in float32. The stencils are measured
-    straight into them: a float32 fine level probes with its float32 operator (its entries are float32
-    values), RAP accumulates in double and rounds each entry once, the Gershgorin bound promotes to
-    double, and the coarsest matrix is factorised in double on the host.
-  - The pseudo-inverse cuts at 1e-5 instead of 1e-12 for a float32 coarsest stencil (also under a
-    double fine level), whose null space rounding leaves at about 1e-7.
+- **Coarsest level:** a dense pseudo-inverse assembled from its stencil, in double precision.
+  - The periodic operator is singular: the translations are its null vectors by construction (unless
+    it has a mass term; decided from the local matrices, else by applying the operator to them).
+    Rounding in the chain of R A P products does not keep them. It leaves every coarsest node a block
+    row sum Σ_m A(n, m) instead of 0, which grows by about 4 per level relative to the largest
+    eigenvalue (2D, homogeneous, GPU: 9e-15 at 64², 2e-12 at 1024² in float64; 4e-6 at 64², 1e-3 at
+    1024² in float32) and shifts every piecewise constant mode by as much, to either sign: the
+    translations, and a stiff part held by soft layers.
+  - So the null space is restored and removed instead of cut off: the row sums are subtracted from
+    the centre blocks, the matrix is projected onto the complement of the translations and inverted
+    there, and the result is projected again. The mean of a right-hand side is ignored; the cycle
+    stays a fixed symmetric positive semidefinite operator.
+  - Still cut are eigenvalues below max(1e-12, 4 ε) of the largest, ε being what is left of A·T after
+    the correction (the antisymmetric part of the row sums): other exact null vectors, such as nodes
+    without stiffness. ε is at most 1e-13 except for a 3D stencil probed in float32, where it reaches
+    5e-8; modes softer than 2e-7 of the largest eigenvalue are then still dropped.
+  - An operator whose translations are not null vectors keeps a plain cut-off: 1e-12, or 1e-5 for a
+    float32 stencil.
+- **Single precision:** the setup of a float32 cycle is in mixed precision; no double copy of the
+  coarse operators is made.
+  - Stencils and work vectors are stored in float32, and the stencils are measured straight into
+    them.
+  - Probing: with `operator_single` the products R A₀ P e are formed in float32 throughout (probe,
+    prolongation, operator, restriction); without it in double, then rounded into the float32 stencil.
+  - Deeper levels: every R A P reads the float32 stencil above it, accumulates in double and rounds
+    each entry to float32 once per level.
+  - Diagonals and bounds are computed in double: from the double operator or the scales on the fine
+    level, from the float32 stencil entries on the coarse ones.
+  - The coarsest matrix is assembled and pseudo-inverted in double on the host, from its float32
+    stencil or, with re-discretised levels, from the float32 averaged material. The pseudo-inverse
+    is kept in double (8 n² bytes for n coarsest unknowns): its entries span the condition of the
+    coarsest matrix, and rounded to float32 it is indefinite once that exceeds about 1e6 (two soft
+    layers of contrast 1e8: lowest eigenvalue −1.5 where the smallest genuine one is 0.36). The
+    product with the float32 right-hand side is formed in double and rounded once.
+  - Measured (two-phase materials, 2D 64² and 3D 32³, contrasts 1e2–1e9, CPU and GPU): the same PCG
+    iteration counts as in double up to a contrast of 1e4, up to 12 % more for random soft voxels in
+    2D from 1e6 on, and no negative eigenvalue of the dense V-cycle (2D 32²). A stiff slab between
+    two soft layers that the coarsest grid resolves costs no iterations up to a contrast of 1e6 (14
+    in float32 as in float64 at 2D 64², 15 at 3D 32³) and at 1e8 at most 5 more (3D 32³), except
+    with a 3D stencil probed in float32 (45 instead of 15: its soft mode lies under 4 ε).
   - The Jacobi step and the float32 ↔ float64 casts run over whole contiguous buffers on a device.
 - **MPI:**
   - Levels are distributed with the fine level's subdivisions while every rank keeps an even number of
@@ -219,12 +272,16 @@ Per fine voxel, 3D elasticity:
 
 A setup needs about 47 B/voxel beyond these fields (the double fine diagonal, the RAP block; 64³), and
 the safeguard's two check vectors are freed after construction. With re-discretised coarse levels the
-level stencils are replaced by λ_l, μ_l (about 1 B/voxel in total).
+level stencils are replaced by λ_l, μ_l (about 1 B/voxel in total). The check of every setup works in
+the fine level's own vectors in a float64 cycle; in a float32 cycle with `operator_single` its
+transient double vectors raise the setup's peak to 53 B/voxel (Galerkin) or 79 instead of 31 B/voxel
+(re-discretised; 64³).
 
 Setup per material update:
 - 192 fine applies of the probing (3D, power-of-two grids);
 - RAP;
 - the bounds;
+- the consistency check (one to three fine applies);
 - the coarsest pseudo-inverse;
 - once per hierarchy, c_l.
 
@@ -297,7 +354,11 @@ Problem:
 
 - **Nodes:** one nodal point per pixel, with 1–3 components. The interpolation is multilinear; P1
   elements still get an exact Galerkin hierarchy for that interpolation, just not the P1-nested one.
-- **Grid sizes:** every axis must stay even down to the coarsest level.
+- **Grid sizes:** every axis must stay even down to the coarsest level. The halving stops at the first
+  odd or too thin axis, and that grid is solved by a dense pseudo-inverse: about 40 n² bytes and O(n³)
+  operations to set up for n unknowns (4096 unknowns: 0.7 GB, 10 s on a laptop). Grids that stop above
+  `max_coarsest_unknowns` are refused: 100³ stops at 25³ (46875 unknowns, a 16 GiB matrix), 256 × 256
+  × 8 at 128 × 128 × 4. Use sizes with enough factors of two (96, 128); there is no semi-coarsening.
 - **MPI:** every rank needs an even number of at least 4 nodes per axis on the levels it distributes.
 - **Setup cost:** the probing costs nc ∏ k_α fine applies at every material update. In float64 on GPUs
   with weak double throughput this dominates the setup. For the fused isotropic operator the

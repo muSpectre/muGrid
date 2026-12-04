@@ -18,22 +18,31 @@ coarse level, for an object with
   (``None`` for the fine one) onto this level, at every setup;
 * ``local_matrices``: a :class:`~muGrid.Multigrid.ScaledLocalMatrices` of
   this level's operator, ``A_l = Σ_cells Σ_k s_k K_k``, from which the
-  multigrid takes the diagonal, the guaranteed smoother bound and the
-  coarsest dense matrix;
+  multigrid takes the diagonal and the coarsest dense matrix;
+* ``bound()``: a guaranteed upper bound of ``λmax(D_l⁻¹ A_l)`` for every
+  material the rule admits;
 * ``material_fields()``: the fields holding the material (gathered on rank 0
   for the serial tail of a distributed hierarchy), and
   ``set_material(values)`` to fill them from such gathered arrays.
 
-The bound stays guaranteed: a re-discretised level is again a sum of scaled
-copies of one element matrix with non-negative factors, so the mediant
+The rule itself has ``level(index, decomposition, dtype, name)``, which makes
+such an object, ``check(...)`` and ``apply_fine(x, y)``, which compare its
+level-0 operator with the caller's, and ``check_material(communicator)``,
+which the multigrid calls at every setup and which raises where the bound
+would not hold.
+
+The bound stays guaranteed: a re-discretised level is again a sum of
+positive semidefinite element matrices, one per cell, so the mediant
 inequality of :class:`~muGrid.Multigrid.ScaledLocalMatrices` applies with
-that element matrix.
+the element matrix. That needs a non-negative shear and bulk modulus in
+every voxel (means of such voxels are such voxels again), not ``λ ≥ 0``.
 """
 
 import numpy as np
 
 from . import _muGrid
-from .Multigrid import ScaledLocalMatrices, _array_module, _to_host
+from .Multigrid import (ScaledLocalMatrices, _array_module,
+                        _max_scaled_eigenvalue, _to_host)
 from .Wrappers import IsotropicStiffnessOperator
 
 
@@ -63,8 +72,10 @@ class IsotropicRediscretisation:
     ``λ_l, μ_l`` the means of the ``2^d`` child voxels of level ``l - 1``
     (arithmetic means, as muFFTTO's multigrid). For a homogeneous material the
     re-discretised and the Galerkin operator coincide (multilinear
-    interpolation is exact for Q1); for a heterogeneous one the coarse levels
-    are softer than Galerkin's, which may cost CG iterations.
+    interpolation is exact for Q1); for a heterogeneous one they differ in
+    both directions, stiffer in some modes and softer in others (on
+    two-phase materials of contrast 1e2-1e4 the energy of a level-1 mode
+    was 0.6 to 4.8 times Galerkin's), which may cost CG iterations.
 
     Parameters
     ----------
@@ -77,12 +88,17 @@ class IsotropicRediscretisation:
     lame : tuple of muGrid.Field
         ``(λ, μ)``: the fine operator's material fields, one value per pixel,
         on the multigrid's fine decomposition, with their ghosts exchanged.
-        Read at every setup.
+        Read at every setup, which requires them to be finite with
+        ``μ ≥ 0`` and a bulk modulus ``λ + 2μ/d ≥ 0`` in every voxel
+        (``λ`` itself may be negative: an auxetic material).
     lambda_over_mu : float, optional
         ``λ / μ`` if it is the same everywhere (a scaled material
-        ``s(x) C₀``): the levels then keep ``μ_l`` as the one family of
-        their local matrices, which gives the tight bound. Default: two
-        families ``(λ, μ)``, a bound valid for any ``λ, μ ≥ 0``.
+        ``s(x) C₀``), at least ``-2/d``: the levels then keep ``μ_l`` as
+        the one family of their local matrices, which gives the tight
+        bound. The diagonal, the bound and the coarsest matrix of the coarse
+        levels are built from ``μ`` and this ratio alone, so every setup
+        requires ``λ = (λ/μ) μ`` of the fields. Default: two families
+        ``(λ, μ)``, a bound valid for all such materials.
     """
 
     def __init__(self, element, grid_spacing, lame, lambda_over_mu=None):
@@ -98,8 +114,12 @@ class IsotropicRediscretisation:
             raise ValueError("lame must be the pair (lambda, mu) of fields")
         self.lambda_over_mu = (None if lambda_over_mu is None
                                else float(lambda_over_mu))
-        if self.lambda_over_mu is not None and self.lambda_over_mu < 0:
-            raise ValueError("lambda_over_mu must be >= 0")
+        if self.lambda_over_mu is not None and \
+                not self.lambda_over_mu >= -2.0 / self.dim * (1 + 1e-12):
+            raise ValueError(
+                f"lambda_over_mu must be at least -2/{self.dim} (a "
+                "non-negative bulk modulus lambda + 2 mu/dim), got "
+                f"{lambda_over_mu!r}")
 
     def operator(self, index):
         """The fused operator of level ``index`` (spacing ``2^index h``)."""
@@ -110,6 +130,60 @@ class IsotropicRediscretisation:
     def level(self, index, decomposition, dtype, name):
         """The coarse operator of level ``index`` on ``decomposition``."""
         return RediscretisedLevel(self, index, decomposition, dtype, name)
+
+    def check_material(self, communicator, rtol=1e-8):
+        """Raise unless the fine ``λ, μ`` are finite with ``μ ≥ 0`` and a
+        bulk modulus ``λ + 2μ/d ≥ 0`` everywhere, and equal to
+        ``lambda_over_mu`` in their ratio if that is given (``|λ - r μ| ≤
+        rtol max(1, |r|) max μ``). One reduction.
+
+        Outside of that the cycle is not guaranteed: an element matrix with
+        a negative modulus is indefinite, and with a ratio below the real
+        one the levels' diagonals are too small for their bounds."""
+        lam, mu = (field.s for field in self.lame)
+        xp = _array_module(self.lame[0])
+        ratio, q = self.lambda_over_mu, 2.0 / self.dim
+        # (all finite, min μ, min bulk modulus, -max μ, -max |λ - r μ|):
+        # reduced together by a minimum; a NaN is kept out of the reduction
+        local = np.array([1.0, np.inf, np.inf, np.inf, np.inf])
+        if mu.size:
+            if bool(xp.isfinite(lam).all()) and bool(xp.isfinite(mu).all()):
+                local[1:4] = (float(mu.min()), float((lam + q * mu).min()),
+                              -float(mu.max()))
+                if ratio is not None:
+                    local[4] = -float(xp.abs(lam - ratio * mu).max())
+            else:
+                local[0] = 0.0
+        finite, mu_min, bulk_min, mu_max, error = _to_host(
+            communicator.min(local))
+        mu_max, error = -mu_max, -error
+        if not finite:
+            raise ValueError("the coarsening rule's (lambda, mu) fields "
+                             "must be finite; they contain NaN or inf")
+        if not mu_min >= 0.0:
+            raise ValueError(
+                "mu must be >= 0 everywhere for the smoother bound of the "
+                f"re-discretised levels to hold; its minimum is {mu_min}")
+        if not bulk_min >= -1e-12 * mu_max:
+            raise ValueError(
+                f"the bulk modulus lambda + 2 mu/{self.dim} must be >= 0 "
+                "everywhere for the smoother bound of the re-discretised "
+                f"levels to hold; its minimum is {bulk_min} (a negative "
+                "lambda alone is admissible)")
+        if ratio is not None and \
+                not error <= rtol * max(1.0, abs(ratio)) * mu_max:
+            raise ValueError(
+                f"lambda_over_mu={ratio} does not agree with the fields: "
+                f"max |lambda - {ratio} mu| = {error:.3e} with max mu = "
+                f"{mu_max:.3e}. The diagonal, the smoother bound and the "
+                "coarsest matrix of the re-discretised levels are built "
+                "from mu and this ratio; pass lambda_over_mu=None for "
+                "independent lambda and mu.")
+
+    def apply_fine(self, x, y):
+        """``y = A₀ x`` with the rule's level-0 operator (the fine material
+        at spacing ``h``), for an ``x`` whose ghosts are exchanged."""
+        self.operator(0).apply(x, *self.lame, y)
 
     def check(self, operator, decomposition, nb_components, communicator,
               rtol=1e-8, seed=0):
@@ -130,20 +204,22 @@ class IsotropicRediscretisation:
             x.s[...] = values if xp is np else xp.asarray(values)
             operator(x, y)
             decomposition.communicate_ghosts(x)
-            self.operator(0).apply(x, *self.lame, z)
+            self.apply_fine(x, z)
             got, expected = _to_host(z.s), _to_host(y.s)
             scale = max(float(np.abs(expected).max()), 1e-300)
             local = float(np.abs(got - expected).max()) / scale
+            # a NaN is kept out of the reduction (its result is undefined)
+            local = local if np.isfinite(local) else np.inf
         finally:
             for n in names:
                 if collection.field_exists(n):
                     collection.pop_field(n)
         worst = float(communicator.max(local))
-        if worst > rtol:
+        if not worst <= rtol:
             raise ValueError(
                 "the coarsening rule does not reproduce the fine operator "
-                f"(relative mismatch {worst:.2e}): check grid_spacing, the "
-                "element and the (lambda, mu) fields")
+                f"(relative mismatch {worst:.2e}; inf: not finite): check "
+                "grid_spacing, the element and the (lambda, mu) fields")
 
 
 class RediscretisedLevel:
@@ -166,6 +242,7 @@ class RediscretisedLevel:
             # λ = ratio μ everywhere: one family scaled by μ
             self.local_matrices = ScaledLocalMatrices.isotropic_stiffness(
                 self._operator, ratio, 1.0, self.mu)
+            self._bound = self.local_matrices.bound(0)
         else:
             # λ and μ independent: two families, the scales in one field
             self._scales = decomposition.real_field(f"{name}-scales", (2,),
@@ -176,6 +253,22 @@ class RediscretisedLevel:
                 self._operator, 0.0, 1.0, self.mu).matrices[0]
             self.local_matrices = ScaledLocalMatrices(
                 np.array([k_lambda, k_mu]), self._scales)
+            # Voxels with λ ≥ 0: the mediant inequality of the two families,
+            # max(c_λ, c_μ). Voxels with -(2/d) μ ≤ λ < 0, whose element
+            # matrix K = μ K_μ - |λ| K_λ is still positive semidefinite:
+            # xᵀKx ≤ μ xᵀK_μ x ≤ c_μ μ xᵀD_μ x and diag(K) ≥ (1 - (2/d) ρ)
+            # μ D_μ with ρ = max_i diag(K_λ)_i / diag(K_μ)_i, hence
+            # λmax(diag(K)⁻¹K) ≤ c_μ / (1 - (2/d) ρ).
+            rho = float((np.diag(k_lambda) / np.diag(k_mu)).max())
+            self._bound = max(
+                self.local_matrices.bound(0),
+                _max_scaled_eigenvalue(k_mu) / (1.0 - 2.0 / rule.dim * rho))
+
+    def bound(self):
+        """A guaranteed upper bound of ``λmax(D_l⁻¹ A_l)``, a constant: the
+        largest ``λmax(diag(K)⁻¹ K)`` over the element matrices ``K`` of all
+        materials the rule admits (mediant inequality over the cells)."""
+        return self._bound
 
     def apply(self, x, y):
         """``y = A_l x``; exchanges the ghosts of ``x``."""
