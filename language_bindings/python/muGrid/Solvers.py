@@ -857,13 +857,18 @@ def conjugate_gradients_energy(
       :class:`ConvergenceError` if the verified error did not decrease
       from one check to the next.
 
-    The restart costs iterations (measured on dense float32 systems of
-    condition 1e4 to 1e6: 1 to 13 % more operator products), which are
-    spent on a solve that would otherwise have returned short of the
-    tolerance. The check narrows the gap but is no certificate, because it
-    rests on a lower estimate too: at the floor on a system of condition
-    1e6 it returned 1.5 times the tolerance, where the unverified solve
-    returned 58 times.
+    A restart that succeeds costs a few iterations (measured on a dense
+    float32 system of condition 1e6 at rtol 1e-3: 4 more operator
+    products). Where the tolerance is beyond the accuracy attainable in
+    float32, the restarted iteration drifts as the first one did, and the
+    solve raises after two or more rounds (same kind of system, condition
+    1e4 and 1e6 at the floor: 43 and 115 % more operator products than the
+    unverified solve, which returned 1.3 and 74 times the tolerance). The
+    iterate left with the exception is no better than the unverified
+    result (measured: 4 times further from the solution). The check is no
+    certificate, because it rests on a lower estimate too, and it can
+    raise for a solve whose unverified result meets the tolerance
+    (condition 1e4 at rtol 3e-5: 0.6 times the tolerance).
 
     For float32 fields keep `rtol` at or above
     :data:`FLOAT32_ENERGY_RTOL_FLOOR` (1e-5); a smaller value triggers a

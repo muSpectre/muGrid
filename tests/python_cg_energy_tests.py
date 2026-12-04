@@ -538,7 +538,7 @@ def test_zero_preconditioned_product_of_a_nonzero_residual_raises(where):
 def single_precision_problem(n, condition):
     """A float32 system and its solution, from a float64 direct solve of the
     system as float32 stores it."""
-    A = spd_matrix(n, condition, seed=7).astype(np.float32)
+    A32 = spd_matrix(n, condition, seed=7).astype(np.float32)
     b = np.random.default_rng(5).standard_normal(n).astype(np.float32)
     fc = GlobalFieldCollection((n,))
     rhs = fc.real_field("rhs", dtype=np.float32)
@@ -546,9 +546,10 @@ def single_precision_problem(n, condition):
     solution = fc.real_field("solution", dtype=np.float32)
 
     def hessp(x, Ax):
-        Ax.p[...] = A @ x.p
+        # the product in float32, not a float64 one rounded to float32
+        Ax.p[...] = A32 @ x.p
 
-    A = A.astype(np.float64)
+    A = A32.astype(np.float64)
     return fc, rhs, solution, hessp, A, np.linalg.solve(A, b.astype(float))
 
 
@@ -599,10 +600,13 @@ def test_double_precision_does_not_warn():
 
 
 @serial_only
-@pytest.mark.parametrize("condition", [1e2, 1e4])
+@pytest.mark.parametrize("condition", [1e2])
 def test_single_precision_reaches_the_energy_floor(condition):
     """At the float32 floor the true energy error of the result still meets
-    the tolerance on a moderately conditioned system."""
+    the tolerance on a well-conditioned system (measured: 0.29 of it). At
+    the condition number 1e3 the outcome depends on the order in which the
+    operator sums (returns with 0.45, or raises); at 1e4 the solve raises,
+    see below."""
     from muGrid.Solvers import FLOAT32_ENERGY_RTOL_FLOOR as rtol
 
     fc, rhs, solution, hessp, A, exact = single_precision_problem(
@@ -613,7 +617,7 @@ def test_single_precision_reaches_the_energy_floor(condition):
     )
     error = solution.p.astype(float) - exact
     energy_error = np.sqrt(error @ A @ error)
-    assert energy_error <= 1.5 * rtol * np.sqrt(exact @ A @ exact)
+    assert energy_error <= rtol * np.sqrt(exact @ A @ exact)
 
 
 def verified_solve(condition, rtol, verify):
@@ -658,40 +662,57 @@ def test_single_precision_check_costs_one_product(condition, rtol):
 
 
 @serial_only
+def test_single_precision_check_restarts_and_returns():
+    """Where the recursive residual has drifted but the tolerance is within
+    reach, the check restarts from the true residual and the solve returns
+    after a few more products (measured: 2800 instead of 2796, error 0.48
+    of the tolerance instead of 0.52)."""
+    _, products, raised, _ = verified_solve(1e6, 1e-3, False)
+    assert raised is None
+    over_verified, products_verified, raised, _ = verified_solve(
+        1e6, 1e-3, None
+    )
+    assert raised is None
+    # more than the one product of a check that finds no drift
+    assert products + 1 < products_verified <= products + 10
+    assert over_verified < 1.0
+
+
+@serial_only
 def test_single_precision_check_catches_drift():
     """At the float32 floor on an ill-conditioned system the recursive
-    scalars stop the solve far from the tolerance (the defect); the check
-    carries the solve on."""
+    scalars stop the solve far from the tolerance (the defect, measured: 74
+    times); the check finds that out and raises."""
     from muGrid.Solvers import FLOAT32_ENERGY_RTOL_FLOOR as rtol
 
     over, products, raised, _ = verified_solve(1e6, rtol, False)
     assert raised is None
     assert over > 10.0
-    over_verified, products_verified, raised, _ = verified_solve(
-        1e6, rtol, True
-    )
-    assert raised is None
-    assert over_verified < 2.0
+    _, products_verified, raised, _ = verified_solve(1e6, rtol, True)
+    assert raised is not None
+    assert "stagnated" in raised and "float32" in raised
     assert products_verified > products
 
 
 @serial_only
-@pytest.mark.parametrize("condition, rtol", [(1e4, 1e-6), (1e6, 3e-6)])
+@pytest.mark.parametrize("condition, rtol",
+                         [(1e4, 1e-5), (1e4, 1e-6), (1e6, 3e-6)])
 def test_single_precision_check_raises_on_stagnation(condition, rtol):
-    """Below what float32 can reach, the unchecked solve returns silently
-    with an error several times the tolerance; the checked one raises."""
+    """Beyond what float32 can reach, the unchecked solve returns silently
+    with an error above the tolerance (measured: 1.3, 16 and 258 times);
+    the checked one raises. The iterate it leaves is no better than the
+    unchecked result (measured: 5.4, 48 and 1220 times the tolerance): a
+    restarted iteration drifts as well."""
     import warnings
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         over, _, raised, _ = verified_solve(condition, rtol, False)
         assert raised is None
-        assert over > 10.0
-        over_verified, _, raised, _ = verified_solve(condition, rtol, None)
+        assert over > 1.0
+        _, _, raised, _ = verified_solve(condition, rtol, None)
     assert raised is not None
     assert "stagnated" in raised and "float32" in raised
-    # what is returned with the exception is closer than the unchecked
-    assert over_verified < over
 
 
 @serial_only

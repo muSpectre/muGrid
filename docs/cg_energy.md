@@ -159,15 +159,17 @@ arithmetic for its updates; the unpreconditioned runs take about 400 iterations 
   for the starts x₀ = 0, 100 x, a vector of negligible energy, a perturbed solution and a vector
   A-orthogonal to the solution;
 - float32: a warning below `FLOAT32_ENERGY_RTOL_FLOOR` and none at it; at the floor the true error
-  meets the tolerance for the condition numbers 1e2 and 1e4;
-- float32 check: one product and a bitwise identical result where nothing drifted; at the floor
-  with condition 1e6 the unchecked solve is more than 10 times over the tolerance and the checked
-  one less than 2; below the attainable accuracy the checked solve raises; double is unchecked by
-  default; on a grid (1, 2 and 4 ranks, CPU and GPU) the checked solve returns the solution;
+  meets the tolerance for the condition number 1e2;
+- float32 check: one product and a bitwise identical result where nothing drifted; a restart that
+  returns after a few more products (condition 1e6, rtol 1e-3); at the floor with condition 1e6
+  the unchecked solve is more than 10 times over the tolerance and the checked one raises, as it
+  does beyond the attainable accuracy (condition 1e4 from the floor down); the exit on a vanished
+  recursive residual is checked as well; double is unchecked by default; on a grid (1, 2 and 4
+  ranks, CPU and GPU) the checked solve returns the solution;
 - 1, 2 and 4 MPI ranks, CPU and GPU: the same iteration count as a serial numpy solve of the whole
   grid in float64; within 2 iterations in float32 (rtol 1e-4);
 - error paths: `maxiter` (also 0), indefinite operator (through the curvature and through the start
-  energy), indefinite preconditioner, bad parameters.
+  energy), indefinite preconditioner (also `rᵀz = 0` for a nonzero residual), bad parameters.
 
 **Speed** (GPU, 128³ scalar screened Poisson, Jacobi, best of 3):
 
@@ -186,24 +188,31 @@ Same products and reductions per iteration as `cg_energy.py`, and one reduction 
 - The float32 check is no certificate. It rests on a lower estimate of the error, like the
   stopping test, and double-precision solves are not checked unless asked (`verify=True`).
   Measured on dense float32 systems (n = 200, eigenvalues spread logarithmically, x₀ = 0, the
-  problem of the tests): true relative energy error of the result and operator products, without
-  and with the check.
+  problem of the tests, operator product in float32): true relative energy error of the result and
+  operator products, without and with the check.
 
   | condition number | rtol | error, unchecked | error, checked | products, unchecked | products, checked |
   |---|---|---|---|---|---|
-  | 1e2 | 1e-4 | 3.5e-5 | 3.5e-5 | 51 | 52 |
-  | 1e2 | 1e-5 | 3.5e-6 | 3.5e-6 | 62 | 63 |
-  | 1e2 | 1e-6 | 5.9e-7 | 2.4e-7 | 74 | 78 |
-  | 1e4 | 1e-4 | 3.1e-5 | 1.3e-5 | 422 | 476 |
-  | 1e4 | 1e-5 | 1.1e-5 | 3.4e-6 | 514 | 520 |
-  | 1e4 | 1e-6 | 1.3e-5 | raises (1.6e-6) | 587 | 647 |
-  | 1e6 | 1e-4 | 2.2e-4 | 6.9e-5 | 3057 | 3065 |
-  | 1e6 | 1e-5 | 5.8e-4 | 1.5e-5 | 3832 | 3921 |
-  | 1e6 | 1e-6 | 6.1e-4 | raises (1.9e-5) | 4528 | 15687 |
+  | 1e2 | 1e-4 | 2.8e-5 | 2.8e-5 | 52 | 53 |
+  | 1e2 | 1e-5 | 2.9e-6 | 2.9e-6 | 63 | 64 |
+  | 1e2 | 1e-6 | 9.1e-7 | raises (9.2e-7) | 74 | 100 |
+  | 1e4 | 1e-4 | 3.8e-5 | 3.8e-5 | 423 | 424 |
+  | 1e4 | 1e-5 | 1.3e-5 | raises (5.4e-5) | 514 | 735 |
+  | 1e4 | 1e-6 | 1.6e-5 | raises (4.8e-5) | 599 | 919 |
+  | 1e6 | 1e-3 | 5.2e-4 | 4.8e-4 | 2796 | 2800 |
+  | 1e6 | 1e-4 | 3.8e-4 | raises (3.5e-3) | 3645 | 5267 |
+  | 1e6 | 1e-5 | 7.4e-4 | raises (3.3e-3) | 4251 | 9137 |
+  | 1e6 | 1e-6 | 7.9e-4 | raises (4.0e-3) | 4981 | 24911 |
 
   Below the attainable accuracy the checked solve may take several rounds before it raises (last
-  row); a `RuntimeWarning` is issued below `FLOAT32_ENERGY_RTOL_FLOOR` = 1e-5.
+  row); a `RuntimeWarning` is issued below `FLOAT32_ENERGY_RTOL_FLOOR` = 1e-5. A restarted
+  iteration drifts as the first one did, so the iterate left with the exception is no better than
+  the unchecked result (in brackets; about 4 times further from the solution), and the check also
+  raises where the unchecked result is within the tolerance (first group, last row). The outcome
+  close to the attainable accuracy depends on the order in which the operator sums: at condition
+  1e3 and rtol 1e-5 the checked solve returned for two of five summation orders and raised for
+  three, with an unchecked error of half the tolerance in all five.
 
-  The level of stagnation grows with the condition number; at 1e6 it is already at the floor. A
+  The level of stagnation grows with the condition number; at 1e4 it is already at the floor. A
   check would need the true residual, i.e. the operator product this solver saves, and the residual
   bounds the energy error only up to the conditioning.
