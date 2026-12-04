@@ -118,7 +118,8 @@ implementation `cg_energy.py`.
   code states it. The test `test_estimator_accepts_as_the_reference` checks the equivalence bit for
   bit on four kinds of step sequences.
 - The start test is `rᵀz = 0` (the reference reduces `rᵀr` for it), which saves one reduction.
-- If `rᵀz` becomes exactly zero during the iteration, the solve returns: the residual vanished.
+- If `rᵀz` becomes exactly zero during the iteration, the residual vanished and the solve ends.
+  With `verify` this exit goes through the check against the true residual like any other.
 - `rᵀz = 0` shows `r = 0` only for a positive definite preconditioner. On these exits, and only
   there, `|r|²` is reduced as well; if it is not zero the solve raises `ConvergenceError`, as
   `conjugate_gradients` does for `rᵀz ≤ 0` with a residual above its tolerance.

@@ -695,6 +695,39 @@ def test_single_precision_check_raises_on_stagnation(condition, rtol):
 
 
 @serial_only
+@pytest.mark.parametrize("verify", [False, None, True])
+def test_single_precision_check_covers_a_vanished_recursive_residual(verify):
+    """The recursive residual of a float32 solve can round to zero before
+    any estimate is accepted, with the true residual above the tolerance:
+    A = 1, b = 0.001, x_0 = 1 takes one step to x = fl(1 - fl(0.999)), a
+    relative error of 1.3e-5. This exit is checked like any other."""
+    rtol = 1e-5
+    fc = GlobalFieldCollection((1,))
+    rhs = fc.real_field("rhs", dtype=np.float32)
+    rhs.p[...] = 0.001
+    solution = fc.real_field("solution", dtype=np.float32)
+    solution.p[...] = 1.0
+    products = [0]
+
+    def hessp(x, Ax):
+        products[0] += 1
+        Ax.p[...] = x.p
+
+    conjugate_gradients_energy(
+        Communicator(), fc, rhs, solution, hessp, rtol=rtol, verify=verify
+    )
+    exact = float(rhs.p[0])
+    error = abs(float(solution.p[0]) - exact) / exact
+    if verify is False:
+        assert products[0] == 2
+        assert error == pytest.approx(1.292e-5, rel=1e-3)
+    else:
+        # start, step, check, step of the restart, check
+        assert products[0] == 5
+        assert error <= rtol
+
+
+@serial_only
 def test_double_precision_is_not_verified_by_default():
     """A float64 solve makes one product per iteration and one for the
     start; `verify=True` adds the check."""

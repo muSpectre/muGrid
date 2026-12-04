@@ -1069,7 +1069,17 @@ def conjugate_gradients_energy(
                     with timed("callback"):
                         callback(iteration, state(next_rz, energy_sq))
 
-                if verifying and estimator.error_sq is not None:
+                # The recursive residual vanished exactly, so CG has
+                # terminated and x is the solution as far as the recursion
+                # can tell (this happens on small systems, before an
+                # estimate is accepted). Like an estimate below the
+                # tolerance, this is checked against the true residual.
+                vanished = next_rz == 0.0
+                if vanished:
+                    _reject_zero_rz_of_nonzero_residual(
+                        comm, r, iteration, solver)
+
+                if verifying and (estimator.error_sq is not None or vanished):
                     # First estimate since the restart from the true
                     # residual. The sum of all steps since then estimates
                     # the error of the iterate at the restart, the one the
@@ -1095,8 +1105,10 @@ def conjugate_gradients_energy(
                         )
                     verified_error_sq = restart_error_sq
 
-                if (not verifying and estimator.error_sq is not None
-                        and estimator.error_sq < rtol * rtol * energy_sq):
+                if not verifying and (
+                        vanished
+                        or (estimator.error_sq is not None
+                            and estimator.error_sq < rtol * rtol * energy_sq)):
                     if not verify:
                         return x
                     # The recursive scalars say converged. Restart from the
@@ -1144,13 +1156,6 @@ def conjugate_gradients_energy(
                     verifying = True
                     continue
 
-                # The residual vanished exactly, so x is the solution (this
-                # happens on small systems, where CG terminates before an
-                # estimate is accepted).
-                if next_rz == 0.0:
-                    _reject_zero_rz_of_nonzero_residual(
-                        comm, r, iteration, solver)
-                    return x
                 if next_rz < 0.0:
                     raise ConvergenceError(
                         f"{solver}: r^T M r = {next_rz:.6e} is negative at "
