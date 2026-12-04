@@ -160,6 +160,19 @@ def _reject_indefinite_preconditioner(rz, rr, tol_sq, iteration,
         )
 
 
+def _reject_zero_rz_of_nonzero_residual(comm, r, iteration, solver):
+    """Raise if the residual ``r``, whose ``r^T M r`` is exactly zero, does
+    not vanish itself: the preconditioner M is then not positive definite.
+    This costs one global reduction, on a path taken once per solve."""
+    rr = float(comm.sum(linalg.norm_sq(r)))
+    if rr > 0.0:
+        raise ConvergenceError(
+            f"{solver}: r^T M r is zero at iteration {iteration} while "
+            f"|r|^2 = {rr:.6e} is not; the preconditioner is not positive "
+            "definite."
+        )
+
+
 def _reject_non_finite(value, what, iteration, dtype, solver):
     """Raise ConvergenceError if ``value`` is NaN or infinite.
 
@@ -1006,6 +1019,7 @@ def conjugate_gradients_energy(
             # r^T M r = 0 for positive definite M means r = 0: the start
             # vector is the solution.
             if rz == 0.0:
+                _reject_zero_rz_of_nonzero_residual(comm, r, 0, solver)
                 return x
             if rz < 0.0:
                 raise ConvergenceError(
@@ -1108,6 +1122,8 @@ def conjugate_gradients_energy(
                     _reject_non_finite(rz, "r^T M r", iteration, dtype,
                                        solver)
                     if rz == 0.0:
+                        _reject_zero_rz_of_nonzero_residual(
+                            comm, r, iteration, solver)
                         return x
                     if rz < 0.0:
                         raise ConvergenceError(
@@ -1132,6 +1148,8 @@ def conjugate_gradients_energy(
                 # happens on small systems, where CG terminates before an
                 # estimate is accepted).
                 if next_rz == 0.0:
+                    _reject_zero_rz_of_nonzero_residual(
+                        comm, r, iteration, solver)
                     return x
                 if next_rz < 0.0:
                     raise ConvergenceError(

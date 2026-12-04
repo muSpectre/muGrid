@@ -484,6 +484,57 @@ def test_indefinite_preconditioner_raises():
         )
 
 
+@serial_only
+@pytest.mark.parametrize("where", ["start", "iteration", "true residual"])
+def test_zero_preconditioned_product_of_a_nonzero_residual_raises(where):
+    """r^T M r = 0 shows that the residual vanishes only if M is positive
+    definite. With a nonzero residual the solve must not return as
+    converged, at none of the three places that test for zero."""
+    comm = Communicator()
+    if where == "start":
+        # M = diag(1, -1) on r = (1, 1)
+        fc, rhs, solution, hessp, _, _ = dense_problem(
+            np.eye(2), np.ones(2), np.zeros(2)
+        )
+
+        def prec(r, z):
+            z.p[...] = np.array([1.0, -1.0]) * r.p
+
+        with pytest.raises(ConvergenceError, match="not positive definite"):
+            conjugate_gradients_energy(comm, fc, rhs, solution, hessp, prec)
+        np.testing.assert_array_equal(solution.p, 0.0)
+        return
+
+    # A preconditioner that is the identity for its first applications and
+    # zero from then on (M = 0 is not positive definite either).
+    A = spd_matrix(50, 100.0)
+    verify = where == "true residual"
+
+    def solve(identity_applications):
+        fc, rhs, solution, hessp, _, _ = dense_problem(
+            A, np.ones(50), np.zeros(50)
+        )
+        applications = [0]
+
+        def prec(r, z):
+            applications[0] += 1
+            z.p[...] = r.p if applications[0] <= identity_applications else 0
+
+        conjugate_gradients_energy(
+            comm, fc, rhs, solution, hessp, prec, verify=verify
+        )
+        return applications[0]
+
+    if verify:
+        # the last application of a verified solve is the one to the true
+        # residual
+        identity_applications = solve(np.inf) - 1
+    else:
+        identity_applications = 1
+    with pytest.raises(ConvergenceError, match="not positive definite"):
+        solve(identity_applications)
+
+
 def single_precision_problem(n, condition):
     """A float32 system and its solution, from a float64 direct solve of the
     system as float32 stores it."""

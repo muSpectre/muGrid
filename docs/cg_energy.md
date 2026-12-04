@@ -119,6 +119,9 @@ implementation `cg_energy.py`.
   bit on four kinds of step sequences.
 - The start test is `rᵀz = 0` (the reference reduces `rᵀr` for it), which saves one reduction.
 - If `rᵀz` becomes exactly zero during the iteration, the solve returns: the residual vanished.
+- `rᵀz = 0` shows `r = 0` only for a positive definite preconditioner. On these exits, and only
+  there, `|r|²` is reduced as well; if it is not zero the solve raises `ConvergenceError`, as
+  `conjugate_gradients` does for `rᵀz ≤ 0` with a residual above its tolerance.
 
 ## Validation and speed
 
