@@ -1102,11 +1102,24 @@ if args.preconditioner == "reference":
                 sig_voigt = arr.einsum("ij,jq...->iq...", C_ref_dev, eps_voigt)
             voigt_to_stress(sig_voigt, stress)
 
+        # The gradient and stress buffers have the solver's precision; a
+        # preconditioner of another precision probes through a pair of
+        # scratch fields of the solver's.
+        _ref_cast = np.dtype(prec_dtype) != np.dtype(dtype)
+        if _ref_cast:
+            _u_ref = fc.real_field("reference-u", (dim,), dtype=dtype)
+            _f_ref = fc.real_field("reference-f", (dim,), dtype=dtype)
+
         # Apply Kʳᵉᶠ = Dᵀ W Cʳᵉᶠ D to a displacement field.
         def apply_reference_stiffness(u_in, f_out):
-            compute_strain(u_in, strain_arr)
+            u, f = (_u_ref, _f_ref) if _ref_cast else (u_in, f_out)
+            if _ref_cast:
+                u.sg[...] = u_in.sg
+            compute_strain(u, strain_arr)
             reference_stress(strain_arr, stress_arr)
-            compute_divergence(f_out)
+            compute_divergence(f)
+            if _ref_cast:
+                f_out.sg[...] = f.sg
 
     with timer("preconditioner_setup"):
         # The generic assembly (impulse response -> per-mode symbol -> block
@@ -1202,8 +1215,15 @@ elif args.preconditioner == "heterogeneous-multigrid":
                               dtype=field_dtype)
         mu_f = fc.real_field(f"mu-{np.dtype(field_dtype).name}",
                              dtype=field_dtype)
-        lam_f.sg[...] = lambda_field.sg
-        mu_f.sg[...] = mu_field.sg
+        if scaled and np.dtype(field_dtype) == np.dtype(np.float64):
+            # float32 Lame fields are rounded one by one, so they are a
+            # multiple of (lam0, mu0) to 1e-7 only: the double setup operator
+            # takes the scaled reference of local_matrices itself (below)
+            lam_f.sg[...] = mg_scale.sg * lam0
+            mu_f.sg[...] = mg_scale.sg * mu0
+        else:
+            lam_f.sg[...] = lambda_field.sg
+            mu_f.sg[...] = mu_field.sg
         return lam_f, mu_f
 
     def _mg_operator(field_dtype):
@@ -1228,7 +1248,8 @@ elif args.preconditioner == "heterogeneous-multigrid":
     local_matrices = None
     if scaled:
         mg_scale = fc.real_field("mg-scale", dtype=np.float64)
-        mg_scale.sg[...] = lambda_field.sg / lam0
+        # from mu: lam0 = 0 for nu = 0
+        mg_scale.sg[...] = mu_field.sg / mu0
         local_matrices = ScaledLocalMatrices.isotropic_stiffness(
             fused_stiffness_op, lam0, mu0, mg_scale)
     with timer("preconditioner_setup"):
@@ -1247,9 +1268,11 @@ elif args.preconditioner == "heterogeneous-multigrid":
 
 # A preconditioner in another precision than the CG vectors: copy r in and z
 # out through a pair of fields of its own precision (the multigrid does this
-# itself).
+# itself, but only for a float32 cycle between float64 vectors).
 if (prec is not None and np.dtype(prec_dtype) != np.dtype(dtype)
-        and args.preconditioner in ("reference", "green-jacobi")):
+        and (args.preconditioner in ("reference", "green-jacobi")
+             or (args.preconditioner == "heterogeneous-multigrid"
+                 and not single_prec))):
     _prec_inner = prec
     _r_prec = fc.real_field("prec-r", (dim,), dtype=prec_dtype)
     _z_prec = fc.real_field("prec-z", (dim,), dtype=prec_dtype)

@@ -266,6 +266,27 @@ def test_variable_stencil_operator_rejects_bad_fields():
         muGrid.VariableStencilOperator(2, 4)
 
 
+@pytest.mark.parametrize("nc", [1, 2])
+def test_variable_stencil_operator_rejects_soa_host_storage(nc):
+    """The host kernel indexes arrays of structures; a host collection that
+    stores its components as structure-of-arrays raises (also for a scalar
+    unknown, whose stencil field still has several components)."""
+    layout = StencilLayout(2, nc)
+    fc = muGrid.GlobalFieldCollection(
+        [4, 5], [], [],
+        muGrid.StorageOrder.ArrayOfStructures,  # pixels: dense column-major
+        {},
+        muGrid.StorageOrder.StructureOfArrays,  # dof storage: SoA
+        [1, 1], [1, 1])
+    stencil = fc.real_field("stencil", (layout.nb_entries,))
+    x = fc.real_field("x", (nc,))
+    y = fc.real_field("y", (nc,))
+    with pytest.raises(RuntimeError, match="structure of arrays"):
+        stencil_operator(layout).apply(stencil, x, y)
+    with pytest.raises(RuntimeError, match="structure of arrays"):
+        stencil_operator(layout).apply_increment(stencil, x, 1.0, y)
+
+
 def coarse_galerkin(apply_fine, fine, nb_grid_pts, nc, name="coarse"):
     """Probe R A P on the coarse grid of half the size."""
     dim = len(nb_grid_pts)

@@ -28,7 +28,7 @@ Identity of the data point:
   label      series within a study, e.g. a config key ("cpu1"/"cpuN"/"gpu1"/
              "gpuN"), a rank count, or a preconditioner name
 Run parameters:
-  device nranks dim n npts precond precision maxiter tol
+  device nranks dim n npts precond precision maxiter tol material
   (`precision` is "double"/"single"; a blank cell reads as "double")
 Results:
   iters secs gbps E setup_secs prec_precision
@@ -65,6 +65,9 @@ FIELDS = [
     # preconditioner setup time (s) and the preconditioner's own precision
     # when it differs from the solver's (blank: the solver's)
     "setup_secs", "prec_precision",
+    # material identifier of a study whose material is not the default
+    # inclusion (e.g. the phase field: geometry, interface width, contrast)
+    "material",
 ]
 
 
