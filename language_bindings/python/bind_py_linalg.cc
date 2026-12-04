@@ -915,7 +915,24 @@ void add_linalg_functions(py::module &mod) {
         static_cast<void (*)(const F&, const F&, const F&, const F&,           \
                              const F&, F&)>(                                   \
             &muGrid::linalg::mask_bound_active<T, S>),                         \
-        "gradient"_a, "x"_a, "lower"_a, "upper"_a, "v"_a, "out"_a);
+        "gradient"_a, "x"_a, "lower"_a, "upper"_a, "v"_a, "out"_a);            \
+    linalg.def("masked_axpy",                                                  \
+        static_cast<void (*)(T, const F&, const F&, F&)>(                      \
+            &muGrid::linalg::masked_axpy<T, S>),                               \
+        "alpha"_a, "mask"_a, "x"_a, "y"_a);                                    \
+    linalg.def("masked_pair_dots",                                             \
+        static_cast<std::array<Real, 4> (*)(const F&, const F&, const F&,      \
+                                            const F&)>(                        \
+            &muGrid::linalg::masked_pair_dots<T, S>),                          \
+        "mask"_a, "s"_a, "y"_a, "q"_a);                                        \
+    linalg.def("block_outward",                                                \
+        static_cast<void (*)(const F&, T, T, F&, F&)>(                         \
+            &muGrid::linalg::block_outward<T, S>),                             \
+        "x"_a, "lower"_a, "upper"_a, "d"_a, "mask"_a);                         \
+    linalg.def("block_outward",                                                \
+        static_cast<void (*)(const F&, const F&, const F&, F&, F&)>(           \
+            &muGrid::linalg::block_outward<T, S>),                             \
+        "x"_a, "lower"_a, "upper"_a, "d"_a, "mask"_a);
     MUGRID_BIND_BOUND_KERNELS(RealFieldHost, Real, HostSpace)
     MUGRID_BIND_BOUND_KERNELS(Real32FieldHost, Real32, HostSpace)
 #undef MUGRID_BIND_BOUND_KERNELS
@@ -1149,7 +1166,24 @@ void add_linalg_functions(py::module &mod) {
         static_cast<void (*)(const F&, const F&, const F&, const F&,           \
                              const F&, F&)>(                                   \
             &muGrid::linalg::mask_bound_active<T, S>),                         \
-        "gradient"_a, "x"_a, "lower"_a, "upper"_a, "v"_a, "out"_a);
+        "gradient"_a, "x"_a, "lower"_a, "upper"_a, "v"_a, "out"_a);            \
+    linalg.def("masked_axpy",                                                  \
+        static_cast<void (*)(T, const F&, const F&, F&)>(                      \
+            &muGrid::linalg::masked_axpy<T, S>),                               \
+        "alpha"_a, "mask"_a, "x"_a, "y"_a);                                    \
+    linalg.def("masked_pair_dots",                                             \
+        static_cast<std::array<Real, 4> (*)(const F&, const F&, const F&,      \
+                                            const F&)>(                        \
+            &muGrid::linalg::masked_pair_dots<T, S>),                          \
+        "mask"_a, "s"_a, "y"_a, "q"_a);                                        \
+    linalg.def("block_outward",                                                \
+        static_cast<void (*)(const F&, T, T, F&, F&)>(                         \
+            &muGrid::linalg::block_outward<T, S>),                             \
+        "x"_a, "lower"_a, "upper"_a, "d"_a, "mask"_a);                         \
+    linalg.def("block_outward",                                                \
+        static_cast<void (*)(const F&, const F&, const F&, F&, F&)>(           \
+            &muGrid::linalg::block_outward<T, S>),                             \
+        "x"_a, "lower"_a, "upper"_a, "d"_a, "mask"_a);
     MUGRID_BIND_BOUND_KERNELS(RealFieldDevice, Real, DeviceSpace)
     MUGRID_BIND_BOUND_KERNELS(Real32FieldDevice, Real32, DeviceSpace)
 #undef MUGRID_BIND_BOUND_KERNELS

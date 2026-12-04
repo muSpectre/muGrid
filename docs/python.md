@@ -707,69 +707,82 @@ problem, are distributed under MPI like them, and are allocated once. Only
 scalars reach the host.
 
 ```python
-from muGrid.Optimize import l_bfgs_bounded
+from muGrid.Optimize import LinearConstraint, l_bfgs_subspace
 ```
 
-### l_bfgs_bounded
+### l_bfgs_subspace
 
 ```python
-result = l_bfgs_bounded(comm, fc, fun, x, lower=0.0, upper=1.0, precond=None,
-                        maxcor=20, gtol=1e-5, xtol=0.0, ftol=0.0, maxiter=500,
-                        c1=1e-4, max_halvings=40, callback=None, timer=None,
-                        pair_store="device")
+result = l_bfgs_subspace(comm, fc, fun, x, lower=0.0, upper=1.0,
+                         linear_constraint=None, precond=None, maxcor=20,
+                         gtol=1e-5, xtol=0.0, ftol=0.0, maxiter=500,
+                         c1=1e-4, max_halvings=40, callback=None, timer=None,
+                         pair_store="device")
 ```
 
-Limited-memory BFGS for
+Limited-memory BFGS in the free subspace for
 $\min f(\mathbf{x})$ subject to
-$\mathrm{lower} \le \mathbf{x} \le \mathrm{upper}$. The method works on
-the *projected gradient* $\mathbf{r}$: the gradient on the free variables,
-zero on those that sit on a bound with the gradient pushing them out of the
-box. Each iteration takes the quasi-Newton direction
-$\mathbf{d} = -\mathbf{H}\mathbf{r}$ from the last `maxcor` pairs
-$(\mathbf{s}, \mathbf{y})$ of steps and changes of $\mathbf{r}$, and
-searches along the projected path
-$\operatorname{clip}(\mathbf{x} + \alpha\mathbf{d})$, halving
-$\alpha$ from 1 until the Armijo condition
-$f \le f_0 + c_1 \alpha\, \mathbf{r}^\top\mathbf{d}$ holds.
+$\mathrm{lower} \le \mathbf{x} \le \mathrm{upper}$ and, optionally, one
+linear equality $\langle \mathbf{a}, \mathbf{x} \rangle = V$. A variable
+is *pinned* when it sits on a bound and the projected gradient pushes it out
+of the box; all others are *free*. The search direction is zero on the
+pinned variables, and the two-loop recursion over the last `maxcor` pairs
+$(\mathbf{s}, \mathbf{y})$ of steps and gradient differences sees only
+their free parts. The Armijo condition is tested on the step actually taken,
+$f(\mathbf{x}_t) \le f(\mathbf{x}) + c_1 \langle \mathbf{g},
+\mathbf{x}_t - \mathbf{x} \rangle$ with the projected trial point
+$\mathbf{x}_t$, so the line search accepts the first trial nearly always.
+The algorithm is that of `NuMPI.Optimization.l_bfgs_subspace`; see
+[L-BFGS on fields](lbfgs.md) for the method.
 
 With `precond`, a symmetric positive definite operator $\mathbf{M}$, the
 initial inverse Hessian of the recursion is
-$\gamma\, \mathbf{P}\mathbf{M}\mathbf{P}$ in place of
-$\gamma\, \mathbf{I}$, with $\mathbf{P}$ the projector onto the free
-variables and
-$\gamma = \mathbf{s}^\top\mathbf{y} /
-\mathbf{y}^\top\mathbf{P}\mathbf{M}\mathbf{P}\mathbf{y}$. A smoother is a
+$\gamma\, \mathbf{P}\mathbf{M}\mathbf{P}$ in place of the scaled identity,
+with $\mathbf{P}$ the projector onto the free variables. A smoother is a
 good choice, e.g. a Helmholtz filter for the density of a topology
-optimisation. The algorithm is that of `NuMPI.Optimization.l_bfgs_bounded`.
+optimisation.
+
+```python
+weights = fc.real_field("weights")
+weights.s[...] = 1 / nb_grid_pts            # the mean of x
+
+result = l_bfgs_subspace(comm, fc, fun, x, lower=0.0, upper=1.0,
+                         linear_constraint=LinearConstraint(weights, 0.4),
+                         precond=smoother, gtol=1e-6)
+```
 
 | Parameter | Description |
 |-----------|-------------|
 | `comm` | `Communicator` for the global reductions. |
-| `fc` | Collection of `x`; it also holds the work fields, named `lbfgs-work...`: 2 · `maxcor` for the pairs and 8 more (10 with a preconditioner). |
-| `fun` | `fun(x, gradient)` writes the gradient at the field `x` into the field `gradient` and returns the objective, summed over all processes. Evaluate the objective in double precision also for `float32` fields. |
-| `x` | Start (clipped to the bounds); overwritten with the solution. |
-| `lower`, `upper` | Scalars, fields with one bound per entry, or `None` for no bound. Scalar bounds use no field. |
+| `fc` | Collection of `x`; it also holds the work fields, named `lbfgs-subspace-work...`: 2 · (`maxcor` + 1) for the pairs and 6 more (8 with a preconditioner, 3 more with the equality). |
+| `fun` | `fun(x, gradient)` writes the gradient at the field `x` into the field `gradient` and returns the objective, summed over all processes. Evaluate the objective in double precision also for `float32` fields. A point with a non-finite objective is never accepted. |
+| `x` | Start (projected onto the feasible set); overwritten with the solution. |
+| `lower`, `upper` | Scalars, fields with one bound per entry, or `None` for no bound. Scalar bounds use no field. A variable is fixed by `lower = upper` there. |
+| `linear_constraint` | Optional `LinearConstraint(a, V)` with a field `a` of non-negative weights. |
 | `precond` | Optional `precond(v, Mv)` writing $\mathbf{M}\mathbf{v}$, as `prec` of `conjugate_gradients`. |
 | `maxcor` | Number of pairs kept. Default `20`. |
-| `gtol` | Stop when $\|\mathbf{r}\|_\infty <$ `gtol`. Default `1e-5`. A `gtol` whose square is below the round-off of the objective cannot be reached. |
-| `xtol` | Stop when the largest change of a variable in a step is below `xtol` (not tested on a step made without pairs). Default `0`: off. |
+| `gtol` | Stop when the largest absolute entry of the projected gradient on the free variables is at most `gtol`. Default `1e-5`. |
+| `xtol` | Stop when a quasi-Newton step changes no variable by more than `xtol` (not tested on a step made without pairs). Default `0`: off. |
 | `ftol` | Stop when the objective changes by less than `ftol` · max(1, \|f\|) in a step. Default `0`: off. |
 | `maxiter` | Maximum number of iterations. Default `500`. |
 | `c1`, `max_halvings` | Armijo constant and maximal number of step halvings. Defaults `1e-4`, `40`. |
-| `callback` | `callback(iteration, state)` after every accepted step; `state` holds `x`, `gradient`, `fun`, `max_grad`, `step`. Returning `True` stops the run. |
-| `pair_store` | `"device"` (default): the pairs are fields next to `x`. `"host"`: for fields on a GPU, the pairs are kept in page-locked host memory and copied to the device one at a time when the direction is formed (about 4 · `maxcor` field copies per iteration); the device holds 2 pair fields, the iterates are the same. On the host both are the same. |
+| `callback` | `callback(iteration, state)` after every accepted step; `state` holds `x`, `gradient`, `fun`, `step`. Returning `True` stops the run. |
+| `pair_store` | `"device"` (default): the pairs are fields next to `x`. `"host"`: for fields on a GPU, the pairs are kept in page-locked host memory and copied to the device one at a time when the direction is formed; the device holds 2 pair fields, the iterates are the same. On the host both are the same. |
 
 Returns an `OptimizeResult` with `success`, `message`, `fun`, `nit`, `nfev`,
-`max_grad`, `x` and `gradient`. Reaching `maxiter` or a failed line search
-gives `success = False`; no exception is raised, and the best iterate
-remains in `x`.
+`max_grad`, `x` and `gradient`. Reaching `maxiter`, a failed line search or
+a direction that does not descend gives `success = False`; no exception is
+raised, and the best iterate remains in `x`. A start with a non-finite
+objective raises `ValueError`, an equality that cannot be met within the
+bounds `RuntimeError`.
 
 ## Linear algebra
 
 `muGrid.linalg` provides ghost-aware BLAS-1 kernels on fields (`vecdot`,
 `norm_sq`, `axpy`, `scal`, `axpby`, `copy`, `axpy_norm_sq`,
 `pipelined_cg_dots`, `cross`, `leray_project`) and the kernels of the
-bound-constrained minimiser (`norm_inf`, `axpy_clip`, `mask_bound_active`);
+bound-constrained minimisers (`norm_inf`, `axpy_clip`, `mask_bound_active`,
+`masked_axpy`, `masked_pair_dots`, `block_outward`);
 see [Linear algebra](linalg.md).
 
 ## Device selection

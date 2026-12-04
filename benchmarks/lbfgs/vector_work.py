@@ -1,4 +1,4 @@
-"""Vector work per iteration of bound-constrained L-BFGS implementations.
+"""Vector work per iteration of L-BFGS in the free subspace, on fields and on arrays.
 
 Minimises the separable quadratic 0.5 sum w_i (x_i - y_i)^2 on [0, 1]^n, whose weights span three
 decades, so the optimiser iterates for long while the objective itself costs little. Reported: the
@@ -6,7 +6,8 @@ time per iteration spent outside the objective, averaged over the iterations mad
 (maxcor pairs).
 
     python vector_work.py --impl mugrid --device gpu --n 4000000
-    --impl: mugrid | lbfgs_xp (muFFTTO_fable's experiment-local optimiser) | numpi
+    --impl: mugrid | lbfgs_xp (muFFTTO_fable's experiment-local projected L-BFGS) | numpi
+    numpi on the GPU runs NuMPI's l_bfgs_subspace on CuPy arrays.
 """
 import argparse
 import time
@@ -60,7 +61,7 @@ def stamp(*_):
 options = dict(maxcor=args.maxcor, gtol=1e-14, maxiter=args.iterations)
 if args.impl == 'mugrid':
     import muGrid
-    from muGrid.Optimize import l_bfgs_bounded
+    from muGrid.Optimize import l_bfgs_subspace
     kwargs = {'device': muGrid.Device.gpu()} if args.device == 'gpu' else {}
     fc = muGrid.GlobalFieldCollection((args.n,), **kwargs)
     x = fc.real_field('x')
@@ -69,8 +70,8 @@ if args.impl == 'mugrid':
 
     def precond(v, out):
         xp.multiply(v.s, scaling, out=out.s)
-    result = l_bfgs_bounded(muGrid.Communicator(), fc, lambda p, g: objective(p.s, g.s), x, lower=0.0, upper=1.0,
-                            precond=precond if args.precond else None, callback=stamp, **options)
+    result = l_bfgs_subspace(muGrid.Communicator(), fc, lambda p, g: objective(p.s, g.s), x, lower=0.0, upper=1.0,
+                             precond=precond if args.precond else None, callback=stamp, **options)
     nit, f = result.nit, result.fun
 elif args.impl == 'lbfgs_xp':
     import lbfgs_xp
@@ -86,12 +87,12 @@ elif args.impl == 'lbfgs_xp':
                                         precond=precond if args.precond else None, callback=stamp, **options)
     nit, f = result['nit'], result['fun']
 elif args.impl == 'numpi':
-    from NuMPI.Optimization.BoundedLBFGS import l_bfgs_bounded as numpi_l_bfgs
+    from NuMPI.Optimization import l_bfgs_subspace as numpi_l_bfgs
 
     def fun(x):
-        g = np.empty_like(x)
+        g = xp.empty_like(x)
         return objective(x, g), g
-    result = numpi_l_bfgs(fun, np.full(args.n, 0.5), jac=True, bounds_lo=0.0, bounds_hi=1.0,
+    result = numpi_l_bfgs(fun, xp.full(args.n, 0.5), bounds_lo=0.0, bounds_hi=1.0,
                           precond=(lambda v: v * scaling) if args.precond else None, callback=stamp, **options)
     nit, f = result.nit, result.fun
 

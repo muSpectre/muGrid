@@ -368,6 +368,80 @@ void mask_bound_active(const TypedField<T, MemorySpace>& gradient,
                        const TypedField<T, MemorySpace>& v,
                        TypedField<T, MemorySpace>& out);
 
+/* ---------------------------------------------------------------------- */
+/* Kernels for L-BFGS in the free subspace                                 */
+/*                                                                         */
+/* muGrid.Optimize.l_bfgs_subspace keeps the set of free variables as a    */
+/* field `mask` of the scalar type of the unknowns: 1 on a free variable,  */
+/* 0 on a pinned one. The two-loop recursion then needs the curvature      */
+/* pairs restricted to the free variables, without masked copies of them.  */
+/* Real and Real32 fields only.                                            */
+/* ---------------------------------------------------------------------- */
+
+/**
+ * Masked AXPY: `y += alpha * mask * x`, entry by entry.
+ *
+ * With a 0/1 `mask` this adds `alpha * x` on the entries where the mask is
+ * one and leaves the others untouched. Operates on the full buffer.
+ *
+ * @param alpha scalar multiplier
+ * @param mask field of weights (0 or 1 for a projector)
+ * @param x input field
+ * @param y input/output field
+ */
+template <typename T, typename MemorySpace>
+void masked_axpy(T alpha,
+                 const TypedField<T, MemorySpace>& mask,
+                 const TypedField<T, MemorySpace>& x,
+                 TypedField<T, MemorySpace>& y);
+
+/**
+ * Fused interior reduction for the first loop of the two-loop recursion in
+ * the free subspace. In one pass over `mask`, `s`, `y` and `q` it returns
+ *
+ *     {0} = Σ mask s y    {1} = Σ mask s s    {2} = Σ mask y y    {3} = Σ s q
+ *
+ * over the interior (ghosts excluded), as local (not MPI-reduced) values
+ * accumulated in double. The first three are the curvature of the pair
+ * `(s, y)` on the free variables; the fourth is the plain inner product
+ * (`q` is zero on the pinned variables already).
+ */
+template <typename T, typename MemorySpace>
+std::array<Real, 4> masked_pair_dots(const TypedField<T, MemorySpace>& mask,
+                                     const TypedField<T, MemorySpace>& s,
+                                     const TypedField<T, MemorySpace>& y,
+                                     const TypedField<T, MemorySpace>& q);
+
+/**
+ * Pin the free variables that sit on a bound while the direction `d` points
+ * out of the box there:
+ *
+ *     mask != 0 and (x <= lower + BOUND_TOLERANCE and d < 0, or
+ *                    x >= upper - BOUND_TOLERANCE and d > 0)
+ *
+ * On these entries `mask` and `d` are set to zero; all other entries are
+ * left as they are. Operates on the full buffer. The number of entries
+ * pinned follows from the sum of `mask` before and after.
+ *
+ * @param x current point
+ * @param lower,upper the bounds; ±infinity for no bound
+ * @param d direction (modified in place)
+ * @param mask 0/1 field of the free variables (modified in place)
+ */
+template <typename T, typename MemorySpace>
+void block_outward(const TypedField<T, MemorySpace>& x,
+                   T lower, T upper,
+                   TypedField<T, MemorySpace>& d,
+                   TypedField<T, MemorySpace>& mask);
+
+//! block_outward with one lower and one upper bound per entry.
+template <typename T, typename MemorySpace>
+void block_outward(const TypedField<T, MemorySpace>& x,
+                   const TypedField<T, MemorySpace>& lower,
+                   const TypedField<T, MemorySpace>& upper,
+                   TypedField<T, MemorySpace>& d,
+                   TypedField<T, MemorySpace>& mask);
+
 /**
  * Scale operation with per-pixel multiplier: x[c, i] *= alpha[c, i].
  *

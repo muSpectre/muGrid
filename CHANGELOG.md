@@ -19,8 +19,9 @@ Change log for µGrid
 v1.7.0 (not yet released)
 -------------------------
 
-- ENH: Bound-constrained L-BFGS on fields, with an optional preconditioner as the initial
-  inverse Hessian; all vectors stay on the device and are allocated once
+- ENH: L-BFGS in the free subspace on fields (`muGrid.Optimize.l_bfgs_subspace`), for box
+  constraints and one linear equality (e.g. a volume), with an optional preconditioner as the
+  initial inverse Hessian; all vectors stay on the device and are allocated once
 - ENH: The L-BFGS can keep its curvature pairs in host memory, for grids whose device cannot hold
   them; the iterates are the same, at the cost of copying the pairs once or twice per iteration
 

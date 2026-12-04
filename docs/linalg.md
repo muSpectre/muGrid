@@ -32,6 +32,9 @@ rank-local values over all $P$ ranks.
 | `norm_inf(x)` | returns $\max_{p,c} \lvert x_{pc}\rvert$ | $\Omega_\text{int}$ | `IxAMAX` |
 | `axpy_clip(alpha, d, x, lower, upper, out)` | $\text{out} \leftarrow \min(\max(x + \alpha d, \text{lower}), \text{upper})$ | $\Omega_\text{buf}$ | — |
 | `mask_bound_active(g, x, lower, upper, v, out)` | $\text{out}_{pc} \leftarrow 0$ where $x_{pc}$ is bound-active, $v_{pc}$ elsewhere | $\Omega_\text{buf}$ | — |
+| `masked_axpy(alpha, mask, x, y)` | $y \leftarrow y + \alpha\, \text{mask} \cdot x$ (entry by entry) | $\Omega_\text{buf}$ | — |
+| `masked_pair_dots(mask, s, y, q)` | returns $\sum m s y$, $\sum m s s$, $\sum m y y$, $\sum s q$ | $\Omega_\text{int}$ | — |
+| `block_outward(x, lower, upper, d, mask)` | $d_{pc}, \text{mask}_{pc} \leftarrow 0$ where a free $x_{pc}$ sits on a bound and $d_{pc}$ points out of the box | $\Omega_\text{buf}$ | — |
 
 All operations require their fields to share a collection and component
 shape. Real (`float64`, `float32`) and complex (`complex128`, `complex64`)
@@ -122,7 +125,7 @@ parts are updated independently; `out` may alias `N`.
 
 `norm_inf`, `axpy_clip` and `mask_bound_active` are the operations a
 box-constrained minimiser needs beyond the BLAS-like ones; see
-[`l_bfgs_bounded`](python.md#optimisation). They take real fields (`float64`
+[`l_bfgs_subspace`](python.md#optimisation). They take real fields (`float64`
 or `float32`). The bounds are either two scalars ($\pm\infty$ for no bound)
 or two fields with one bound per entry; with scalars no bound field exists.
 
@@ -143,6 +146,28 @@ projected gradient, which vanishes at a constrained minimiser; with any
 other $v$ it is the 0/1 projector onto the free variables applied to $v$.
 The set is recomputed from $g$ and $x$ on every call, so no mask is stored.
 `out` may be `v`.
+
+### Kernels for L-BFGS in the free subspace
+
+[`l_bfgs_subspace`](python.md#optimisation) keeps the set of free variables
+as a field `mask` of the scalar type of the unknowns, 1 on a free variable
+and 0 on a pinned one, because that set also depends on the search direction
+and on the multiplier of a linear constraint. Its two-loop recursion needs
+the stored pairs restricted to the free variables, without masked copies of
+them:
+
+**`masked_axpy`** adds $\alpha x$ on the entries where the mask is one.
+
+**`masked_pair_dots`** returns, in one pass over four fields, the curvature
+of a pair $(s, y)$ on the free variables ($\sum m s y$, $\sum m s s$,
+$\sum m y y$) and the plain inner product $\sum s q$. On a GPU this is one
+kernel launch and one copy to the host where four reductions would need
+four. Single-precision fields are summed in double precision.
+
+**`block_outward`** pins the free variables that sit on a bound (within
+$10^{-12}$) while the direction points out of the box there: `mask` and `d`
+are set to zero on them. The number pinned follows from the sum of the mask
+before and after.
 
 ## Usage
 

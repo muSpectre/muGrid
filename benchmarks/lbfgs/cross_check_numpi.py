@@ -1,14 +1,14 @@
-"""Compare muGrid.Optimize.l_bfgs_bounded with NuMPI's l_bfgs_bounded on NuMPI's test problems.
+"""Compare muGrid.Optimize.l_bfgs_subspace with NuMPI's l_bfgs_subspace on box-constrained problems.
 
-Run with NuMPI (branch enh/lbfgs-precond) on the PYTHONPATH. For each problem the script prints the
+Run with a NuMPI that has l_bfgs_subspace on the PYTHONPATH. For each problem the script prints the
 number of iterations and evaluations, the final message and the difference of the solutions, for the
 check arithmetic (must be bitwise NuMPI's) and for the kernel arithmetic (round-off).
 """
 import numpy as np
 
 import muGrid
-from muGrid.Optimize import l_bfgs_bounded
-from NuMPI.Optimization.BoundedLBFGS import l_bfgs_bounded as numpi_l_bfgs_bounded
+from muGrid.Optimize import l_bfgs_subspace
+from NuMPI.Optimization import l_bfgs_subspace as numpi_l_bfgs_subspace
 
 comm = muGrid.Communicator()
 
@@ -96,8 +96,8 @@ def solve_mugrid(fun_grad, x0, lower, upper, precond, options, arithmetic, devic
     if precond is not None:
         def prec(v, out):
             out.s[...] = xp.asarray(precond(to_host(v.s).ravel()).reshape(out.s.shape))
-    result = l_bfgs_bounded(comm, fc, fun, x, lower=field_bound('lower', lower), upper=field_bound('upper', upper),
-                            precond=prec, _arithmetic=arithmetic, **options)
+    result = l_bfgs_subspace(comm, fc, fun, x, lower=field_bound('lower', lower), upper=field_bound('upper', upper),
+                             precond=prec, _arithmetic=arithmetic, **options)
     assert result.nfev == evaluations[0]
     return result, to_host(x.s).ravel().copy()
 
@@ -109,8 +109,8 @@ if __name__ == '__main__':
         def counted(x):
             evaluations[0] += 1
             return fun_grad(x)
-        reference = numpi_l_bfgs_bounded(counted, x0.copy(), jac=True, bounds_lo=lower, bounds_hi=upper, precond=precond,
-                                         maxcor=20, **options)
+        reference = numpi_l_bfgs_subspace(counted, x0.copy(), bounds_lo=lower, bounds_hi=upper, precond=precond,
+                                          maxcor=20, **options)
         print(f"{name}\n    NuMPI            : nit {reference.nit:4d}, nfev {evaluations[0]:4d}, f {reference.fun:.15e}, "
               f"{reference.message}")
         for arithmetic in ('numpy', 'kernels'):
