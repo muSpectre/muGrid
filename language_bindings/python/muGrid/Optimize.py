@@ -626,9 +626,28 @@ def l_bfgs_subspace(
             ops.multiply(mask, residual)
             return mu
 
+        def release(mu):
+            """Free the pinned variables that the multiplier `mu` of the
+            free set pushes into the box, if one of them is pushed harder
+            than `gtol`; True if any were freed. `unclipped`,
+            `trial_gradient` and `direction` are scratch."""
+            ops.copy(gradient, unclipped)
+            ops.axpy(-mu, weights, unclipped)           # g - mu a
+            ops.fill(1.0, direction)
+            ops.free_part(unclipped, x, lower, upper, direction, direction)
+            ops.copy(direction, trial_gradient)
+            ops.multiply(mask, trial_gradient)
+            ops.axpy(-1.0, trial_gradient, direction)   # 1: pinned, free by mu
+            ops.multiply(direction, unclipped)
+            if ops.norm_inf(unclipped) <= gtol:
+                return False
+            ops.axpy(1.0, direction, mask)
+            return True
+
         def free_set():
             """The free set of the current iterate into `mask`, and its
-            residual; returns the multiplier of the equality."""
+            residual; returns the multiplier of the equality and the
+            largest absolute entry of the residual."""
             projected = gradient
             if weights is not None:
                 # the projected gradient that decides which variables are
@@ -640,7 +659,15 @@ def l_bfgs_subspace(
                 projected = residual
             ops.fill(1.0, mask)
             ops.free_part(projected, x, lower, upper, mask, mask)
-            return residual_on_free_set()
+            mu = residual_on_free_set()
+            norm = ops.norm_inf(residual)
+            # The residual takes its multiplier from the free set. Where it
+            # vanishes, that multiplier decides on the pinned variables:
+            # one that it pushes into the box is not stationary.
+            while weights is not None and norm <= gtol and release(mu):
+                mu = residual_on_free_set()
+                norm = ops.norm_inf(residual)
+            return mu, norm
 
         def masked_operator(v, out, v_is_masked=False):
             """out = P M P v. `out` may be `v`."""
@@ -875,8 +902,7 @@ def l_bfgs_subspace(
 
         for iteration in range(maxiter + 1):
             with timed("optimizer"):
-                mu = free_set()
-                max_grad = ops.norm_inf(residual)
+                mu, max_grad = free_set()
             if max_grad <= gtol:
                 return result(
                     True, "CONVERGENCE: NORM_OF_PROJECTED_GRADIENT_<=_GTOL")
@@ -945,8 +971,7 @@ def l_bfgs_subspace(
             if message is not None:
                 iteration += 1
                 with timed("optimizer"):
-                    free_set()
-                    max_grad = ops.norm_inf(residual)
+                    _, max_grad = free_set()
                 return result(True, message)
 
         return result(False, "NO CONVERGENCE: MAXITERATIONS REACHED")

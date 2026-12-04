@@ -67,7 +67,9 @@ A variable on a bound with the projected gradient pushing it out of the box is *
 are *free*. Per iteration, with x the iterate and g its gradient:
 
 1. **Free set and residual.** r = P (g − μ a), with μ the multiplier of the equality (0 without
-   one). Stop when ‖r‖_∞ ≤ gtol.
+   one). Stop when ‖r‖_∞ ≤ gtol. With the equality the variables are pinned with the multiplier of
+   the variables strictly inside the box, while μ is that of the free set: before stopping, pinned
+   variables that μ pushes into the box by more than gtol are freed, and r is formed again.
 2. **Direction in the free subspace.** d = −H r by the two-loop recursion over the stored pairs,
    newest first, which sees only the free parts of the residual and of the pairs; the initial
    matrix is γ I, or γ P M P with a preconditioner. d is zero on the pinned variables. A free
