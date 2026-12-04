@@ -719,7 +719,7 @@ tolerance from a nonzero start.
 | `d_min` | Minimal number of CG steps in an error estimate. Default `0`: the adaptive rule alone. A larger value guards against stopping in a phase of stagnation. |
 | `tau` | Targeted relative underestimation of the squared error, between 0 and 1. Default `0.25`. |
 | `verify` | Check the estimate against the true residual before returning (below). Default `None`: float32 solves only. |
-| `callback` | `callback(iteration, state)`; `state` holds `x`, `r`, `p`, `z`, `rz`, and `energy_error_sq`, `energy_error_iteration`, `energy_sq`: the latest estimate (`None` before the first), the iterate it belongs to and the squared energy it is compared with (the current lower estimate of $\|\mathbf{x}\|_\mathbf{A}^2$). |
+| `callback` | `callback(iteration, state)`; `state` holds `x`, `r`, `p`, `z`, `rz`, and `energy_error_sq`, `energy_error_iteration`, `energy_sq`: the latest estimate (`None` before the first, and again after a restart from the true residual until the next one), the iterate it belongs to, numbered like `iteration`, and the squared energy it is compared with (the current lower estimate of $\|\mathbf{x}\|_\mathbf{A}^2$). |
 
 The estimate is built from CG's recursively updated scalars, which keep
 decreasing after the true error has stagnated at the accuracy of the working

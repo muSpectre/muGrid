@@ -63,7 +63,9 @@ def conjugate_gradients_energy(comm, fc, b, x, hessp, prec=None, rtol=1e-6, d_mi
   `pᵀAp` or `rᵀz`. A negative start energy `(x₀, A x₀)` raises as well: it shows an indefinite
   operator that the curvature along the search directions may not reveal before the solve stops.
 - `callback(iteration, state)` gets `x, r, p, z, rz` and the new entries `energy_error_sq` (the
-  estimate or None), `energy_error_iteration` and `energy_sq` (the squared energy it is compared with).
+  estimate or None), `energy_error_iteration` (the iterate it belongs to, numbered like `iteration`
+  also after a restart from the true residual) and `energy_sq` (the squared energy it is compared
+  with).
 
 **Why a separate function and not an argument of `conjugate_gradients`.** The residual test is woven
 into that loop: `|r|²` is fused into the residual update, and convergence is confirmed on the true

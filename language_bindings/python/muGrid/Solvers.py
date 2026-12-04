@@ -911,7 +911,10 @@ def conjugate_gradients_energy(
         - "rz": global inner product :math:`r^T z`
         - "energy_error_sq": latest accepted estimate of
           :math:`\\|x - x_\\ell\\|_A^2`, or None before the first one
-        - "energy_error_iteration": the iterate :math:`\\ell` it belongs to
+        - "energy_error_iteration": the iterate :math:`\\ell` it belongs
+          to, counted like ``iteration`` (0 is the start vector), or None.
+          After a restart from the true residual (`verify`) both entries
+          are None until the restarted iteration has its first estimate.
         - "energy_sq": the squared energy the estimate is compared with,
           i.e. the current lower estimate of :math:`\\|x\\|_A^2` (it can be
           negative in the first iterations of a warm start)
@@ -963,11 +966,16 @@ def conjugate_gradients_energy(
     verifying = False
     # Squared energy error found by the previous verification
     verified_error_sq = None
+    # Iteration of the latest restart: the estimator counts its iterates
+    # from there, the callback from the start of the solve
+    restart_iteration = 0
 
     def state(rz, energy_sq):
         return {"x": x, "r": r, "p": p, "z": z, "rz": rz,
                 "energy_error_sq": estimator.error_sq,
-                "energy_error_iteration": estimator.iteration,
+                "energy_error_iteration": (
+                    None if estimator.iteration is None
+                    else restart_iteration + estimator.iteration),
                 "energy_sq": energy_sq}
 
     with _WorkFields(fc, "cg-energy") as work:
@@ -1153,6 +1161,7 @@ def conjugate_gradients_energy(
                         return x
                     linalg.copy(z, p)
                     estimator = EnergyErrorEstimate(tau=tau, d_min=d_min)
+                    restart_iteration = iteration
                     verifying = True
                     continue
 

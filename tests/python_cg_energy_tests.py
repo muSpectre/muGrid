@@ -728,6 +728,44 @@ def test_single_precision_check_covers_a_vanished_recursive_residual(verify):
 
 
 @serial_only
+def test_callback_numbers_the_estimated_iterate_from_the_start():
+    """`energy_error_iteration` counts like the callback's `iteration`, also
+    after a restart from the true residual, where the estimator starts
+    counting anew."""
+    from muGrid.Solvers import FLOAT32_ENERGY_RTOL_FLOOR as rtol
+
+    fc, rhs, solution, hessp, _, _ = single_precision_problem(200, 1e4)
+    estimated = []
+
+    def callback(iteration, state):
+        assert iteration == len(estimated)
+        assert ((state["energy_error_iteration"] is None)
+                == (state["energy_error_sq"] is None))
+        estimated.append(state["energy_error_iteration"])
+
+    try:
+        conjugate_gradients_energy(
+            Communicator(), fc, rhs, solution, hessp, rtol=rtol,
+            maxiter=5000, callback=callback,
+        )
+    except ConvergenceError:
+        # whether this solve reaches the floor is not the point here
+        pass
+    # a restart withdraws the estimate: it happened at the iteration before
+    restarts = [i - 1 for i in range(1, len(estimated))
+                if estimated[i - 1] is not None and estimated[i] is None]
+    assert len(restarts) >= 1
+    last_restart = 0
+    for iteration, iterate in enumerate(estimated):
+        if iteration - 1 in restarts:
+            last_restart = iteration - 1
+        if iterate is not None:
+            # an estimate is one of an earlier iterate of the present
+            # (restarted) iteration
+            assert last_restart <= iterate < iteration
+
+
+@serial_only
 def test_double_precision_is_not_verified_by_default():
     """A float64 solve makes one product per iteration and one for the
     start; `verify=True` adds the check."""
