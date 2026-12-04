@@ -29,7 +29,7 @@ rank-local values over all $P$ ranks.
 | `pipelined_cg_dots(r, u, w)` | returns $[\langle r,u\rangle, \langle w,u\rangle, \langle r,r\rangle]$ in one pass | $\Omega_\text{int}$ | — |
 | `cross(a, b, out)` | $\text{out}_p = a_p \times b_p$ (three-vectors) | $\Omega_\text{buf}$ | — |
 | `leray_project(k, invk, N, out)` | $\text{out}_{pc} \mathrel{-}= k_{pc} \sum_{d} \text{invk}_{pd}\, N_{pd}$ | $\Omega_\text{buf}$ | — |
-| `norm_inf(x)` | returns $\max_{p,c} \lvert x_{pc}\rvert$ | $\Omega_\text{int}$ | `IxAMAX` |
+| `norm_inf(x)` | returns $\max_{p,c} \lvert x_{pc}\rvert$, NaN if an entry is NaN | $\Omega_\text{int}$ | `IxAMAX` |
 | `axpy_clip(alpha, d, x, lower, upper, out)` | $\text{out} \leftarrow \min(\max(x + \alpha d, \text{lower}), \text{upper})$ | $\Omega_\text{buf}$ | — |
 | `mask_bound_active(g, x, lower, upper, v, out)` | $\text{out}_{pc} \leftarrow 0$ where $x_{pc}$ is bound-active, $v_{pc}$ elsewhere | $\Omega_\text{buf}$ | — |
 | `masked_axpy(alpha, mask, x, y)` | $y \leftarrow y + \alpha\, \text{mask} \cdot x$ (entry by entry) | $\Omega_\text{buf}$ | — |

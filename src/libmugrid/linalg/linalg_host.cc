@@ -40,7 +40,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <complex>
+#include <limits>
 #include <sstream>
 
 namespace muGrid {
@@ -826,9 +828,60 @@ void check_same_layout(const char* op,
     }
 }
 
+//! The larger of `largest` and `value`, and NaN if either is NaN: std::max
+//! would drop a NaN `value`.
+inline Real max_or_nan(Real largest, Real value) {
+    return (value > largest || value != value) ? value : largest;
+}
+
 /**
- * `max |a|` over the interior (non-ghost) region. The bounds and strides
- * are those of interior_vecdot.
+ * `max |a_i|` of values added in contiguous pieces: 0 for none, NaN if one
+ * is NaN. A vectorised maximum keeps or drops a NaN depending on where it
+ * sits (so does Eigen's maxCoeff, whose NaN-propagating variant is three
+ * times slower). Hence the magnitudes are summed along with it: their sum
+ * is NaN exactly if an entry is. Both in 64 bytes of independent lanes.
+ */
+template <typename T>
+class MaxAbs {
+   public:
+    void add(const T* a, Index_t n) {
+        // local copies: `a` could alias the members, as far as the
+        // compiler knows, and would keep them out of the registers
+        Lanes largest_so_far{this->largest};
+        Lanes sum_so_far{this->sum};
+        Index_t i{0};
+        for (; i + nb_lanes <= n; i += nb_lanes) {
+            Eigen::Map<const Lanes> values(a + i);
+            largest_so_far = largest_so_far.max(values.abs());
+            sum_so_far += values.abs();
+        }
+        this->largest = largest_so_far;
+        this->sum = sum_so_far;
+        for (; i < n; ++i) {
+            this->rest =
+                max_or_nan(this->rest, static_cast<Real>(std::abs(a[i])));
+        }
+    }
+
+    Real result() const {
+        if (std::isnan(this->sum.sum())) {
+            return std::numeric_limits<Real>::quiet_NaN();
+        }
+        return max_or_nan(this->rest,
+                          static_cast<Real>(this->largest.maxCoeff()));
+    }
+
+   private:
+    static constexpr Index_t nb_lanes = 64 / sizeof(T);
+    using Lanes = Eigen::Array<T, nb_lanes, 1>;
+    Lanes largest{Lanes::Zero()};
+    Lanes sum{Lanes::Zero()};
+    Real rest{0};  // the entries that do not fill the lanes
+};
+
+/**
+ * `max |a|` over the interior (non-ghost) region, NaN if an entry is NaN.
+ * The bounds and strides are those of interior_vecdot.
  */
 template <typename T>
 Real interior_max_abs(const T* a_data, const GlobalFieldCollection& coll,
@@ -854,6 +907,7 @@ Real interior_max_abs(const T* a_data, const GlobalFieldCollection& coll,
         stride[d] = strides[d];
     }
 
+    MaxAbs<T> max_abs{};
     Real result{0};
     for (Index_t iz = start[2]; iz < end[2]; ++iz) {
         for (Index_t iy = start[1]; iy < end[1]; ++iy) {
@@ -868,10 +922,7 @@ Real interior_max_abs(const T* a_data, const GlobalFieldCollection& coll,
                 const Index_t offset =
                     (start[0] + iy * stride[1] + iz * stride[2]) *
                     nb_components_per_pixel;
-                Eigen::Map<const Eigen::Matrix<T, Eigen::Dynamic, 1>> row(
-                    a_data + offset, row_len);
-                result = std::max(
-                    result, static_cast<Real>(row.cwiseAbs().maxCoeff()));
+                max_abs.add(a_data + offset, row_len);
                 continue;
             }
             for (Index_t ix = start[0]; ix < end[0]; ++ix) {
@@ -879,14 +930,14 @@ Real interior_max_abs(const T* a_data, const GlobalFieldCollection& coll,
                     (ix * stride[0] + iy * stride[1] + iz * stride[2]) *
                     nb_components_per_pixel;
                 for (Index_t c = 0; c < nb_components_per_pixel; ++c) {
-                    result = std::max(
+                    result = max_or_nan(
                         result,
                         static_cast<Real>(std::abs(a_data[offset + c])));
                 }
             }
         }
     }
-    return result;
+    return max_or_nan(result, max_abs.result());
 }
 
 template <typename T>
@@ -902,10 +953,9 @@ Real norm_inf_host(const TypedField<T, HostSpace>& x) {
         }
     }
     // No ghosts: the whole buffer is interior
-    if (x.eigen_vec().size() == 0) {
-        return 0.0;
-    }
-    return static_cast<Real>(x.eigen_vec().cwiseAbs().maxCoeff());
+    MaxAbs<T> max_abs{};
+    max_abs.add(x.data(), static_cast<Index_t>(x.eigen_vec().size()));
+    return max_abs.result();
 }
 
 // The scalar and the field form of the bounds share one body: `lower` and

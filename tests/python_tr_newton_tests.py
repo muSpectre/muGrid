@@ -336,3 +336,30 @@ def test_grid_problem_matches_serial_numpi(comm, device, dtype):
     assert result.fun == pytest.approx(expected.fun,
                                        rel=1e-12 if double else 1e-6)
     assert solution.min() >= 0.0 and solution.max() <= 0.5
+
+
+@pytest.mark.parametrize("device", get_test_devices())
+def test_nan_gradient_is_not_convergence(comm, device):
+    """A gradient that is NaN on the last process and zero elsewhere, with
+    a finite objective: reported, and without running the subproblem."""
+    skip_if_gpu_unavailable(device)
+    decomposition = muGrid.CartesianDecomposition(
+        comm, NB_GRID_PTS, nb_ghosts_left=(1, 1), nb_ghosts_right=(1, 1),
+        device=create_device(device))
+    x = decomposition.real_field("x")
+    x.p[...] = 0.5
+    nb_hessp = 0
+
+    def fun(point, gradient):
+        gradient.p[...] = np.nan if comm.rank == comm.size - 1 else 0.0
+        return 1.0
+
+    def hessp(point, v, out):
+        nonlocal nb_hessp
+        nb_hessp += 1
+        out.p[...] = v.p
+
+    result = tr_newton_bounded(comm, decomposition, fun, x, hessp)
+    assert not result.success and "not finite" in result.message
+    assert np.isnan(result.max_grad)
+    assert nb_hessp == 0

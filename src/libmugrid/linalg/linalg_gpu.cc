@@ -1729,9 +1729,15 @@ __global__ void mask_bound_active_field_kernel(const T* g, const T* x,
     }
 }
 
+//! The larger of `largest` and `value`, and NaN if either is NaN: a plain
+//! comparison would drop a NaN `value`.
+__device__ inline Real max_or_nan(Real largest, Real value) {
+    return (value > largest || value != value) ? value : largest;
+}
+
 /**
- * max |a| over the interior box, one partial maximum per block. The
- * traversal is that of interior_dot_kernel.
+ * max |a| over the interior box, one partial maximum per block; NaN if an
+ * entry is NaN. The traversal is that of interior_dot_kernel.
  */
 template <typename T>
 __global__ void interior_max_abs_kernel(
@@ -1756,15 +1762,16 @@ __global__ void interior_max_abs_kernel(
         for (Index_t c = 0; c < nb_components; ++c) {
             const Real value = a[offset + c * stride_c];
             const Real magnitude = value < 0 ? -value : value;
-            largest = magnitude > largest ? magnitude : largest;
+            largest = max_or_nan(largest, magnitude);
         }
     }
 
     shared_data[tid] = largest;
     __syncthreads();
     for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
-        if (tid < stride && shared_data[tid + stride] > shared_data[tid]) {
-            shared_data[tid] = shared_data[tid + stride];
+        if (tid < stride) {
+            shared_data[tid] =
+                max_or_nan(shared_data[tid], shared_data[tid + stride]);
         }
         __syncthreads();
     }
@@ -1773,20 +1780,21 @@ __global__ void interior_max_abs_kernel(
     }
 }
 
-//! Maximum of the `n` partial maxima, written to data[0].
+//! Maximum of the `n` partial maxima (NaN if one is NaN), written to data[0].
 __global__ void final_max_kernel(Real* data, Index_t n) {
     __shared__ Real shared_data[REDUCE_BLOCK_SIZE];
 
     Index_t tid = threadIdx.x;
     Real largest{0};
     for (Index_t i = tid; i < n; i += blockDim.x) {
-        largest = data[i] > largest ? data[i] : largest;
+        largest = max_or_nan(largest, data[i]);
     }
     shared_data[tid] = largest;
     __syncthreads();
     for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
-        if (tid < stride && shared_data[tid + stride] > shared_data[tid]) {
-            shared_data[tid] = shared_data[tid + stride];
+        if (tid < stride) {
+            shared_data[tid] =
+                max_or_nan(shared_data[tid], shared_data[tid + stride]);
         }
         __syncthreads();
     }

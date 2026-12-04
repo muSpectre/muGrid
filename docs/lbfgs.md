@@ -102,7 +102,7 @@ restores it after a step moves only the variables the step moves, so pinned vari
 The `linalg` kernels of the minimiser, each one pass over the fields, host and device, float32 and
 float64:
 
-- `norm_inf(x)`: the largest absolute value;
+- `norm_inf(x)`: the largest absolute value, NaN if an entry is NaN;
 - `axpy_clip(alpha, d, x, lower, upper, out)`: out = clip(x + α d);
 - `mask_bound_active(g, x, lower, upper, v, out)`: out = v on the free variables and 0 on the
   variables that sit on a bound (within 1e-12, as in NuMPI) with g pointing into it;

@@ -71,8 +71,17 @@ class _KernelOperations:
     def dot(self, a, b):
         return float(self.comm.sum(linalg.vecdot(a, b)))
 
+    def _max(self, local):
+        """The maximum over the processes, nan if one of them has nan: the
+        reduction of MPI keeps or drops a nan depending on its rank, so it
+        travels as inf, and only an infinite result is looked at again."""
+        largest = float(self.comm.max(math.inf if math.isnan(local) else local))
+        if math.isinf(largest) and self.comm.max(float(math.isnan(local))) > 0:
+            return math.nan
+        return largest
+
     def norm_inf(self, a):
-        return float(self.comm.max(linalg.norm_inf(a)))
+        return self._max(linalg.norm_inf(a))
 
     def copy(self, source, destination):
         linalg.copy(source, destination)
@@ -140,7 +149,7 @@ class _NumpyOperations(_KernelOperations):
         return float(self.comm.sum(float(np.sum(a.s.ravel() * b.s.ravel()))))
 
     def norm_inf(self, a):
-        return float(self.comm.max(float(np.max(np.abs(a.s)))))
+        return self._max(float(np.max(np.abs(a.s))))
 
     def copy(self, source, destination):
         destination.s[...] = source.s
@@ -1250,6 +1259,11 @@ def tr_newton_bounded(
                     return result(
                         True, iteration - 1, max_grad,
                         "CONVERGENCE: NORM_OF_PROJECTED_GRADIENT_<=_GTOL")
+                if not math.isfinite(max_grad):
+                    # the subproblem would run to inner_maxiter on nan
+                    return result(
+                        False, iteration - 1, max_grad,
+                        "NO CONVERGENCE: the projected gradient is not finite")
                 if max_grad0 is None:
                     max_grad0 = max_grad
                 if inner_tol is None:
