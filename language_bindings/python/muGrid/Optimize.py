@@ -966,6 +966,8 @@ def l_bfgs_subspace(
                         "step": alpha})
                 if stop is True:
                     iteration += 1
+                    with timed("optimizer"):
+                        _, max_grad = free_set()
                     return result(True, "STOPPED BY CALLBACK")
             if message is not None:
                 iteration += 1

@@ -511,6 +511,16 @@ def test_callback_can_stop():
 
 
 @serial_only
+def test_callback_stop_reports_max_grad_of_the_returned_point():
+    result, x = on_fields("laplace", gtol=1e-12,
+                          callback=lambda iteration, state: iteration == 5)
+    assert result.message == "STOPPED BY CALLBACK"
+    gradient = to_host(result.gradient.s).ravel()
+    pinned = ((x <= 0.0) & (gradient >= 0.0)) | ((x >= 1.0) & (gradient <= 0.0))
+    assert result.max_grad == np.abs(gradient[~pinned]).max()
+
+
+@serial_only
 @pytest.mark.parametrize("options", [{"ftol": 1e-6}, {"xtol": 1e-3}])
 def test_ftol_and_xtol_return_the_point_after_the_step(options):
     seen = []
