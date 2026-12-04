@@ -27,8 +27,6 @@ v1.6.2 (13Nov26)
   ghosts, and CG combines two of its three global reductions per iteration into one
 - PERF: Dot products and norms of small fields (up to about 64^3 points) take up to two
   thirds less time on GPUs with slow double precision, such as consumer cards
-- PERF: Convolution operators on the CPU apply all stencil entries to a grid row while it is
-  in cache; finite-element gradients run up to 13 times faster, with bitwise identical results
 
 v1.6.1 (02Nov26)
 ----------------
