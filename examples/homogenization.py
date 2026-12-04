@@ -1268,9 +1268,11 @@ elif args.preconditioner == "heterogeneous-multigrid":
 
 # A preconditioner in another precision than the CG vectors: copy r in and z
 # out through a pair of fields of its own precision (the multigrid does this
-# itself).
+# itself, but only for a float32 cycle between float64 vectors).
 if (prec is not None and np.dtype(prec_dtype) != np.dtype(dtype)
-        and args.preconditioner in ("reference", "green-jacobi")):
+        and (args.preconditioner in ("reference", "green-jacobi")
+             or (args.preconditioner == "heterogeneous-multigrid"
+                 and not single_prec))):
     _prec_inner = prec
     _r_prec = fc.real_field("prec-r", (dim,), dtype=prec_dtype)
     _z_prec = fc.real_field("prec-z", (dim,), dtype=prec_dtype)
