@@ -1088,6 +1088,11 @@ def tr_newton_bounded(
     TrustRegionResult
         Reaching `maxiter` or a collapsed trust region is reported by
         ``success = False``, not by an exception.
+
+    Raises
+    ------
+    ValueError
+        If the objective at the (projected) start is not finite.
     """
     if _arithmetic == "kernels":
         ops = _KernelOperations(comm)
@@ -1225,6 +1230,9 @@ def tr_newton_bounded(
             # ---- feasible start --------------------------------------------
             ops.step(0.0, x, x, lower, upper, x)
             objective = evaluate(x, gradient)
+            if not math.isfinite(objective):
+                raise ValueError("the objective at the (projected) start is "
+                                 f"{objective}; it must be finite")
 
             nb_dof = int(round(comm.sum(float(x.s.size))))
             delta = float(delta0) * math.sqrt(nb_dof)

@@ -176,6 +176,33 @@ def test_callback_can_stop():
     assert seen[1][1] < seen[0][1]
 
 
+def quadratic_up_to(limit, beyond):
+    """``fun`` and ``hessp`` of 0.5 |x - 2|^2 on fields, with the objective
+    `beyond` where an entry exceeds `limit`."""
+    def fun(point, gradient):
+        if float(point.s.max()) > limit:
+            gradient.s[...] = 0.0
+            return beyond
+        gradient.s[...] = point.s - 2.0
+        return 0.5 * float(np.sum((point.s - 2.0) ** 2))
+
+    def hessp(point, v, out):
+        out.s[...] = v.s
+
+    return fun, hessp
+
+
+@serial_only
+@pytest.mark.parametrize("start_value", [np.nan, np.inf, -np.inf])
+def test_non_finite_objective_at_the_start_is_an_error(start_value):
+    fc = GlobalFieldCollection((N,))
+    x = fc.real_field("x")
+    x.s[...] = 0.5
+    fun, hessp = quadratic_up_to(0.4, start_value)     # a zero gradient
+    with pytest.raises(ValueError, match="must be finite"):
+        tr_newton_bounded(Communicator(), fc, fun, x, hessp)
+
+
 @serial_only
 def test_hessp_gets_the_forcing_tolerance():
     xp = np
