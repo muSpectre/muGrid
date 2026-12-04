@@ -73,6 +73,61 @@ before-all = [
     "apk add libexecinfo libexecinfo-dev"
 ]
 
+[tool.towncrier]
+# Fragments in changelog.d/, see changelog.d/README.md
+directory = "changelog.d"
+filename = "CHANGELOG.md"
+start_string = "<!-- towncrier release notes start -->\n"
+template = "changelog.d/template.md.j2"
+title_format = false
+issue_format = ""
+ignore = ["README.md", "template.md.j2"]
+
+[[tool.towncrier.type]]
+directory = "enh"
+name = "ENH"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "bug"
+name = "BUG"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "api"
+name = "API"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "perf"
+name = "PERF"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "maint"
+name = "MAINT"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "tst"
+name = "TST"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "doc"
+name = "DOC"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "build"
+name = "BUILD"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "ci"
+name = "CI"
+showcontent = true
+
 [tool.pytest.ini_options]
 python_files = "python_*_tests.py"
 testpaths = ["tests"]
