@@ -24,6 +24,8 @@ v1.7.0 (not yet released)
   initial inverse Hessian; all vectors stay on the device and are allocated once
 - ENH: The L-BFGS can keep its curvature pairs in host memory, for grids whose device cannot hold
   them; the iterates are the same, at the cost of copying the pairs once or twice per iteration
+- ENH: Bound-constrained trust-region Newton-CG on fields, for problems that provide
+  Hessian-vector products
 
 v1.6.2 (13Nov26)
 ----------------

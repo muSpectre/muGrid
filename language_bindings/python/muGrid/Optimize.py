@@ -9,6 +9,7 @@ reduction, summed over the processes with the communicator.
 - :func:`l_bfgs_subspace` -- limited-memory BFGS in the free subspace for
   box constraints ``lower <= x <= upper`` and, optionally, one linear
   equality; with an optional preconditioner as the initial inverse Hessian.
+- :func:`tr_newton_bounded` -- trust-region Newton-CG for box constraints.
 """
 
 import math
@@ -949,3 +950,356 @@ def l_bfgs_subspace(
                 return result(True, message)
 
         return result(False, "NO CONVERGENCE: MAXITERATIONS REACHED")
+
+
+@dataclass
+class TrustRegionResult(OptimizeResult):
+    """Result of :func:`tr_newton_bounded`: :class:`OptimizeResult` and
+
+    nb_hessp : int
+        Number of Hessian-vector products.
+    delta_history, rho_history : list of float
+        Trust-region radius (as a root mean square per degree of freedom)
+        and ratio of actual to predicted reduction, per iteration.
+    """
+
+    nb_hessp: int = 0
+    delta_history: list = None
+    rho_history: list = None
+
+
+def _to_boundary(sds, dds, sdd, delta):
+    """Both roots ``tau`` of ``|s + tau d|^2 = delta^2``, smaller first."""
+    root = math.sqrt(max(sdd * sdd - dds * (sds - delta * delta), 0.0))
+    return (-sdd - root) / dds, (-sdd + root) / dds
+
+
+def tr_newton_bounded(
+        comm,
+        fc,
+        fun: callable,
+        x,
+        hessp: callable,
+        lower=0.0,
+        upper=1.0,
+        gtol: float = 1e-5,
+        maxiter: int = 200,
+        delta0: float = 0.05,
+        delta_max: float = 0.5,
+        eta: float = 0.1,
+        inner_tol: float = None,
+        inner_maxiter: int = None,
+        hessp_tol: bool = False,
+        fun_error: callable = None,
+        request_accuracy: callable = None,
+        eta_f: float = 0.25,
+        max_accuracy_retries: int = 5,
+        callback: callable = None,
+        timer=None,
+        _arithmetic: str = "kernels"):
+    """
+    Bound-constrained trust-region Newton-CG on muGrid fields.
+
+    The algorithm is NuMPI's ``tr_newton_bounded``: Steihaug-Toint truncated
+    conjugate gradients on the free variables, a projected trial step, and
+    the usual radius update. Here every vector is a field of `fc`, allocated
+    once and updated in place by muGrid's linalg kernels, on the host or on
+    the device; only scalars reach the host.
+
+    Parameters
+    ----------
+    comm : muGrid.Communicator
+        Communicator of the global reductions.
+    fc : muGrid.FieldCollection
+        Collection of `x`; the work fields are registered in it.
+    fun : callable
+        ``fun(x, gradient) -> float``: writes the gradient at the field `x`
+        into the field `gradient` and returns the objective, summed over all
+        ranks.
+    x : muGrid.Field
+        Start vector, overwritten with the solution.
+    hessp : callable
+        ``hessp(x, v, Hv)`` writes the Hessian at `x` applied to `v` into
+        `Hv`. With ``hessp_tol=True`` it is called as
+        ``hessp(x, v, Hv, tol=...)`` with the forcing tolerance of the
+        subproblem, for Hessians applied by an inner solve.
+    lower, upper : float or muGrid.Field or None, optional
+        Bounds, as in :func:`l_bfgs_subspace`. An entry is pinned by
+        ``lower = upper`` there (NuMPI's ``zero_mask``).
+    gtol : float, optional
+        Stop when the largest absolute entry of the projected gradient is
+        below `gtol` (absolute).
+    maxiter : int, optional
+        Maximal number of outer iterations.
+    delta0, delta_max : float, optional
+        Initial and largest trust-region radius, as a root mean square per
+        degree of freedom (the Euclidean radius is this times ``sqrt(N)``).
+    eta : float, optional
+        A step is accepted when the ratio of actual to predicted reduction
+        is at least `eta`.
+    inner_tol : float, optional
+        Relative residual tolerance of the Steihaug iteration. The default
+        is the forcing sequence ``min(0.5, sqrt(|r| / |r_0|))`` on the
+        projected gradient.
+    inner_maxiter : int, optional
+        Maximal number of Steihaug iterations; default the number of
+        degrees of freedom.
+    fun_error, request_accuracy, eta_f, max_accuracy_retries : optional
+        Control of an inexactly evaluated objective, as in NuMPI:
+        ``fun_error()`` returns the error of the last evaluations,
+        ``request_accuracy(tol)`` asks for evaluations accurate to `tol`,
+        and both points are evaluated again until the error is below
+        ``eta_f`` times the predicted reduction.
+    callback : callable, optional
+        ``callback(iteration, state)`` after every accepted step, with
+        `state` a dict of "x", "gradient", "fun", "max_grad", "delta" and
+        "rho"; returning True stops the run.
+    timer : muGrid.Timer, optional
+        Timer for "fun", "hessp" and the vector work ("optimizer").
+
+    Returns
+    -------
+    TrustRegionResult
+        Reaching `maxiter` or a collapsed trust region is reported by
+        ``success = False``, not by an exception.
+    """
+    if _arithmetic == "kernels":
+        ops = _KernelOperations(comm)
+    elif _arithmetic == "numpy":
+        ops = _NumpyOperations(comm)
+    else:
+        raise ValueError(f"unknown arithmetic '{_arithmetic}'")
+
+    def timed(name):
+        return timer(name) if timer is not None else nullcontext()
+
+    dtype = getattr(x, "dtype", np.float64)
+    nfev = 0
+    nb_hessp = 0
+    delta_history, rho_history = [], []
+
+    with _WorkFields(fc, "trn") as work:
+
+        def new_field(role):
+            return work.field(role, x, dtype)
+
+        lower = -np.inf if lower is None else lower
+        upper = np.inf if upper is None else upper
+        if isinstance(lower, Field) != isinstance(upper, Field):
+            if isinstance(lower, Field):
+                scalar, upper = upper, new_field("upper-bound")
+                upper.s[...] = scalar
+            else:
+                scalar, lower = lower, new_field("lower-bound")
+                lower.s[...] = scalar
+
+        trial_x = new_field("iterate")
+        gradient = new_field("gradient")
+        trial_gradient = new_field("trial-gradient")
+        projected = new_field("projected-gradient")    # r: g on the free set
+        step = new_field("step")                       # s
+        hessian_step = new_field("hessian-step")       # B s
+        residual = new_field("residual")               # g + B s
+        direction = new_field("direction")             # d
+        hessian_direction = new_field("hessian-direction")   # B d
+        masked = new_field("masked")                   # P v, input of hessp
+        scratch = new_field("scratch")
+
+        def evaluate(point, gradient_out):
+            nonlocal nfev
+            nfev += 1
+            with timed("fun"):
+                return float(fun(point, gradient_out))
+
+        def free_part(v, out):
+            # The free set is that of the current iterate: of x and gradient
+            ops.free_part(gradient, x, lower, upper, v, out)
+
+        def hessp_free(v, out, tolerance):
+            """out = P B P v"""
+            nonlocal nb_hessp
+            nb_hessp += 1
+            free_part(v, masked)
+            with timed("hessp"):
+                if hessp_tol:
+                    hessp(x, masked, scratch, tol=tolerance)
+                else:
+                    hessp(x, masked, scratch)
+            free_part(scratch, out)
+
+        def steihaug(delta, tolerance):
+            """Truncated CG for min r.s + s.B.s / 2 in |s| <= delta. Leaves
+            the step in `step` and B s in `hessian_step`; returns
+            (predicted reduction, on the boundary?)."""
+            ops.scale(0.0, step)
+            ops.scale(0.0, hessian_step)
+            ops.copy(projected, residual)
+            ops.copy(projected, direction)
+            ops.scale(-1.0, direction)
+            rr = ops.dot(residual, residual)
+            if rr == 0.0:
+                return 0.0, False
+            rtol2 = tolerance * tolerance * rr
+            # |s|^2, s.d and |d|^2 by recurrence would save three inner
+            # products per step, but lose the exact trust-region test
+            for _ in range(inner_maxiter):
+                hessp_free(direction, hessian_direction, tolerance)
+                dBd = ops.dot(direction, hessian_direction)
+                sds = ops.dot(step, step)
+                sdd = ops.dot(step, direction)
+                dds = ops.dot(direction, direction)
+                if dBd <= 0.0:
+                    # Negative curvature: to the sphere, at the intersection
+                    # with the smaller model value. The model along
+                    # s + tau d from six inner products, no trial vectors.
+                    rs = ops.dot(projected, step)
+                    rd = ops.dot(projected, direction)
+                    sBs = ops.dot(step, hessian_step)
+                    sBd = ops.dot(step, hessian_direction)
+                    dBs = ops.dot(direction, hessian_step)
+
+                    def model(tau):
+                        return (rs + tau * rd + 0.5 * (
+                            sBs + tau * (sBd + dBs) + tau * tau * dBd))
+                    tau = min(_to_boundary(sds, dds, sdd, delta), key=model)
+                    ops.axpy(tau, direction, step)
+                    ops.axpy(tau, hessian_direction, hessian_step)
+                    return -model(tau), True
+                alpha = rr / dBd
+                if sds + 2.0 * alpha * sdd + alpha * alpha * dds \
+                        >= delta * delta:
+                    _, tau = _to_boundary(sds, dds, sdd, delta)
+                    ops.axpy(tau, direction, step)
+                    ops.axpy(tau, hessian_direction, hessian_step)
+                    return -model_value(), True
+                ops.axpy(alpha, direction, step)
+                ops.axpy(alpha, hessian_direction, hessian_step)
+                ops.axpy(alpha, hessian_direction, residual)
+                new_rr = ops.dot(residual, residual)
+                if new_rr <= rtol2:
+                    return -model_value(), False
+                # d = -r + beta d
+                ops.scale(new_rr / rr, direction)
+                ops.axpy(-1.0, residual, direction)
+                rr = new_rr
+            return -model_value(), False
+
+        def model_value():
+            return (ops.dot(projected, step)
+                    + 0.5 * ops.dot(step, hessian_step))
+
+        def result(success, nit, max_grad, message):
+            return TrustRegionResult(
+                success=success, message=message, fun=objective, nit=nit,
+                nfev=nfev, max_grad=max_grad, x=x, gradient=gradient,
+                nb_hessp=nb_hessp, delta_history=delta_history,
+                rho_history=rho_history)
+
+        with timed("optimizer"):
+            # ---- feasible start --------------------------------------------
+            ops.step(0.0, x, x, lower, upper, x)
+            objective = evaluate(x, gradient)
+
+            nb_dof = int(round(comm.sum(float(x.s.size))))
+            delta = float(delta0) * math.sqrt(nb_dof)
+            delta_cap = float(delta_max) * math.sqrt(nb_dof)
+            if inner_maxiter is None:
+                inner_maxiter = nb_dof
+            max_grad0 = None
+            collapsed = "NO CONVERGENCE: trust region collapsed"
+
+            for iteration in range(1, maxiter + 1):
+                free_part(gradient, projected)
+                max_grad = ops.norm_inf(projected)
+                if max_grad < gtol:
+                    return result(
+                        True, iteration - 1, max_grad,
+                        "CONVERGENCE: NORM_OF_PROJECTED_GRADIENT_<=_GTOL")
+                if max_grad0 is None:
+                    max_grad0 = max_grad
+                if inner_tol is None:
+                    tolerance = (min(0.5, math.sqrt(max_grad / max_grad0))
+                                 if max_grad0 > 0 else 0.0)
+                else:
+                    tolerance = inner_tol
+
+                predicted, on_boundary = steihaug(delta, tolerance)
+
+                if predicted > 0.0:
+                    # trial point, and the step actually taken
+                    ops.step(1.0, step, x, lower, upper, trial_x)
+                    ops.copy(trial_x, scratch)
+                    ops.axpy(-1.0, x, scratch)          # s_eff
+                    ops.copy(scratch, residual)         # (residual is free)
+                    ops.axpy(-1.0, step, residual)
+                    if ops.norm_inf(residual) > 0.0:
+                        # clipped at the box: the model reduction of the
+                        # step taken
+                        ops.copy(scratch, step)
+                        hessp_free(step, hessian_step, tolerance)
+                        predicted = -model_value()
+                if predicted <= 0.0:
+                    # no reduction predicted: shrink and retry
+                    delta *= 0.25
+                    delta_history.append(delta / math.sqrt(nb_dof))
+                    rho_history.append(float("nan"))
+                    if delta < 1e-14 * delta_cap:
+                        return result(False, iteration, max_grad, collapsed)
+                    continue
+
+                trial_objective = evaluate(trial_x, trial_gradient)
+
+                if fun_error is not None and request_accuracy is not None:
+                    previous_error = None
+                    for _ in range(max_accuracy_retries):
+                        error = fun_error()
+                        if error <= eta_f * predicted:
+                            break
+                        if previous_error is not None \
+                                and error > 0.9 * previous_error:
+                            break
+                        previous_error = error
+                        request_accuracy(eta_f * predicted)
+                        objective = evaluate(x, gradient)
+                        trial_objective = evaluate(trial_x, trial_gradient)
+
+                actual = objective - trial_objective
+                floor = 10.0 * np.finfo(float).eps * (1.0 + abs(objective))
+                if predicted <= floor and actual >= -floor:
+                    rho = 1.0
+                else:
+                    rho = actual / predicted
+
+                if rho < 0.25:
+                    delta *= 0.25
+                elif rho > 0.75 and on_boundary:
+                    delta = min(2.0 * delta, delta_cap)
+                delta_history.append(delta / math.sqrt(nb_dof))
+                rho_history.append(float(rho))
+
+                if rho >= eta:
+                    ops.copy(trial_x, x)
+                    ops.copy(trial_gradient, gradient)
+                    objective = trial_objective
+                    if callback is not None:
+                        stop = callback(iteration, {
+                            "x": x, "gradient": gradient,
+                            "fun": objective, "max_grad": max_grad,
+                            "delta": delta / math.sqrt(nb_dof),
+                            "rho": rho})
+                        if stop is True:
+                            free_part(gradient, projected)
+                            return result(
+                                False, iteration, ops.norm_inf(projected),
+                                "STOP: callback requested the stop")
+                elif delta < 1e-14 * delta_cap:
+                    return result(False, iteration, max_grad, collapsed)
+
+            free_part(gradient, projected)
+            max_grad = ops.norm_inf(projected)
+            if max_grad < gtol:
+                return result(
+                    True, maxiter, max_grad,
+                    "CONVERGENCE: NORM_OF_PROJECTED_GRADIENT_<=_GTOL")
+            return result(False, maxiter, max_grad,
+                          "NO CONVERGENCE: MAXITERATIONS REACHED")
