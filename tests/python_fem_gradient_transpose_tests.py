@@ -18,6 +18,9 @@ import muGrid
 GRIDS = {2: (11, 7), 3: (7, 5, 6)}
 SPACING = (0.3, 0.7, 1.1)
 ELEMENTS = [muGrid.FEMElement.q1, muGrid.FEMElement.p1]
+# The one-point hexahedron exists in 3D only
+CASES = [(dim, element) for element in ELEMENTS for dim in (2, 3)] + [
+    (3, muGrid.FEMElement.q1_reduced)]
 
 
 def _setup(comm, dim, element, ghosts=None):
@@ -46,8 +49,7 @@ def _owned_dot(comm, a, b):
     return comm.sum(float(np.vdot(np.asarray(a), np.asarray(b)).real))
 
 
-@pytest.mark.parametrize("dim", [2, 3])
-@pytest.mark.parametrize("element", ELEMENTS)
+@pytest.mark.parametrize("dim,element", CASES)
 def test_transpose_is_the_adjoint_on_owned_nodes(comm, dim, element):
     op, decomposition = _setup(comm, dim, element)
     weights = np.asarray(op.quadrature_weights)
