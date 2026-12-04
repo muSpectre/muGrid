@@ -29,7 +29,9 @@ serial_only = pytest.mark.skipif(
 # ---------------------------------------------------------------------------
 # Reference: the algorithm as it is written in the muFFTTO solver the muGrid
 # one is ported from, on plain numpy vectors. It keeps the delay counter of
-# that code, which muGrid replaces by an equivalent count of steps.
+# that code, which muGrid replaces by an equivalent count of steps. The
+# energy the estimate is compared with is that of the solution for any start
+# vector, as in muGrid; the muFFTTO solver takes x_0^T A x_0 for a warm start.
 # ---------------------------------------------------------------------------
 
 
@@ -78,8 +80,9 @@ def reference_cg(matvec, prec, b, x0, rtol, estimator, maxiter=10000):
     (iterate the estimate belongs to, estimate) and all iterates."""
     x = x0.copy()
     Ax = matvec(x)
-    start_energy_sq = float(x @ Ax)
     r = b - Ax
+    # |x|_A^2 = x_0^T A x_0 + 2 x_0^T r_0 + |x - x_0|_A^2
+    energy_offset = float(x @ Ax) + 2.0 * float(x @ r)
     z = prec(r)
     p = z.copy()
     rz = float(r @ z)
@@ -96,9 +99,7 @@ def reference_cg(matvec, prec, b, x0, rtol, estimator, maxiter=10000):
         rz = next_rz
         iterates.append(x.copy())
         history.append(estimator.error_sq)
-        energy_sq = (
-            start_energy_sq if start_energy_sq > 0 else estimator.tails[0]
-        )
+        energy_sq = energy_offset + estimator.tails[0]
         if (
             estimator.error_sq is not None
             and estimator.error_sq < rtol**2 * energy_sq
@@ -302,6 +303,75 @@ def test_requested_energy_accuracy_is_reached(warm_start):
 
 
 @serial_only
+@pytest.mark.parametrize("preconditioned", [False, True])
+@pytest.mark.parametrize(
+    "start", ["zero", "hundredfold", "tiny", "near", "orthogonal"]
+)
+def test_tolerance_is_relative_to_the_solution_for_any_start(
+    start, preconditioned
+):
+    """`rtol` refers to the energy norm of the solution, whatever the start
+    vector: the true energy error of the result, from a direct solve, is
+    below rtol times the true energy of the solution (up to the
+    underestimation the rule allows) and not far below it, and the energy
+    the solver compares with is the true one."""
+    n = 200
+    A = spd_matrix(n, 1e4, seed=4)
+    rng = np.random.default_rng(5)
+    b = rng.standard_normal(n) @ A
+    exact = np.linalg.solve(A, b)
+    energy = np.sqrt(exact @ A @ exact)
+    noise = rng.standard_normal(n)
+    x0 = {
+        "zero": np.zeros(n),
+        # far from the solution and a hundred times its energy norm
+        "hundredfold": 100 * exact,
+        # not zero, but with a negligible energy
+        "tiny": 1e-8 * noise,
+        # a perturbed solution, as in a sequence of similar solves
+        "near": exact * (1 + 1e-3 * noise),
+        # as large as the solution and A-orthogonal to it
+        "orthogonal": (noise - (noise @ b) / energy**2 * exact)
+        * energy / np.sqrt(noise @ A @ noise),
+    }[start]
+    rtol = 1e-6
+    fc, rhs, solution, hessp, jacobi, _ = dense_problem(A, b, x0)
+    energies_sq = []
+    conjugate_gradients_energy(
+        Communicator(), fc, rhs, solution, hessp,
+        prec=jacobi if preconditioned else None, rtol=rtol, maxiter=2000,
+        callback=lambda it, state: energies_sq.append(state["energy_sq"]),
+    )
+    error = solution.p - exact
+    energy_error = np.sqrt(error @ A @ error)
+    assert energy_error <= 1.5 * rtol * energy
+    # and not wastefully far below it
+    assert energy_error >= 1e-2 * rtol * energy
+    # the reference energy is a lower estimate that has converged
+    assert energies_sq[-1] == pytest.approx(energy**2, rel=1e-6)
+    assert energies_sq[-1] <= energy**2 * (1 + 1e-8)
+
+
+@serial_only
+def test_cold_start_compares_with_the_sum_of_the_steps():
+    """For the start x_0 = 0 the reference energy is the estimate of
+    |x - x_0|_A^2 alone: nothing is added to it."""
+    A = spd_matrix(100, 1e3, seed=8)
+    b = np.random.default_rng(9).standard_normal(100)
+    fc, rhs, solution, hessp, _, _ = dense_problem(A, b, np.zeros(100))
+    energies_sq = []
+    conjugate_gradients_energy(
+        Communicator(), fc, rhs, solution, hessp,
+        callback=lambda it, state: energies_sq.append(state["energy_sq"]),
+    )
+    assert energies_sq[0] == 0.0
+    assert all(a < b for a, b in zip(energies_sq, energies_sq[1:]))
+    exact = np.linalg.solve(A, b)
+    assert energies_sq[-1] == pytest.approx(exact @ A @ exact, rel=1e-10)
+    assert energies_sq[-1] <= exact @ A @ exact
+
+
+@serial_only
 def test_start_vector_that_solves_the_system_returns_at_once():
     A = spd_matrix(20, 10.0)
     fc, rhs, solution, hessp, _, counts = dense_problem(
@@ -342,6 +412,34 @@ def test_maxiter_raises():
 
 
 @serial_only
+@pytest.mark.parametrize("warm_start", [False, True])
+def test_no_iterations_allowed_raises(warm_start):
+    """maxiter=0 is treated as in conjugate_gradients: a start vector that
+    does not solve the system is not converged."""
+    A = spd_matrix(20, 10.0)
+    x0 = np.ones(20) if warm_start else np.zeros(20)
+    fc, rhs, solution, hessp, _, counts = dense_problem(A, np.ones(20), x0)
+    with pytest.raises(ConvergenceError, match="in 0 iterations"):
+        conjugate_gradients_energy(
+            Communicator(), fc, rhs, solution, hessp, maxiter=0
+        )
+    assert counts["hessp"] == 1
+    np.testing.assert_array_equal(solution.p, x0)
+
+
+@serial_only
+def test_no_iterations_allowed_returns_a_start_that_solves_the_system():
+    A = spd_matrix(20, 10.0)
+    fc, rhs, solution, hessp, _, _ = dense_problem(
+        A, np.zeros(20), np.zeros(20)
+    )
+    conjugate_gradients_energy(
+        Communicator(), fc, rhs, solution, hessp, maxiter=0
+    )
+    np.testing.assert_array_equal(solution.p, 0.0)
+
+
+@serial_only
 def test_indefinite_operator_raises():
     A = np.diag([1.0, -1.0, 2.0, 3.0])
     fc, rhs, solution, hessp, _, _ = dense_problem(
@@ -349,6 +447,25 @@ def test_indefinite_operator_raises():
     )
     with pytest.raises(ConvergenceError, match="not positive"):
         conjugate_gradients_energy(Communicator(), fc, rhs, solution, hessp)
+
+
+@serial_only
+@pytest.mark.parametrize("rtol", [1e-2, 1e-4])
+def test_start_vector_of_negative_energy_raises(rtol):
+    """An indefinite operator is reported when the start vector shows it
+    (x_0^T A x_0 < 0), also if the curvature along the search directions
+    stays positive until the stopping test is met."""
+    A = np.diag(np.concatenate([[-1e-6], np.linspace(1, 2, 49)]))
+    b = np.concatenate([[0.0], np.ones(49)])
+    x0 = np.zeros(50)
+    x0[0] = 1.0
+    fc, rhs, solution, hessp, _, counts = dense_problem(A, b, x0)
+    with pytest.raises(ConvergenceError, match="not positive definite"):
+        conjugate_gradients_energy(
+            Communicator(), fc, rhs, solution, hessp, rtol=rtol
+        )
+    assert counts["hessp"] == 1
+    np.testing.assert_array_equal(solution.p, x0)
 
 
 @serial_only
@@ -365,6 +482,188 @@ def test_indefinite_preconditioner_raises():
         conjugate_gradients_energy(
             Communicator(), fc, rhs, solution, hessp, prec=negative
         )
+
+
+def single_precision_problem(n, condition):
+    """A float32 system and its solution, from a float64 direct solve of the
+    system as float32 stores it."""
+    A = spd_matrix(n, condition, seed=7).astype(np.float32)
+    b = np.random.default_rng(5).standard_normal(n).astype(np.float32)
+    fc = GlobalFieldCollection((n,))
+    rhs = fc.real_field("rhs", dtype=np.float32)
+    rhs.p[...] = b
+    solution = fc.real_field("solution", dtype=np.float32)
+
+    def hessp(x, Ax):
+        Ax.p[...] = A @ x.p
+
+    A = A.astype(np.float64)
+    return fc, rhs, solution, hessp, A, np.linalg.solve(A, b.astype(float))
+
+
+@serial_only
+@pytest.mark.parametrize("rtol, warns", [(1e-4, False), (1e-5, False),
+                                         (9e-6, True), (1e-6, True)])
+def test_single_precision_warns_below_the_energy_floor(rtol, warns):
+    """A float32 solve warns when `rtol` is below the floor of this solver,
+    FLOAT32_ENERGY_RTOL_FLOOR, and names the energy error, not the
+    residual."""
+    import warnings
+
+    from muGrid.Solvers import FLOAT32_ENERGY_RTOL_FLOOR
+
+    assert FLOAT32_ENERGY_RTOL_FLOOR == 1e-5
+    fc, rhs, solution, hessp, _, _ = single_precision_problem(50, 1e2)
+    comm = Communicator()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        conjugate_gradients_energy(
+            comm, fc, rhs, solution, hessp, rtol=rtol
+        )
+    messages = [str(w.message) for w in caught
+                if issubclass(w.category, RuntimeWarning)]
+    if warns:
+        assert len(messages) == 1
+        assert "conjugate_gradients_energy" in messages[0]
+        assert "energy error" in messages[0]
+        assert "ConvergenceError" in messages[0]
+    else:
+        assert messages == []
+
+
+@serial_only
+def test_double_precision_does_not_warn():
+    import warnings
+
+    A = spd_matrix(50, 1e2)
+    fc, rhs, solution, hessp, _, _ = dense_problem(
+        A, np.ones(50), np.zeros(50)
+    )
+    comm = Communicator()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        conjugate_gradients_energy(
+            comm, fc, rhs, solution, hessp, rtol=1e-9
+        )
+
+
+@serial_only
+@pytest.mark.parametrize("condition", [1e2, 1e4])
+def test_single_precision_reaches_the_energy_floor(condition):
+    """At the float32 floor the true energy error of the result still meets
+    the tolerance on a moderately conditioned system."""
+    from muGrid.Solvers import FLOAT32_ENERGY_RTOL_FLOOR as rtol
+
+    fc, rhs, solution, hessp, A, exact = single_precision_problem(
+        200, condition
+    )
+    conjugate_gradients_energy(
+        Communicator(), fc, rhs, solution, hessp, rtol=rtol, maxiter=5000
+    )
+    error = solution.p.astype(float) - exact
+    energy_error = np.sqrt(error @ A @ error)
+    assert energy_error <= 1.5 * rtol * np.sqrt(exact @ A @ exact)
+
+
+def verified_solve(condition, rtol, verify):
+    """Solve a float32 system; returns the true energy error over the
+    tolerance and the number of operator products, and whether the solve
+    raised."""
+    fc, rhs, solution, hessp, A, exact = single_precision_problem(
+        200, condition
+    )
+    products = [0]
+
+    def counted(x, Ax):
+        products[0] += 1
+        hessp(x, Ax)
+
+    raised = None
+    try:
+        conjugate_gradients_energy(
+            Communicator(), fc, rhs, solution, counted, rtol=rtol,
+            maxiter=20000, verify=verify,
+        )
+    except ConvergenceError as error:
+        raised = str(error)
+    error = solution.p.astype(float) - exact
+    over = np.sqrt(error @ A @ error) / (rtol * np.sqrt(exact @ A @ exact))
+    return over, products[0], raised, solution.p.copy()
+
+
+@serial_only
+@pytest.mark.parametrize("condition, rtol", [(1e2, 1e-4), (1e4, 1e-3)])
+def test_single_precision_check_costs_one_product(condition, rtol):
+    """Where the recursive residual has not drifted, the check of a float32
+    solve is one operator product and leaves the result alone."""
+    _, products, _, x = verified_solve(condition, rtol, False)
+    over, products_verified, raised, x_verified = verified_solve(
+        condition, rtol, None
+    )
+    assert raised is None
+    assert over < 1.0
+    assert products_verified == products + 1
+    np.testing.assert_array_equal(x_verified, x)
+
+
+@serial_only
+def test_single_precision_check_catches_drift():
+    """At the float32 floor on an ill-conditioned system the recursive
+    scalars stop the solve far from the tolerance (the defect); the check
+    carries the solve on."""
+    from muGrid.Solvers import FLOAT32_ENERGY_RTOL_FLOOR as rtol
+
+    over, products, raised, _ = verified_solve(1e6, rtol, False)
+    assert raised is None
+    assert over > 10.0
+    over_verified, products_verified, raised, _ = verified_solve(
+        1e6, rtol, True
+    )
+    assert raised is None
+    assert over_verified < 2.0
+    assert products_verified > products
+
+
+@serial_only
+@pytest.mark.parametrize("condition, rtol", [(1e4, 1e-6), (1e6, 3e-6)])
+def test_single_precision_check_raises_on_stagnation(condition, rtol):
+    """Below what float32 can reach, the unchecked solve returns silently
+    with an error several times the tolerance; the checked one raises."""
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        over, _, raised, _ = verified_solve(condition, rtol, False)
+        assert raised is None
+        assert over > 10.0
+        over_verified, _, raised, _ = verified_solve(condition, rtol, None)
+    assert raised is not None
+    assert "stagnated" in raised and "float32" in raised
+    # what is returned with the exception is closer than the unchecked
+    assert over_verified < over
+
+
+@serial_only
+def test_double_precision_is_not_verified_by_default():
+    """A float64 solve makes one product per iteration and one for the
+    start; `verify=True` adds the check."""
+    A = spd_matrix(100, 1e3)
+    products = {}
+    for verify in (None, True):
+        fc, rhs, solution, hessp, _, counts = dense_problem(
+            A, np.ones(100), np.zeros(100)
+        )
+        iterations = []
+        conjugate_gradients_energy(
+            Communicator(), fc, rhs, solution, hessp, verify=verify,
+            callback=lambda it, state: iterations.append(it),
+        )
+        products[verify] = counts["hessp"] - max(iterations)
+        np.testing.assert_allclose(
+            solution.p, np.linalg.solve(A, np.ones(100)), rtol=1e-5
+        )
+    assert products[None] == 1
+    assert products[True] == 2
 
 
 # ---------------------------------------------------------------------------
@@ -453,10 +752,12 @@ def test_grid_solve_matches_serial_reference(
     def jacobi(r, z):
         z.p[...] = r.p / diagonal
 
+    # The reference does not have the check of a float32 solve, which may
+    # add iterations (see test_grid_solve_is_verified_in_single_precision)
     iterations = []
     conjugate_gradients_energy(
         comm, fc, rhs, solution, hessp, prec=jacobi, rtol=rtol, d_min=d_min,
-        callback=lambda it, state: iterations.append(it),
+        callback=lambda it, state: iterations.append(it), verify=False,
     )
 
     x_ref, iterations_ref = global_reference(rtol, d_min, warm_start)
@@ -470,4 +771,70 @@ def test_grid_solve_matches_serial_reference(
     scale = np.abs(x_ref).max()
     np.testing.assert_allclose(
         to_host(solution.p), x_ref[local], atol=tolerance * scale
+    )
+
+
+@pytest.mark.parametrize("device", get_test_devices())
+@pytest.mark.parametrize("warm_start", [False, True])
+def test_grid_solve_is_verified_in_single_precision(comm, device, warm_start):
+    """The check of a float32 solve on a distributed grid, host or device:
+    it makes the same decisions on every rank, makes no fewer iterations
+    than the unchecked solve and returns the solution."""
+    skip_if_gpu_unavailable(device)
+    xp = get_array_module(device)
+    dtype = np.float32
+    rtol = 1e-4
+
+    laplace = muGrid.LaplaceOperator(2, -1.0 / GRID_SPACING**2)
+    engine = muGrid.FFTEngine(
+        NB_GRID_PTS, comm, ghosts=laplace, device=create_device(device)
+    )
+    ox, oy = engine.subdomain_locations
+    lx, ly = engine.nb_subdomain_grid_pts
+    c_global, f_global = global_coefficient_and_rhs()
+    local = (slice(ox, ox + lx), slice(oy, oy + ly))
+    c = xp.asarray(c_global[local], dtype=dtype)
+    diagonal = 4 / GRID_SPACING**2 + c
+
+    fc = engine.real_space_collection
+    rhs = fc.real_field("rhs", dtype=dtype)
+    solution = fc.real_field("solution", dtype=dtype)
+    rhs.p[...] = xp.asarray(f_global[local], dtype=dtype)
+
+    products = [0]
+
+    def hessp(x_field, Ax_field):
+        products[0] += 1
+        engine.communicate_ghosts(x_field)
+        laplace.apply(x_field, Ax_field)
+        Ax_field.p[...] += c * x_field.p
+
+    def jacobi(r, z):
+        z.p[...] = r.p / diagonal
+
+    counts = {}
+    for verify in (False, None):
+        products[0] = 0
+        if warm_start:
+            solution.p[...] = xp.asarray(
+                (f_global / c_global)[local], dtype=dtype
+            )
+        else:
+            solution.p[...] = 0
+        iterations = []
+        conjugate_gradients_energy(
+            comm, fc, rhs, solution, hessp, prec=jacobi, rtol=rtol,
+            callback=lambda it, state: iterations.append(it), verify=verify,
+        )
+        counts[verify] = (max(iterations), products[0])
+
+    # unchecked: one product per iteration and one for the start
+    assert counts[False][1] == counts[False][0] + 1
+    assert counts[None][0] >= counts[False][0]
+    assert counts[None][1] > counts[None][0] + 1
+
+    x_ref, _ = global_reference(1e-10, 0, warm_start)
+    scale = np.abs(x_ref).max()
+    np.testing.assert_allclose(
+        to_host(solution.p), x_ref[local], atol=1e-3 * scale
     )
