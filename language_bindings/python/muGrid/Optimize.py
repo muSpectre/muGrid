@@ -736,8 +736,7 @@ def l_bfgs_subspace(
                     shift = scaling
             denominator = ops.dot(free_weights, shift)
             if denominator == 0.0:
-                ops.scale(0.0, direction)
-                return
+                return      # no free variable has a weight: tangent already
             ops.axpy(-ops.dot(free_weights, direction) / denominator, shift,
                      direction)
 

@@ -457,6 +457,27 @@ def test_multiplier_releases_a_pinned_variable(arithmetic):
 
 
 @serial_only
+@pytest.mark.parametrize("arithmetic", ["kernels", "numpy"])
+def test_free_variables_without_weight_keep_their_direction(arithmetic):
+    """Weights (1, 0): the only variable with a weight is pinned, and the
+    direction of the other one is tangent to the equality as it is."""
+    fc = GlobalFieldCollection((2,))
+    x, weights = fc.real_field("x"), fc.real_field("weights")
+    x.s[...] = np.array([0.0, 0.5]).reshape(x.s.shape)
+    weights.s[...] = np.array([1.0, 0.0]).reshape(x.s.shape)
+
+    def fun(point, gradient):
+        gradient.s[...] = point.s
+        return 0.5 * float(np.sum(point.s ** 2))
+
+    result = l_bfgs_subspace(
+        Communicator(), fc, fun, x, _arithmetic=arithmetic,
+        linear_constraint=LinearConstraint(weights, 0.0))
+    assert result.success, result.message
+    np.testing.assert_allclose(x.s.ravel(), [0.0, 0.0], atol=1e-5)
+
+
+@serial_only
 def test_maxiter_is_reported_not_raised():
     result, _ = on_fields("laplace", gtol=1e-12, maxiter=3)
     assert not result.success
