@@ -578,7 +578,7 @@ def test_single_precision_warns_below_the_energy_floor(rtol, warns):
         assert len(messages) == 1
         assert "conjugate_gradients_energy" in messages[0]
         assert "energy error" in messages[0]
-        assert "ConvergenceError" in messages[0]
+        assert "verify=True" in messages[0]
     else:
         assert messages == []
 
@@ -603,10 +603,8 @@ def test_double_precision_does_not_warn():
 @pytest.mark.parametrize("condition", [1e2])
 def test_single_precision_reaches_the_energy_floor(condition):
     """At the float32 floor the true energy error of the result still meets
-    the tolerance on a well-conditioned system (measured: 0.29 of it). At
-    the condition number 1e3 the outcome depends on the order in which the
-    operator sums (returns with 0.45, or raises); at 1e4 the solve raises,
-    see below."""
+    the tolerance on a well-conditioned system (measured: 0.29 of it; 0.45
+    at the condition number 1e3). At 1e4 it does not (1.3), see below."""
     from muGrid.Solvers import FLOAT32_ENERGY_RTOL_FLOOR as rtol
 
     fc, rhs, solution, hessp, A, exact = single_precision_problem(
@@ -647,13 +645,33 @@ def verified_solve(condition, rtol, verify):
 
 
 @serial_only
+def test_single_precision_is_not_verified_by_default():
+    """The check is opt-in in float32 too: the default solve is the
+    unchecked one, product for product."""
+    fc, rhs, solution, hessp, _, _ = single_precision_problem(200, 1e4)
+    products = [0]
+
+    def counted(x, Ax):
+        products[0] += 1
+        hessp(x, Ax)
+
+    conjugate_gradients_energy(
+        Communicator(), fc, rhs, solution, counted, rtol=1e-3
+    )
+    _, products_unchecked, _, x = verified_solve(1e4, 1e-3, False)
+    _, products_checked, _, _ = verified_solve(1e4, 1e-3, True)
+    assert products[0] == products_unchecked == products_checked - 1
+    np.testing.assert_array_equal(solution.p, x)
+
+
+@serial_only
 @pytest.mark.parametrize("condition, rtol", [(1e2, 1e-4), (1e4, 1e-3)])
 def test_single_precision_check_costs_one_product(condition, rtol):
     """Where the recursive residual has not drifted, the check of a float32
     solve is one operator product and leaves the result alone."""
     _, products, _, x = verified_solve(condition, rtol, False)
     over, products_verified, raised, x_verified = verified_solve(
-        condition, rtol, None
+        condition, rtol, True
     )
     assert raised is None
     assert over < 1.0
@@ -670,7 +688,7 @@ def test_single_precision_check_restarts_and_returns():
     _, products, raised, _ = verified_solve(1e6, 1e-3, False)
     assert raised is None
     over_verified, products_verified, raised, _ = verified_solve(
-        1e6, 1e-3, None
+        1e6, 1e-3, True
     )
     assert raised is None
     # more than the one product of a check that finds no drift
@@ -710,13 +728,13 @@ def test_single_precision_check_raises_on_stagnation(condition, rtol):
         over, _, raised, _ = verified_solve(condition, rtol, False)
         assert raised is None
         assert over > 1.0
-        _, _, raised, _ = verified_solve(condition, rtol, None)
+        _, _, raised, _ = verified_solve(condition, rtol, True)
     assert raised is not None
     assert "stagnated" in raised and "float32" in raised
 
 
 @serial_only
-@pytest.mark.parametrize("verify", [False, None, True])
+@pytest.mark.parametrize("verify", [False, True])
 def test_single_precision_check_covers_a_vanished_recursive_residual(verify):
     """The recursive residual of a float32 solve can round to zero before
     any estimate is accepted, with the true residual above the tolerance:
@@ -739,7 +757,7 @@ def test_single_precision_check_covers_a_vanished_recursive_residual(verify):
     )
     exact = float(rhs.p[0])
     error = abs(float(solution.p[0]) - exact) / exact
-    if verify is False:
+    if not verify:
         assert products[0] == 2
         assert error == pytest.approx(1.292e-5, rel=1e-3)
     else:
@@ -767,7 +785,7 @@ def test_callback_numbers_the_estimated_iterate_from_the_start():
     try:
         conjugate_gradients_energy(
             Communicator(), fc, rhs, solution, hessp, rtol=rtol,
-            maxiter=5000, callback=callback,
+            maxiter=5000, callback=callback, verify=True,
         )
     except ConvergenceError:
         # whether this solve reaches the floor is not the point here
@@ -792,7 +810,7 @@ def test_double_precision_is_not_verified_by_default():
     start; `verify=True` adds the check."""
     A = spd_matrix(100, 1e3)
     products = {}
-    for verify in (None, True):
+    for verify in (False, True):
         fc, rhs, solution, hessp, _, counts = dense_problem(
             A, np.ones(100), np.zeros(100)
         )
@@ -805,7 +823,7 @@ def test_double_precision_is_not_verified_by_default():
         np.testing.assert_allclose(
             solution.p, np.linalg.solve(A, np.ones(100)), rtol=1e-5
         )
-    assert products[None] == 1
+    assert products[False] == 1
     assert products[True] == 2
 
 
@@ -956,7 +974,7 @@ def test_grid_solve_is_verified_in_single_precision(comm, device, warm_start):
         z.p[...] = r.p / diagonal
 
     counts = {}
-    for verify in (False, None):
+    for verify in (False, True):
         products[0] = 0
         if warm_start:
             solution.p[...] = xp.asarray(
@@ -973,8 +991,8 @@ def test_grid_solve_is_verified_in_single_precision(comm, device, warm_start):
 
     # unchecked: one product per iteration and one for the start
     assert counts[False][1] == counts[False][0] + 1
-    assert counts[None][0] >= counts[False][0]
-    assert counts[None][1] > counts[None][0] + 1
+    assert counts[True][0] >= counts[False][0]
+    assert counts[True][1] > counts[True][0] + 1
 
     x_ref, _ = global_reference(1e-10, 0, warm_start)
     scale = np.abs(x_ref).max()

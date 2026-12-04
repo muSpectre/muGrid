@@ -138,10 +138,9 @@ def _warn_unreliable_energy_rtol(dtype, rtol, solver):
             f"energy error estimate (~{FLOAT32_ENERGY_RTOL_FLOOR:.0e}). The "
             "estimate is built from recursively updated scalars, which keep "
             "decreasing after the true energy error has stagnated. The "
-            "check against the true residual at the end of the solve will "
-            "then raise ConvergenceError (without that check, the solve "
-            "returns with a true energy error above the tolerance). Use a "
-            "looser rtol or a float64 right-hand side.",
+            "solve then returns with a true energy error above the "
+            "tolerance (with verify=True it raises ConvergenceError "
+            "instead). Use a looser rtol or a float64 right-hand side.",
             RuntimeWarning,
             stacklevel=3,
         )
@@ -785,7 +784,7 @@ def conjugate_gradients_energy(
         maxiter: int = 1000,
         callback: callable = None,
         timer=None,
-        verify: bool = None,
+        verify: bool = False,
 ):
     """
     Preconditioned conjugate gradients, stopped on an estimate of the
@@ -840,8 +839,8 @@ def conjugate_gradients_energy(
     checks for it (that needs the operator product this solver saves).
 
     In single precision the attainable accuracy is within reach of common
-    tolerances, so a float32 solve is verified before it returns (`verify`).
-    When the estimate meets the tolerance, the true residual
+    tolerances. With `verify` the estimate is checked before the solve
+    returns: when it meets the tolerance, the true residual
     :math:`r = b - A x` is computed, at the cost of one operator product.
 
     - If :math:`r^T M r` is as small as the recursive residuals led to
@@ -868,7 +867,8 @@ def conjugate_gradients_energy(
     result (measured: 4 times further from the solution). The check is no
     certificate, because it rests on a lower estimate too, and it can
     raise for a solve whose unverified result meets the tolerance
-    (condition 1e4 at rtol 3e-5: 0.6 times the tolerance).
+    (condition 1e4 at rtol 3e-5: 0.6 times the tolerance). It is therefore
+    off by default, also in single precision.
 
     For float32 fields keep `rtol` at or above
     :data:`FLOAT32_ENERGY_RTOL_FLOOR` (1e-5); a smaller value triggers a
@@ -927,8 +927,7 @@ def conjugate_gradients_energy(
         Timer for the individual solver operations.
     verify : bool, optional
         Whether to verify the estimate against the true residual before
-        returning, see above. The default None verifies float32 solves
-        only.
+        returning, see above. Default False.
 
     Returns
     -------
@@ -962,8 +961,6 @@ def conjugate_gradients_energy(
 
     dtype = getattr(b, "dtype", np.float64)
     _warn_unreliable_energy_rtol(dtype, rtol, solver)
-    if verify is None:
-        verify = np.dtype(dtype) == np.dtype(np.float32)
 
     estimator = EnergyErrorEstimate(tau=tau, d_min=d_min)
     # True while the iteration restarted from the true residual has not

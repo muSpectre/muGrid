@@ -54,7 +54,7 @@ class EnergyErrorEstimate:
 
 def conjugate_gradients_energy(comm, fc, b, x, hessp, prec=None, rtol=1e-6, d_min=0,
                                tau=0.25, maxiter=1000, callback=None, timer=None,
-                               verify=None):
+                               verify=False):
     """PCG, stopped when the estimated energy error is below rtol · ‖x‖_A. Returns x."""
 ```
 
@@ -103,9 +103,9 @@ implementation `cg_energy.py`.
   solution, not of the start vector (above). Iteration counts of warm starts therefore differ from
   the reference unless the start vector has the energy of the solution.
 - float32: the scalars are accumulated in double. Past the attainable accuracy of float32 the
-  recursive scalars no longer describe the true error, so a float32 solve is verified before it
-  returns (`verify`, default: float32 only). When the estimate meets the tolerance, the true
-  residual is computed. If its `r^T M r` is what the recursive residuals led to expect, the solve
+  recursive scalars no longer describe the true error. With `verify=True` (default: off, see
+  Limitations) the solve is checked before it returns: when the estimate meets the tolerance, the
+  true residual is computed. If its `r^T M r` is what the recursive residuals led to expect, the solve
   returns (one operator product more, same result). Otherwise CG restarts from the true residual
   with a fresh estimate, whose first value is an estimate of the error at the restart; the solve
   returns if that meets the tolerance, carries on if not, and raises `ConvergenceError` when the
@@ -164,8 +164,8 @@ arithmetic for its updates; the unpreconditioned runs take about 400 iterations 
   returns after a few more products (condition 1e6, rtol 1e-3); at the floor with condition 1e6
   the unchecked solve is more than 10 times over the tolerance and the checked one raises, as it
   does beyond the attainable accuracy (condition 1e4 from the floor down); the exit on a vanished
-  recursive residual is checked as well; double is unchecked by default; on a grid (1, 2 and 4
-  ranks, CPU and GPU) the checked solve returns the solution;
+  recursive residual is checked as well; both precisions are unchecked by default; on a grid (1,
+  2 and 4 ranks, CPU and GPU) the checked solve returns the solution;
 - 1, 2 and 4 MPI ranks, CPU and GPU: the same iteration count as a serial numpy solve of the whole
   grid in float64; within 2 iterations in float32 (rtol 1e-4);
 - error paths: `maxiter` (also 0), indefinite operator (through the curvature and through the start
@@ -185,8 +185,10 @@ Same products and reductions per iteration as `cg_energy.py`, and one reduction 
 ## Limitations
 
 - `conjugate_gradients_pipelined` has no energy test. `EnergyErrorEstimate` could be fed there too.
-- The float32 check is no certificate. It rests on a lower estimate of the error, like the
-  stopping test, and double-precision solves are not checked unless asked (`verify=True`).
+- The check against the true residual (`verify=True`) is off by default, in both precisions. It
+  is no certificate, because it rests on a lower estimate of the error like the stopping test,
+  and in float32 it raises close to the attainable accuracy also where the unchecked result meets
+  the tolerance.
   Measured on dense float32 systems (n = 200, eigenvalues spread logarithmically, x₀ = 0, the
   problem of the tests, operator product in float32): true relative energy error of the result and
   operator products, without and with the check.

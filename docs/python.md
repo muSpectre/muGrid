@@ -673,7 +673,7 @@ Parameters, return value and exceptions are as for `conjugate_gradients`.
 ```python
 conjugate_gradients_energy(comm, fc, b, x, hessp, prec=None, rtol=1e-6,
                            d_min=0, tau=0.25, maxiter=1000, callback=None,
-                           timer=None, verify=None)
+                           timer=None, verify=False)
 ```
 
 Preconditioned CG stopped on the energy-norm error instead of the residual:
@@ -718,19 +718,23 @@ tolerance from a nonzero start.
 | `rtol` | Energy-norm error, relative to the energy norm of the solution, at which the solve stops. Default `1e-6`. |
 | `d_min` | Minimal number of CG steps in an error estimate. Default `0`: the adaptive rule alone. A larger value guards against stopping in a phase of stagnation. |
 | `tau` | Targeted relative underestimation of the squared error, between 0 and 1. Default `0.25`. |
-| `verify` | Check the estimate against the true residual before returning (below). Default `None`: float32 solves only. |
+| `verify` | Check the estimate against the true residual before returning (below). Default `False`. |
 | `callback` | `callback(iteration, state)`; `state` holds `x`, `r`, `p`, `z`, `rz`, and `energy_error_sq`, `energy_error_iteration`, `energy_sq`: the latest estimate (`None` before the first, and again after a restart from the true residual until the next one), the iterate it belongs to, numbered like `iteration`, and the squared energy it is compared with (the current lower estimate of $\|\mathbf{x}\|_\mathbf{A}^2$). |
 
 The estimate is built from CG's recursively updated scalars, which keep
 decreasing after the true error has stagnated at the accuracy of the working
 precision. In double precision that is far below any tolerance in use and
-nothing checks for it. A float32 solve is verified before it returns
-(`verify`): the true residual is computed (one operator product), and if it
-is larger than the recursive residuals led to expect, CG restarts from it
-and the estimate of the restarted iteration decides. The solve raises
-`ConvergenceError` when the error so verified stops decreasing. For float32
-fields an `rtol` below `muGrid.Solvers.FLOAT32_ENERGY_RTOL_FLOOR` (`1e-5`)
-triggers a `RuntimeWarning`; that is about where this happens.
+nothing checks for it. In float32 it is within reach of common tolerances:
+an `rtol` below `muGrid.Solvers.FLOAT32_ENERGY_RTOL_FLOOR` (`1e-5`)
+triggers a `RuntimeWarning`, and on ill-conditioned systems the solve can
+return above the tolerance already at looser ones (measured: 4 times at
+`rtol = 1e-4` for a condition number of 1e6). With `verify=True` the solve
+is checked before it returns: the true residual is computed (one operator
+product), and if it is larger than the recursive residuals led to expect,
+CG restarts from it and the estimate of the restarted iteration decides.
+The solve raises `ConvergenceError` when the error so verified stops
+decreasing. The check is off by default because close to the attainable
+accuracy it also raises for solves whose result meets the tolerance.
 
 Returns `x`. Raises `ConvergenceError` at `maxiter` and for an operator or
 preconditioner that is not positive definite. The estimator is also available
