@@ -106,13 +106,14 @@ def test_numpy_arithmetic_is_numpi(name):
     """With NuMPI's arithmetic the iteration is NuMPI's: same iterations,
     same radii, and the same solution to the last bit or two (the model
     along a negative-curvature direction is formed from inner products here,
-    from trial vectors there). NuMPI spends one more Hessian-vector product
-    on every step, clipped at the box or not."""
+    from trial vectors there). NuMPI up to 0.18 spends one more
+    Hessian-vector product on every step, clipped at the box or not; from
+    0.19 on the counts are equal."""
     expected = reference(name, 0.0, 1.0, gtol=1e-9)
     result, x = on_fields(name, "cpu", arithmetic="numpy", gtol=1e-9)
     assert expected.success and result.success, result.message
     assert result.nit == expected.nit
-    assert 0 < expected.nb_hessp - result.nb_hessp <= result.nit
+    assert 0 <= expected.nb_hessp - result.nb_hessp <= result.nit
     np.testing.assert_allclose(result.delta_history, expected.delta_history,
                                rtol=1e-12)
     np.testing.assert_allclose(x, expected.x, rtol=0, atol=1e-13)
