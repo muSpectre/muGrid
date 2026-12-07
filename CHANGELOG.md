@@ -9,6 +9,26 @@ Change log for µGrid
 
 <!-- towncrier release notes start -->
 
+v1.7.1 (07Dec26)
+----------------
+
+- BUG: The multigrid grid transfer rejects host fields with several components stored as a structure of arrays,
+  for which it gave wrong results without an error
+- BUG: The L-BFGS with a linear equality recognises a minimiser at which no weighted variable is inside the box
+  and leaves any other such point; it reported no descent direction or ran to the iteration limit there
+- BUG: The finite-element gradient, stiffness and nodal-moment operators reject fields with the wrong number of
+  values per pixel; such fields were read and written past their end (e.g. the hexahedron on a one-point field)
+- BUG: The optimisers on fields take a variable to be on a bound where it equals it, not within 1e-12 of it:
+  a problem whose variables are that small was reported converged at its start
+- BUG: A callback stops the optimisers on fields also with a NumPy boolean; the trust-region Newton-CG reports
+  that stop as a success, as the L-BFGS does, and takes a projected gradient equal to the tolerance as converged
+- BUG: The trust-region Newton-CG ends when a Hessian-vector product is not finite, which ran every subproblem
+  to its last iteration
+- PERF: The trust-region Newton-CG saves one Hessian-vector product per iteration whose step the box did not clip
+- DOC: The documentation states when the energy-stopped CG ends too early (weak preconditioner, soft modes found
+  late) and what to do, and how a flat component axis of a field is laid out on host and device
+- CI: Tagging a release creates its page on GitHub from the version's section of the change log
+
 v1.7.0 (07Dec26)
 ----------------
 
