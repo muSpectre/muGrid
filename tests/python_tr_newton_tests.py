@@ -103,15 +103,16 @@ def on_fields(name, device, lower=0.0, upper=1.0, arithmetic="kernels",
 @serial_only
 @pytest.mark.parametrize("name", ["convex", "double-well"])
 def test_numpy_arithmetic_is_numpi(name):
-    """With NuMPI's arithmetic the iteration is NuMPI's: same counts, same
-    radii, and the same solution to the last bit or two (the model along a
-    negative-curvature direction is formed from inner products here, from
-    trial vectors there)."""
+    """With NuMPI's arithmetic the iteration is NuMPI's: same iterations,
+    same radii, and the same solution to the last bit or two (the model
+    along a negative-curvature direction is formed from inner products here,
+    from trial vectors there). NuMPI spends one more Hessian-vector product
+    on every step, clipped at the box or not."""
     expected = reference(name, 0.0, 1.0, gtol=1e-9)
     result, x = on_fields(name, "cpu", arithmetic="numpy", gtol=1e-9)
     assert expected.success and result.success, result.message
     assert result.nit == expected.nit
-    assert result.nb_hessp == expected.nb_hessp
+    assert 0 < expected.nb_hessp - result.nb_hessp <= result.nit
     np.testing.assert_allclose(result.delta_history, expected.delta_history,
                                rtol=1e-12)
     np.testing.assert_allclose(x, expected.x, rtol=0, atol=1e-13)
@@ -172,8 +173,72 @@ def test_callback_can_stop():
 
     result, _ = on_fields("convex", "cpu", gtol=1e-12, callback=callback)
     assert len(seen) == 2
-    assert not result.success and "callback" in result.message
+    # as the L-BFGS: a stop the caller asked for is a success
+    assert result.success and result.message == "STOPPED BY CALLBACK"
     assert seen[1][1] < seen[0][1]
+
+
+@serial_only
+def test_callback_can_stop_with_a_numpy_boolean():
+    """A comparison of NumPy scalars is not the object True."""
+    result, _ = on_fields(
+        "convex", "cpu", gtol=1e-12,
+        callback=lambda iteration, state: np.float64(iteration) >= 2)
+    assert result.message == "STOPPED BY CALLBACK" and result.nit == 2
+
+
+@serial_only
+def test_step_inside_the_box_costs_no_hessian_product():
+    """Without bounds no step is clipped, so with one product per subproblem
+    there is one product per iteration. (x + s) - x is not s in floating
+    point, so comparing the steps took every trial point for a clipped one
+    and spent a second product on it."""
+    result, _ = on_fields("convex", "cpu", lower=-np.inf, upper=np.inf,
+                          gtol=1e-12, inner_maxiter=1, maxiter=25)
+    assert result.nit == 25
+    assert result.nb_hessp == len(result.delta_history) == 25
+
+
+@serial_only
+@pytest.mark.parametrize("when", ["always", "once"])
+def test_non_finite_hessian_product_ends_the_run(when):
+    """NaN from hessp: no test of the subproblem is true for it, which ran
+    it to its last iteration, on every outer iteration."""
+    fc = GlobalFieldCollection((50,))
+    x = fc.real_field("x")
+    x.s[...] = 0.5
+    calls = []
+
+    def fun(point, gradient):
+        gradient.s[...] = point.s - 0.2
+        return 0.5 * float(np.sum((point.s - 0.2) ** 2))
+
+    def hessp(point, v, out):
+        calls.append(None)
+        out.s[...] = np.nan if when == "always" or len(calls) == 1 else v.s
+
+    result = tr_newton_bounded(Communicator(), fc, fun, x, hessp, maxiter=7)
+    assert not result.success and "not finite" in result.message
+    assert len(calls) == 1 and result.nfev == 1
+    assert np.isfinite(result.x.s).all()
+
+
+@serial_only
+def test_stationary_start_with_zero_tolerance():
+    """max_grad == gtol == 0 is convergence, as for the L-BFGS."""
+    fc = GlobalFieldCollection((10,))
+    x = fc.real_field("x")
+    x.s[...] = 0.2
+
+    def fun(point, gradient):
+        gradient.s[...] = point.s - 0.2
+        return 0.5 * float(np.sum((point.s - 0.2) ** 2))
+
+    def hessp(point, v, out):
+        out.s[...] = v.s
+
+    result = tr_newton_bounded(Communicator(), fc, fun, x, hessp, gtol=0.0)
+    assert result.success and result.nit == 0
 
 
 @serial_only

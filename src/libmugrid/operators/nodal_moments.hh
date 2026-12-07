@@ -310,10 +310,16 @@ namespace muGrid {
                         std::to_string(NB_NODAL_MOMENTS) + " components, got " +
                         std::to_string(f.get_nb_components())};
                 }
+                if (f.get_nb_sub_pts() != 1) {
+                    throw RuntimeError{
+                        op + ": " + what + " must have one sub-point per "
+                        "pixel, got " + std::to_string(f.get_nb_sub_pts())};
+                }
             };
-            if (rho.get_nb_components() != 1) {
+            if (rho.get_nb_components() != 1 || rho.get_nb_sub_pts() != 1) {
                 throw RuntimeError{op +
-                                   ": rho must be a scalar (1-component) field"};
+                                   ": rho must be a scalar (1-component) field "
+                                   "on one sub-point per pixel"};
             }
             check_components(moments, "moments");
             check_components(grads, "moment_gradients");

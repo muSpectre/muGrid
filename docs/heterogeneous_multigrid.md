@@ -4,9 +4,11 @@
 **heterogeneous** nodal operators, used as a fixed symmetric positive definite
 preconditioner of [conjugate gradients](linalg.md#conjugate-gradients).
 
-- **Iterations:** its CG count does not depend on the grid or the material contrast. With
-  contrast 10⁴ it needs 11–12 iterations at 64³ and 128³, where Green needs 266–533 and
-  Green-Jacobi 76–203 (see [Performance](#performance)).
+- **Iterations:** for a phase field (a smooth transition between two materials) its CG count
+  does not depend on the grid or the material contrast. With contrast 10⁴ it needs 11–12
+  iterations at 64³ and 128³, where Green needs 266–533 and Green-Jacobi 76–203 (see
+  [Performance](#performance)). A contrast that jumps from voxel to voxel costs more: a random
+  contrast of 10⁴ per pixel needs 49–63 iterations at 16² (rtol 1e-8).
 - **What it needs:** no FFT and no element knowledge. It builds its hierarchy from the
   operator's action alone.
 - **Where it runs:** CPU and GPU, under MPI, in double or single precision.

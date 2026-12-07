@@ -288,9 +288,11 @@ reduction_result_t<T> axpy_norm_sq(T alpha,
 
 /**
  * A variable counts as sitting on a bound when it is within this distance
- * of it (the value NuMPI's bounded L-BFGS uses).
+ * of it. Zero: the minimisers clip their iterates, which puts a variable
+ * exactly on its bound, and an absolute distance would pin variables of a
+ * problem whose values are themselves that small.
  */
-constexpr Real BOUND_TOLERANCE = 1e-12;
+constexpr Real BOUND_TOLERANCE = 0.0;
 
 /**
  * Largest absolute value `max_{i∈Ω} |x_i|` over the interior (ghosts
@@ -336,8 +338,8 @@ void axpy_clip(T alpha,
  * A variable is bound-active when it sits on a bound and the objective
  * decreases only by leaving the box there:
  *
- *     x <= lower + BOUND_TOLERANCE and gradient >= 0, or
- *     x >= upper - BOUND_TOLERANCE and gradient <= 0.
+ *     x <= lower and gradient >= 0, or
+ *     x >= upper and gradient <= 0.
  *
  * With `v = gradient` the result is the projected gradient, whose norm
  * measures how far `x` is from a constrained minimiser. With any other `v`
@@ -416,8 +418,8 @@ std::array<Real, 4> masked_pair_dots(const TypedField<T, MemorySpace>& mask,
  * Pin the free variables that sit on a bound while the direction `d` points
  * out of the box there:
  *
- *     mask != 0 and (x <= lower + BOUND_TOLERANCE and d < 0, or
- *                    x >= upper - BOUND_TOLERANCE and d > 0)
+ *     mask != 0 and (x <= lower and d < 0, or
+ *                    x >= upper and d > 0)
  *
  * On these entries `mask` and `d` are set to zero; all other entries are
  * left as they are. Operates on the full buffer. The number of entries

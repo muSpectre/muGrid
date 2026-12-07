@@ -184,6 +184,30 @@ Same products and reductions per iteration as `cg_energy.py`, and one reduction 
 
 ## Limitations
 
+- **Soft modes that CG has not found yet.** The estimate and the reference energy E are both sums
+  of the steps taken so far. If CG first converges on the stiff part of the spectrum and stagnates
+  before it finds a few soft modes, both miss the energy of those modes, the rule sees a converged
+  sum and the solve stops far above the tolerance, without a warning. `verify=True` does not catch
+  this, because it rests on the same estimate. The cases at risk are a weak preconditioner (none,
+  Jacobi) together with a high contrast: soft layers, cracks, nearly detached parts.
+  - Measured on a dense system (n = 300, eigenvalues between 1 and 10 and three around 1e-6, x₀ = 0,
+    rtol 1e-2; the problem of `test_soft_modes_need_a_minimal_delay`): iterations and true error
+    over tolerance.
+
+    | | iterations | error / tolerance |
+    |---|---|---|
+    | `d_min` 0 (default) | 15 | 84 |
+    | `d_min` 0, `verify=True` | 25 | 70 |
+    | `d_min` 10 | 80 | < 0.01 |
+    | `d_min` 50 | 97 | < 0.01 |
+    | `conjugate_gradients`, residual rtol 1e-2 | 53 | 0.8 |
+
+  - On fused 2D elasticity (16², a stiff slab between two soft layers, contrast 1e6, Jacobi, rtol
+    1e-2) the default stopped 46 times above the tolerance after 15 iterations and `d_min` 10 after
+    23; `d_min` 50 met it after 135. With the heterogeneous multigrid as preconditioner the same
+    materials met the tolerance in all 48 runs tried (rtol 1e-2 to 1e-6, cold and warm).
+  - What to do: use a preconditioner that resolves the soft modes (the multigrid), or set `d_min`
+    to more iterations than CG stagnates for, or use the residual test.
 - `conjugate_gradients_pipelined` has no energy test. `EnergyErrorEstimate` could be fed there too.
 - The check against the true residual (`verify=True`) is off by default, in both precisions. It
   is no certificate, because it rests on a lower estimate of the error like the stopping test,

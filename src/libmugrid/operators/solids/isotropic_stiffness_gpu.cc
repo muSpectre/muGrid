@@ -1340,6 +1340,8 @@ void IsotropicStiffnessOperator<2>::apply_impl(
 
     // Validate field collections and ghosts; the dimension-generic checks
     // live in internal::validate_stiffness_fields (isotropic_stiffness.hh).
+    internal::check_stiffness_field_shapes<2>(
+        {&displacement, &force}, {&lambda, &mu});
     const auto info = internal::validate_stiffness_fields<2>(
         displacement.get_collection(), lambda.get_collection());
     const auto* disp_global_fc = info.disp_fc;
@@ -1428,6 +1430,8 @@ void IsotropicStiffnessOperator<3>::apply_impl(
 
     // Validate field collections and ghosts; the dimension-generic checks
     // live in internal::validate_stiffness_fields (isotropic_stiffness.hh).
+    internal::check_stiffness_field_shapes<3>(
+        {&displacement, &force}, {&lambda, &mu});
     const auto info = internal::validate_stiffness_fields<3>(
         displacement.get_collection(), lambda.get_collection());
     const auto* disp_global_fc = info.disp_fc;
@@ -1521,6 +1525,9 @@ void IsotropicStiffnessOperator<2>::apply_uniform_impl(
     T lambda, T mu, T alpha,
     TypedFieldBase<T, DefaultDeviceSpace>& force,
     bool increment) const {
+    internal::check_stiffness_field_shapes<2>(
+        {&displacement, &force}, {});
+
         DeviceGuard device_guard{displacement.get_device_id()};
 
     auto& disp_coll = displacement.get_collection();
@@ -1577,6 +1584,9 @@ void IsotropicStiffnessOperator<3>::apply_uniform_impl(
     T lambda, T mu, T alpha,
     TypedFieldBase<T, DefaultDeviceSpace>& force,
     bool increment) const {
+    internal::check_stiffness_field_shapes<3>(
+        {&displacement, &force}, {});
+
         DeviceGuard device_guard{displacement.get_device_id()};
 
     auto& disp_coll = displacement.get_collection();
@@ -1643,6 +1653,8 @@ void IsotropicStiffnessOperator<2>::apply_macro_rhs_impl(
     TypedFieldBase<T, DefaultDeviceSpace> & force) const {
         DeviceGuard device_guard{lambda.get_device_id()};
 
+    internal::check_stiffness_field_shapes<2>(
+        {&force}, {&lambda, &mu});
     const auto info = internal::validate_stiffness_fields<2>(
         force.get_collection(), lambda.get_collection());
     const auto * node_fc = info.disp_fc;
@@ -1683,6 +1695,8 @@ void IsotropicStiffnessOperator<3>::apply_macro_rhs_impl(
     TypedFieldBase<T, DefaultDeviceSpace> & force) const {
         DeviceGuard device_guard{lambda.get_device_id()};
 
+    internal::check_stiffness_field_shapes<3>(
+        {&force}, {&lambda, &mu});
     const auto info = internal::validate_stiffness_fields<3>(
         force.get_collection(), lambda.get_collection());
     const auto * node_fc = info.disp_fc;
@@ -1729,6 +1743,8 @@ void IsotropicStiffnessOperator<2>::assemble_diagonal_impl(
 
     // diag(K) = Σ_e (2μ_e diag(G) + λ_e diag(V)): the macro-RHS gather with the
     // per-element vectors replaced by the diagonals of G, V (see the host impl).
+    internal::check_stiffness_field_shapes<2>(
+        {&diagonal}, {&lambda, &mu});
     const auto info = internal::validate_stiffness_fields<2>(
         diagonal.get_collection(), lambda.get_collection());
     const auto * node_fc = info.disp_fc;
@@ -1771,6 +1787,8 @@ void IsotropicStiffnessOperator<3>::assemble_diagonal_impl(
     TypedFieldBase<T, DefaultDeviceSpace> & diagonal) const {
         DeviceGuard device_guard{lambda.get_device_id()};
 
+    internal::check_stiffness_field_shapes<3>(
+        {&diagonal}, {&lambda, &mu});
     const auto info = internal::validate_stiffness_fields<3>(
         diagonal.get_collection(), lambda.get_collection());
     const auto * node_fc = info.disp_fc;
@@ -1821,6 +1839,8 @@ void IsotropicStiffnessOperator<2>::compute_sensitivity_impl(
     TypedFieldBase<T, DefaultDeviceSpace> & g_vol) const {
         DeviceGuard device_guard{forward_disp.get_device_id()};
 
+    internal::check_stiffness_field_shapes<2>(
+        {&forward_disp, &costate_disp}, {&g_shear, &g_vol});
     const auto info = internal::validate_stiffness_fields<2>(
         forward_disp.get_collection(), g_shear.get_collection());
     const auto * disp_fc = info.disp_fc;
@@ -1868,6 +1888,8 @@ void IsotropicStiffnessOperator<3>::compute_sensitivity_impl(
     TypedFieldBase<T, DefaultDeviceSpace> & g_vol) const {
         DeviceGuard device_guard{forward_disp.get_device_id()};
 
+    internal::check_stiffness_field_shapes<3>(
+        {&forward_disp, &costate_disp}, {&g_shear, &g_vol});
     const auto info = internal::validate_stiffness_fields<3>(
         forward_disp.get_collection(), g_shear.get_collection());
     const auto * disp_fc = info.disp_fc;
@@ -1918,6 +1940,8 @@ std::array<Real, 4> IsotropicStiffnessOperator<2>::average_stress_impl(
     const std::array<Real, 4> & E_macro) const {
         DeviceGuard device_guard{displacement.get_device_id()};
 
+    internal::check_stiffness_field_shapes<2>(
+        {&displacement}, {&lambda, &mu});
     const auto info = internal::validate_stiffness_fields<2>(
         displacement.get_collection(), lambda.get_collection());
     const auto * disp_fc = info.disp_fc;
@@ -1959,6 +1983,8 @@ std::array<Real, 9> IsotropicStiffnessOperator<3>::average_stress_impl(
     const std::array<Real, 9> & E_macro) const {
         DeviceGuard device_guard{displacement.get_device_id()};
 
+    internal::check_stiffness_field_shapes<3>(
+        {&displacement}, {&lambda, &mu});
     const auto info = internal::validate_stiffness_fields<3>(
         displacement.get_collection(), lambda.get_collection());
     const auto * disp_fc = info.disp_fc;

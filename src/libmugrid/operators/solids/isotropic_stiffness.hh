@@ -70,6 +70,7 @@
 #include "collection/field_collection_global.hh"
 
 #include <array>
+#include <initializer_list>
 #include <utility>
 #include <sstream>
 #include <string>
@@ -323,6 +324,41 @@ namespace muGrid {
             check_ghosts(*mat_fc, "material fields (lambda, mu)");
 
             return info;
+        }
+
+        /**
+         * Throws unless every nodal field (displacement, force, diagonal)
+         * carries Dim values per pixel and every per-pixel field (λ, μ, or
+         * the sensitivity outputs) carries one. The kernels address the
+         * fields with these counts; a field with fewer is read and written
+         * past its end.
+         */
+        template <Dim_t Dim>
+        void check_stiffness_field_shapes(
+            std::initializer_list<const Field *> nodal_fields,
+            std::initializer_list<const Field *> pixel_fields) {
+            const std::string op{"IsotropicStiffnessOperator" +
+                                 std::to_string(Dim) + "D"};
+            auto check = [&op](const Field & field, const Index_t expected,
+                               const char * role) {
+                const Index_t nb_dof{field.get_nb_components() *
+                                     field.get_nb_sub_pts()};
+                if (nb_dof != expected) {
+                    std::stringstream err{};
+                    err << op << ": the " << role << " field '"
+                        << field.get_name() << "' must carry " << expected
+                        << " value(s) per pixel, but has "
+                        << field.get_nb_components() << " component(s) on "
+                        << field.get_nb_sub_pts() << " sub-point(s)";
+                    throw RuntimeError(err.str());
+                }
+            };
+            for (const Field * field : nodal_fields) {
+                check(*field, Dim, "nodal");
+            }
+            for (const Field * field : pixel_fields) {
+                check(*field, 1, "per-pixel");
+            }
         }
 
         /**

@@ -278,6 +278,40 @@ def test_same_iterates_as_the_reference(preconditioned, warm_start, d_min):
 
 
 @serial_only
+def soft_mode_problem(nb_soft=3, soft=1e-6, n=300):
+    """Eigenvalues between 1 and 10, and a few around `soft`. CG first
+    converges on the stiff part of the spectrum and stagnates; the soft
+    modes, which hold most of the energy of the solution, come later."""
+    rng = np.random.default_rng(3)
+    q, _ = np.linalg.qr(rng.standard_normal((n, n)))
+    eigenvalues = np.concatenate([soft * rng.uniform(1, 2, nb_soft),
+                                  np.logspace(0, 1, n - nb_soft)])
+    A = (q * eigenvalues) @ q.T
+    A = 0.5 * (A + A.T)
+    b = rng.standard_normal(n)
+    return A, b, np.linalg.solve(A, b)
+
+
+@pytest.mark.parametrize(
+    "d_min", [pytest.param(0, marks=pytest.mark.xfail(
+        strict=True, reason="a lower estimate cannot see the energy of "
+                            "modes CG has not found yet; see the "
+                            "limitations in docs/cg_energy.md")), 50])
+def test_soft_modes_need_a_minimal_delay(d_min):
+    """While CG stagnates before it finds the soft modes, the estimate of
+    the error and the reference energy both miss their energy, and the
+    adaptive delay alone stops the solve far above the tolerance. A minimal
+    delay longer than the stagnation prevents that."""
+    A, b, exact = soft_mode_problem()
+    rtol = 1e-2
+    fc, rhs, solution, hessp, _, _ = dense_problem(A, b, 0.0)
+    conjugate_gradients_energy(Communicator(), fc, rhs, solution, hessp,
+                               rtol=rtol, d_min=d_min, maxiter=5000)
+    error = solution.p - exact
+    assert np.sqrt(error @ A @ error) <= 1.5 * rtol * np.sqrt(
+        exact @ A @ exact)
+
+
 @pytest.mark.parametrize("warm_start", [False, True])
 def test_requested_energy_accuracy_is_reached(warm_start):
     """The true energy error of the returned iterate is below rtol times the
