@@ -165,11 +165,8 @@ class _NumpyOperations(_KernelOperations):
                              self._values(upper))
 
     def free_part(self, gradient, x, lower, upper, v, out):
-        tolerance = 1e-12
-        active = (((x.s <= self._values(lower) + tolerance)
-                   & (gradient.s >= 0.0))
-                  | ((x.s >= self._values(upper) - tolerance)
-                     & (gradient.s <= 0.0)))
+        active = (((x.s <= self._values(lower)) & (gradient.s >= 0.0))
+                  | ((x.s >= self._values(upper)) & (gradient.s <= 0.0)))
         out.s[...] = np.where(active, 0.0, v.s)
 
     def fill(self, value, x):
@@ -190,10 +187,9 @@ class _NumpyOperations(_KernelOperations):
                 self._sum(mask.s * (y.s * y.s)), self.dot(s, q))
 
     def block_outward(self, x, lower, upper, d, mask):
-        tolerance = 1e-12
         blocked = (mask.s != 0) & (
-            ((x.s <= self._values(lower) + tolerance) & (d.s < 0.0))
-            | ((x.s >= self._values(upper) - tolerance) & (d.s > 0.0)))
+            ((x.s <= self._values(lower)) & (d.s < 0.0))
+            | ((x.s >= self._values(upper)) & (d.s > 0.0)))
         d.s[...] = np.where(blocked, 0.0, d.s)
         mask.s[...] = np.where(blocked, 0.0, mask.s)
 
@@ -376,6 +372,13 @@ class LinearConstraint:
 _OBJECTIVE_ROUNDOFF = 1e-10
 
 
+def _stop_requested(answer):
+    """True if a callback returned True, as a `bool` or a NumPy boolean
+    (the result of a comparison of NumPy scalars); any other value, None
+    included, lets the run continue."""
+    return isinstance(answer, (bool, np.bool_)) and bool(answer)
+
+
 def _sufficient_decrease(objective, trial_objective, slope, trial_slope, c1):
     """Armijo test for a step ``s`` with ``slope = <gradient, s>`` and
     ``trial_slope = <gradient at the trial point, s>``.
@@ -448,7 +451,8 @@ def l_bfgs_subspace(
        gradient-based Armijo condition of Hager & Zhang is used, so a tight
        `gtol` can be reached.
 
-    A variable counts as sitting on a bound within 1e-12 of it.
+    A variable counts as sitting on a bound when it is exactly on it, where
+    the clipping of every trial point puts it.
 
     **Preconditioner.** Without `precond` the two-loop recursion starts
     from the scaled identity on the free variables. With `precond`, a
@@ -514,7 +518,8 @@ def l_bfgs_subspace(
         40.
     callback : callable, optional
         ``callback(iteration, state)`` is called after every accepted step;
-        returning True stops the run. `state` is a dict with
+        returning True (a `bool` or a NumPy boolean) stops the run, which
+        counts as a success. `state` is a dict with
 
         - "x": the current iterate (a field)
         - "gradient": its gradient (a field)
@@ -616,21 +621,66 @@ def l_bfgs_subspace(
         def multiplier(masked_weights):
             """Multiplier of the equality: the a-weighted mean of the
             gradient over the variables where `masked_weights` (the
-            weights times a 0/1 mask) is not zero."""
+            weights times a 0/1 mask) is not zero; None if it is zero
+            everywhere."""
             denominator = ops.dot(masked_weights, masked_weights)
             if denominator == 0.0:
-                return 0.0
+                return None
             return ops.dot(masked_weights, gradient) / denominator
+
+        def multiplier_on_bounds():
+            """Multiplier of the equality when no weighted variable is
+            strictly inside the box, so that none of them defines it.
+
+            A variable on a bound is stationary for the multiplier mu if
+            g - mu a does not push it into the box. With V(mu) the variables
+            for which it does, Phi(mu) = sum_V a (g - mu a) is continuous,
+            piecewise linear and decreasing in mu. Where it vanishes, either
+            V is empty and the point is stationary for mu, or the variables
+            pushed in from the two sides balance and mu is their own
+            multiplier: they are the ones to release. Safeguarded Newton
+            steps find the root. `residual`, `mask` and `free_weights` are
+            scratch."""
+            mu = ops.dot(weights, gradient) / (weights_norm * weights_norm)
+            mu_low, mu_high = -math.inf, math.inf
+            for _ in range(100):
+                ops.copy(gradient, residual)
+                ops.axpy(-mu, weights, residual)
+                ops.fill(1.0, mask)
+                ops.free_part(residual, x, lower, upper, mask, mask)
+                ops.copy(weights, free_weights)
+                ops.multiply(mask, free_weights)
+                denominator = ops.dot(free_weights, free_weights)
+                if denominator == 0.0:
+                    return mu       # nothing is pushed into the box
+                phi = ops.dot(free_weights, residual)
+                if phi > 0.0:
+                    mu_low = mu
+                elif phi < 0.0:
+                    mu_high = mu
+                else:
+                    return mu
+                # the Newton step is the multiplier of the variables in V
+                mu_new = mu + phi / denominator
+                if not mu_low < mu_new < mu_high:
+                    mu_new = 0.5 * (mu_low + mu_high)
+                if mu_new == mu or not math.isfinite(mu_new):
+                    return mu
+                mu = mu_new
+            return mu
 
         def residual_on_free_set():
             """residual = P (gradient - mu a) for the current mask; returns
-            mu. Leaves mask * a in `free_weights`."""
+            mu. Leaves mask * a in `free_weights`. If no free variable has a
+            weight, mu is the one that chose the free set."""
             mu = 0.0
             ops.copy(gradient, residual)
             if weights is not None:
                 ops.copy(weights, free_weights)
                 ops.multiply(mask, free_weights)
                 mu = multiplier(free_weights)
+                if mu is None:
+                    mu = fallback_multiplier
                 ops.axpy(-mu, weights, residual)
             ops.multiply(mask, residual)
             return mu
@@ -657,14 +707,19 @@ def l_bfgs_subspace(
             """The free set of the current iterate into `mask`, and its
             residual; returns the multiplier of the equality and the
             largest absolute entry of the residual."""
+            nonlocal fallback_multiplier
             projected = gradient
             if weights is not None:
                 # the projected gradient that decides which variables are
                 # pinned takes its multiplier from the variables strictly
-                # inside the box
+                # inside the box, or, if there are none, from those on the
+                # bounds
                 ops.free_part(zero, x, lower, upper, weights, free_weights)
+                fallback_multiplier = multiplier(free_weights)
+                if fallback_multiplier is None:
+                    fallback_multiplier = multiplier_on_bounds()
                 ops.copy(gradient, residual)
-                ops.axpy(-multiplier(free_weights), weights, residual)
+                ops.axpy(-fallback_multiplier, weights, residual)
                 projected = residual
             ops.fill(1.0, mask)
             ops.free_part(projected, x, lower, upper, mask, mask)
@@ -897,6 +952,7 @@ def l_bfgs_subspace(
         start_field = x
         iteration = 0
         nb_free = 0.0
+        fallback_multiplier = 0.0
         max_grad = math.inf
         ops.step(0.0, x, x, lower, upper, x)            # x = clip(x)
         if weights is not None and abs(
@@ -938,8 +994,10 @@ def l_bfgs_subspace(
                 pairs.drop()
                 quasi_newton_step = False
                 with timed("optimizer"):
-                    free_set()
-                    search_direction()
+                    mu, _ = free_set()
+                    slope = search_direction()
+                if slope >= 0:
+                    return result(False, "NO DESCENT DIRECTION")
                 accepted = line_search(objective, mu,
                                        initial_step(precond is not None))
             if accepted is None:
@@ -973,7 +1031,7 @@ def l_bfgs_subspace(
                     stop = callback(iteration + 1, {
                         "x": x, "gradient": gradient, "fun": objective,
                         "step": alpha})
-                if stop is True:
+                if _stop_requested(stop):
                     iteration += 1
                     with timed("optimizer"):
                         _, max_grad = free_set()
@@ -1089,15 +1147,17 @@ def tr_newton_bounded(
     callback : callable, optional
         ``callback(iteration, state)`` after every accepted step, with
         `state` a dict of "x", "gradient", "fun", "max_grad", "delta" and
-        "rho"; returning True stops the run.
+        "rho"; returning True (a `bool` or a NumPy boolean) stops the run,
+        which counts as a success.
     timer : muGrid.Timer, optional
         Timer for "fun", "hessp" and the vector work ("optimizer").
 
     Returns
     -------
     TrustRegionResult
-        Reaching `maxiter` or a collapsed trust region is reported by
-        ``success = False``, not by an exception.
+        Reaching `maxiter`, a collapsed trust region and a Hessian-vector
+        product that is not finite are reported by ``success = False``, not
+        by an exception.
 
     Raises
     ------
@@ -1172,8 +1232,8 @@ def tr_newton_bounded(
             """Truncated CG for min r.s + s.B.s / 2 in |s| <= delta. Leaves
             the step in `step` and B s in `hessian_step`; returns
             (predicted reduction, on the boundary?)."""
-            ops.scale(0.0, step)
-            ops.scale(0.0, hessian_step)
+            ops.fill(0.0, step)
+            ops.fill(0.0, hessian_step)
             ops.copy(projected, residual)
             ops.copy(projected, direction)
             ops.scale(-1.0, direction)
@@ -1186,6 +1246,9 @@ def tr_newton_bounded(
             for _ in range(inner_maxiter):
                 hessp_free(direction, hessian_direction, tolerance)
                 dBd = ops.dot(direction, hessian_direction)
+                if not math.isfinite(dBd):
+                    # no test below would end the iteration on nan
+                    return math.nan, False
                 sds = ops.dot(step, step)
                 sdd = ops.dot(step, direction)
                 dds = ops.dot(direction, direction)
@@ -1255,7 +1318,7 @@ def tr_newton_bounded(
             for iteration in range(1, maxiter + 1):
                 free_part(gradient, projected)
                 max_grad = ops.norm_inf(projected)
-                if max_grad < gtol:
+                if max_grad <= gtol:
                     return result(
                         True, iteration - 1, max_grad,
                         "CONVERGENCE: NORM_OF_PROJECTED_GRADIENT_<=_GTOL")
@@ -1275,18 +1338,25 @@ def tr_newton_bounded(
                 predicted, on_boundary = steihaug(delta, tolerance)
 
                 if predicted > 0.0:
-                    # trial point, and the step actually taken
+                    # trial point; it differs from x + s only where the box
+                    # clipped it, and there exactly ((x + s) - x is not s
+                    # in floating point, so the steps cannot be compared)
                     ops.step(1.0, step, x, lower, upper, trial_x)
-                    ops.copy(trial_x, scratch)
-                    ops.axpy(-1.0, x, scratch)          # s_eff
-                    ops.copy(scratch, residual)         # (residual is free)
-                    ops.axpy(-1.0, step, residual)
+                    ops.copy(x, residual)               # (residual is free)
+                    ops.axpy(1.0, step, residual)
+                    ops.axpy(-1.0, trial_x, residual)
                     if ops.norm_inf(residual) > 0.0:
                         # clipped at the box: the model reduction of the
                         # step taken
-                        ops.copy(scratch, step)
+                        ops.copy(trial_x, step)
+                        ops.axpy(-1.0, x, step)
                         hessp_free(step, hessian_step, tolerance)
                         predicted = -model_value()
+                if not math.isfinite(predicted):
+                    return result(
+                        False, iteration - 1, max_grad,
+                        "NO CONVERGENCE: the Hessian-vector product is not "
+                        "finite")
                 if predicted <= 0.0:
                     # no reduction predicted: shrink and retry
                     delta *= 0.25
@@ -1343,16 +1413,16 @@ def tr_newton_bounded(
                             "fun": objective, "max_grad": max_grad,
                             "delta": delta / math.sqrt(nb_dof),
                             "rho": rho})
-                        if stop is True:
+                        if _stop_requested(stop):
                             return result(
-                                False, iteration, max_grad,
-                                "STOP: callback requested the stop")
+                                True, iteration, max_grad,
+                                "STOPPED BY CALLBACK")
                 elif delta < 1e-14 * delta_cap:
                     return result(False, iteration, max_grad, collapsed)
 
             free_part(gradient, projected)
             max_grad = ops.norm_inf(projected)
-            if max_grad < gtol:
+            if max_grad <= gtol:
                 return result(
                     True, maxiter, max_grad,
                     "CONVERGENCE: NORM_OF_PROJECTED_GRADIENT_<=_GTOL")

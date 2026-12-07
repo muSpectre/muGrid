@@ -105,7 +105,7 @@ float64:
 - `norm_inf(x)`: the largest absolute value, NaN if an entry is NaN;
 - `axpy_clip(alpha, d, x, lower, upper, out)`: out = clip(x + α d);
 - `mask_bound_active(g, x, lower, upper, v, out)`: out = v on the free variables and 0 on the
-  variables that sit on a bound (within 1e-12, as in NuMPI) with g pointing into it;
+  variables that sit on a bound with g pointing into it;
 - `masked_axpy(alpha, mask, x, y)`: y += α mask x;
 - `masked_pair_dots(mask, s, y, q)`: Σ m s y, Σ m s s, Σ m y y and Σ s q in one pass;
 - `block_outward(x, lower, upper, d, mask)`: zeroes d and the mask where a free variable sits on a

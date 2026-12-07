@@ -522,6 +522,127 @@ def test_free_variables_without_weight_keep_their_direction(arithmetic):
     np.testing.assert_allclose(x.s.ravel(), [0.0, 0.0], atol=1e-5)
 
 
+def linear_problem(start, target=10.0, n=40, arithmetic="kernels", **options):
+    """min c.x with sum(x) = target on the box [0, 1]^n, c = 1, ..., n: no
+    variable of the minimiser is inside the box. Returns the result and x."""
+    fc = GlobalFieldCollection((n,))
+    x, weights = fc.real_field("x"), fc.real_field("weights")
+    cost = np.arange(1.0, n + 1)
+    x.s[...] = np.asarray(start, dtype=float).reshape(x.s.shape)
+    weights.s[...] = 1.0
+
+    def fun(point, gradient):
+        gradient.s[...] = cost.reshape(gradient.s.shape)
+        return float(point.s.ravel() @ cost)
+
+    result = l_bfgs_subspace(
+        Communicator(), fc, fun, x, _arithmetic=arithmetic,
+        linear_constraint=LinearConstraint(weights, target), **options)
+    return result, x.s.ravel().copy()
+
+
+LINEAR_MINIMISER = np.where(np.arange(40) < 10, 1.0, 0.0)
+
+
+@serial_only
+@pytest.mark.parametrize("arithmetic", ["kernels", "numpy"])
+@pytest.mark.parametrize("start", ["inside", "minimiser", "worst vertex",
+                                   "other vertex"])
+def test_minimiser_without_a_variable_inside_the_box(start, arithmetic):
+    """The multiplier of the equality is the weighted mean of the gradient
+    over the variables inside the box. Where there are none, the variables
+    on the bounds define it: the minimiser is recognised as one, and any
+    other vertex of the feasible set is left."""
+    x0 = {"inside": np.full(40, 0.25),
+          "minimiser": LINEAR_MINIMISER,
+          "worst vertex": LINEAR_MINIMISER[::-1],
+          "other vertex": np.roll(LINEAR_MINIMISER, 7)}[start]
+    result, x = linear_problem(x0, arithmetic=arithmetic)
+    assert result.success, result.message
+    assert "PROJECTED_GRADIENT" in result.message
+    assert result.max_grad == 0.0
+    np.testing.assert_allclose(x, LINEAR_MINIMISER, atol=1e-12)
+    assert result.fun == pytest.approx(55.0, abs=1e-10)
+    if start == "minimiser":
+        assert result.nit == 0 and result.nfev == 1
+
+
+@serial_only
+@pytest.mark.parametrize("arithmetic", ["kernels", "numpy"])
+@pytest.mark.parametrize("target", [0.0, 40.0])
+def test_equality_that_leaves_one_feasible_point(target, arithmetic):
+    """sum(x) = 0 or n: every variable is on a bound and stays there. This
+    ran to maxiter."""
+    result, x = linear_problem(np.full(40, 0.3), target=target,
+                               arithmetic=arithmetic, maxiter=20)
+    assert result.success and result.nit == 0, result.message
+    np.testing.assert_array_equal(x, target / 40.0)
+
+
+@serial_only
+@pytest.mark.parametrize("arithmetic", ["kernels", "numpy"])
+@pytest.mark.parametrize("seed", range(5))
+def test_quadratic_with_all_weighted_variables_on_bounds(seed, arithmetic):
+    """A strictly convex objective whose minimiser has every weighted
+    variable on a bound, from a start on another vertex, against the
+    multiplier found by bisection."""
+    n, nb_upper = 30, 12
+    rng = np.random.default_rng(seed)
+    centre = np.where(rng.permutation(n) < nb_upper, 2.0, -1.0) \
+        + 0.3 * rng.standard_normal(n)
+    fc = GlobalFieldCollection((n,))
+    x, weights = fc.real_field("x"), fc.real_field("weights")
+    x.s[...] = (np.arange(n) < nb_upper).astype(float).reshape(x.s.shape)
+    weights.s[...] = 1.0
+
+    def fun(point, gradient):
+        gradient.s[...] = point.s - centre.reshape(point.s.shape)
+        return 0.5 * float(np.sum((point.s.ravel() - centre) ** 2))
+
+    result = l_bfgs_subspace(
+        Communicator(), fc, fun, x, _arithmetic=arithmetic, gtol=1e-9,
+        linear_constraint=LinearConstraint(weights, float(nb_upper)))
+    low, high = -10.0, 10.0
+    for _ in range(200):
+        nu = 0.5 * (low + high)
+        if np.clip(centre - nu, 0.0, 1.0).sum() > nb_upper:
+            low = nu
+        else:
+            high = nu
+    assert result.success, result.message
+    np.testing.assert_allclose(x.s.ravel(), np.clip(centre - nu, 0.0, 1.0),
+                               atol=1e-7)
+
+
+@serial_only
+@pytest.mark.parametrize("arithmetic", ["kernels", "numpy"])
+def test_variables_as_small_as_round_off_are_not_on_the_bound(arithmetic):
+    """A variable is on a bound when it equals it. Within an absolute
+    distance of 1e-12, a problem in units that make its variables that small
+    was converged wherever it started."""
+    fc = GlobalFieldCollection((4,))
+    x = fc.real_field("x")
+    x.s[...] = 1e-12
+
+    def fun(point, gradient):
+        gradient.s[...] = 1e24 * (point.s - 3e-13)
+        return 0.5e24 * float(np.sum((point.s - 3e-13) ** 2))
+
+    result = l_bfgs_subspace(Communicator(), fc, fun, x, lower=0.0,
+                             upper=1.0, gtol=1e-3, _arithmetic=arithmetic)
+    assert result.success and result.nit > 0, result.message
+    np.testing.assert_allclose(x.s.ravel(), 3e-13, rtol=1e-9)
+
+
+@serial_only
+def test_callback_can_stop_with_a_numpy_boolean():
+    """A comparison of NumPy scalars is not the object True."""
+    result, _ = on_fields(
+        "laplace", gtol=1e-12,
+        callback=lambda iteration, state: np.float64(iteration) >= 5)
+    assert result.message == "STOPPED BY CALLBACK" and result.nit == 5
+
+
 @serial_only
 def test_maxiter_is_reported_not_raised():
     result, _ = on_fields("laplace", gtol=1e-12, maxiter=3)

@@ -252,7 +252,7 @@ def mask_bound_active(gradient, x, lower, upper, v, out):
     Restrict a vector to the free variables of a box-constrained problem:
     ``out = 0`` where the variable is bound-active, ``out = v`` elsewhere.
 
-    A variable is bound-active when it sits on a bound (within 1e-12) and
+    A variable is bound-active when it sits on a bound and
     the objective decreases only by leaving the box there: ``x`` on the
     lower bound with ``gradient >= 0``, or on the upper bound with
     ``gradient <= 0``. With ``v = gradient`` the result is the projected
@@ -320,7 +320,7 @@ def masked_pair_dots(mask, s, y, q):
 
 def block_outward(x, lower, upper, d, mask):
     """
-    Pin the free variables that sit on a bound (within 1e-12) while the
+    Pin the free variables that sit on a bound while the
     direction points out of the box there: `d` and `mask` are set to zero on
     the entries with ``mask != 0`` and ``x`` on the lower bound with
     ``d < 0``, or on the upper bound with ``d > 0``. Full buffer.
