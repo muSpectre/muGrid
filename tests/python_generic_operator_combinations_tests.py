@@ -68,11 +68,12 @@ def _case_id(case):
     return f"{dim}d-n{nb_nodes}-q{nb_quad}-{value}-out{nb_out}-{stencil}"
 
 
-def _fields(device, dim, nb_nodes, nb_quad, value_shape, nb_out, dtype):
+def _fields(device, dim, nb_nodes, nb_quad, value_shape, nb_out, dtype, grid=None):
     """Periodic collection with one ghost layer, nodal and quadrature field."""
     device_obj = create_device(device)
     kwargs = {"device": device_obj} if device_obj else {}
-    fc = muGrid.GlobalFieldCollection(list(GRID[dim]), nb_ghosts_left=[1] * dim,
+    grid = GRID[dim] if grid is None else grid
+    fc = muGrid.GlobalFieldCollection(list(grid), nb_ghosts_left=[1] * dim,
                                       nb_ghosts_right=[1] * dim, **kwargs)
     fc.set_nb_sub_pts("nodal_points", nb_nodes)
     fc.set_nb_sub_pts("quad_points", nb_quad)
@@ -123,6 +124,27 @@ def _reference_transpose(stencil, offset, y, weights, value_shape, dim):
 @pytest.mark.parametrize("device", get_test_devices())
 @pytest.mark.parametrize("case", CASES, ids=_case_id)
 def test_apply_and_transpose(case, device, dtype):
+    _check_apply_and_transpose(case, device, dtype)
+
+
+# Rows of 301 pixels with 64 and 72 values per quadrature pixel: the host
+# kernels cut such a row into three blocks of unequal length (101, 101, 99).
+LONG_ROW_CASES = [((301, 3), (2, 1, 4, (2, 2), 4, "fe")),
+                  ((301, 3), (2, 1, 4, (2, 2), 4, "centred")),
+                  ((301, 3, 3), (3, 1, 8, (3,), 3, "fe")),
+                  ((301, 3, 3), (3, 1, 8, (3,), 3, "centred"))]
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("device", get_test_devices())
+@pytest.mark.parametrize("grid, case", LONG_ROW_CASES,
+                         ids=[_case_id(case) for _, case in LONG_ROW_CASES])
+def test_apply_and_transpose_on_long_rows(grid, case, device, dtype):
+    """Rows that the host kernels sweep in several blocks."""
+    _check_apply_and_transpose(case, device, dtype, grid)
+
+
+def _check_apply_and_transpose(case, device, dtype, grid=None):
     skip_if_gpu_unavailable(device)
     dim, nb_nodes, nb_quad, value_shape, nb_out, stencil_name = case
     offset_1d, extent = STENCILS[stencil_name]
@@ -130,7 +152,8 @@ def test_apply_and_transpose(case, device, dtype):
     rng = np.random.default_rng(zlib.crc32(_case_id(case).encode()))
     stencil = rng.standard_normal((nb_out, nb_quad, nb_nodes, *[extent] * dim))
     op = GenericLinearOperator(offset, stencil)
-    nodal, quad = _fields(device, dim, nb_nodes, nb_quad, value_shape, nb_out, dtype)
+    nodal, quad = _fields(device, dim, nb_nodes, nb_quad, value_shape, nb_out, dtype,
+                          grid)
     rtol = 1e-5 if dtype == np.float32 else 1e-12
 
     # apply
