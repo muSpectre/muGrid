@@ -91,8 +91,13 @@ release version `X.Y.Z`:
 4. The tag triggers the upload to [PyPI](https://pypi.org/project/muGrid/):
    the `Publish` workflow uploads the source package and the `Wheels`
    workflow builds and uploads the binary wheels. Wheels are only uploaded
-   for tags of the exact form `X.Y.Z`. Check that both workflows succeeded
-   and that the new version is on PyPI.
+   for tags of the exact form `X.Y.Z`. For such a tag the `Publish` workflow
+   also creates the
+   [release page](https://github.com/muSpectre/muGrid/releases) on GitHub
+   from the section of the version in `CHANGELOG.md`; it stops before
+   publishing anything if that section is missing. Check that both
+   workflows succeeded, that the new version is on PyPI and that the
+   release page is there.
 
 ## Funding
 

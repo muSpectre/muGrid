@@ -10,12 +10,28 @@ on:
 jobs:
   build:
     runs-on: ubuntu-26.04
+    permissions:
+      # to create the release page of a tag
+      contents: write
 
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           submodules: recursive
+
+      # A release is a tag of the form X.Y.Z. Its notes are its section of
+      # CHANGELOG.md; without one the job stops here, before anything is
+      # published.
+      - name: Release notes
+        id: release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        run: |
+          if [[ "${GITHUB_REF_NAME}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            python3 .github/release_notes.py "${GITHUB_REF_NAME}" > "${RUNNER_TEMP}/release_notes.md"
+            cat "${RUNNER_TEMP}/release_notes.md"
+            echo "is_release=true" >> "${GITHUB_OUTPUT}"
+          fi
 
       - name: Installing Python
         run: |
@@ -47,3 +63,14 @@ jobs:
           user: __token__
           password: ${{ secrets.PYPI_TOKEN }}
 
+      - name: Create the release page
+        if: steps.release.outputs.is_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" > /dev/null 2>&1; then
+            gh release edit "${GITHUB_REF_NAME}" --notes-file "${RUNNER_TEMP}/release_notes.md"
+          else
+            gh release create "${GITHUB_REF_NAME}" --verify-tag \
+              --title "v${GITHUB_REF_NAME}" --notes-file "${RUNNER_TEMP}/release_notes.md"
+          fi
