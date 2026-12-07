@@ -9,24 +9,70 @@ Change log for µGrid
 
 <!-- towncrier release notes start -->
 
-v1.6.2 (13Nov26)
+v1.7.0 (07Dec26)
 ----------------
 
+- ENH: Conjugate gradients can stop on an estimate of the energy-norm error relative to the
+  solution's energy, at one global reduction per iteration less than the residual test
+- ENH: A solve stopped on the energy-error estimate can be checked against the true residual
+  before it returns (`verify=True`); a float32 solve can otherwise return up to 74 times over
+  the tolerance on ill-conditioned systems
+- ENH: Geometric multigrid preconditioner for heterogeneous operators, its coarse levels measured
+  from the operator's action (no element built in); CPU, GPU, MPI and single precision
+- ENH: The homogenization example offers the heterogeneous multigrid and Green-Jacobi, a material
+  scale per voxel from a file, and a preconditioner precision of its own
+- ENH: The L-BFGS can keep its curvature pairs in host memory, for grids whose device cannot hold
+  them; the iterates are the same, at the cost of copying the pairs once or twice per iteration
+- ENH: L-BFGS in the free subspace on fields (`muGrid.Optimize.l_bfgs_subspace`), for box
+  constraints and one linear equality (e.g. a volume), with an optional preconditioner as the
+  initial inverse Hessian; all vectors stay on the device and are allocated once
+- ENH: The multigrid's Chebyshev smoother uses a guaranteed eigenvalue bound on every level, not an estimate,
+  so a crack or other mode that appears after setup cannot make the cycle diverge
+- ENH: Optional re-discretised coarse levels for the fused isotropic operator, as muFFTTO's:
+  a setup without probing (16x faster at 128^3) and no stored stencils, at a few more CG iterations
+- ENH: Every multigrid setup compares the declared scales, the coarsening material and the
+  single-precision operator with the operator, and refuses NaN, inf or all-zero scales (optional)
+- ENH: The multigrid grid transfer (prolongation and restriction) runs on GPUs
+- ENH: Nodal operator with its own symmetric 3^d stencil at every node, on host and device
+- ENH: The preconditioner benchmark compares several preconditioners per study, records their
+  setup time and adds a high-contrast phase-field study
+- ENH: Bound-constrained trust-region Newton-CG on fields, for problems that provide
+  Hessian-vector products
+- ENH: The 3D trilinear hexahedron gradient can use one quadrature point per voxel, which
+  makes quadrature fields 8 times smaller
+- ENH: Ghost exchange can be started and finished separately, and the stiffness
+  operator applied to a range of planes, so a stencil can overlap the halo exchange
+- BUG: The 3D isotropic stiffness operator on GPUs read material values past the end of their
+  fields when an extent was not a multiple of its tile, which could fail with an illegal address
+- BUG: The multigrid's coarsest solve removes the translations exactly, not by a cut-off: grids
+  from 1024^2 no longer stop CG ("r^T M r is not positive"), single precision keeps soft modes
+- BUG: The multigrid's operator comparison passed on NaN; non-finite values now fail it
+- BUG: Re-discretised multigrid levels refuse a negative bulk or shear modulus and a declared
+  Lamé ratio that the fields do not have (an indefinite cycle); auxetic materials are admitted
+- BUG: The multigrid rejects a smoother degree below 1 and an interval ratio not above 1, which
+  gave a cycle that is not a fixed operator or a division by zero
 - BUG: Convolution operators with more than one nodal point per pixel (e.g. biquadratic
   elements) gave wrong results on a GPU; one nodal point per pixel was not affected
 - BUG: Convolution operators reject fields whose number of nodal or quadrature points per
   pixel differs from the operator's, instead of silently reading the wrong values
-- BUILD: Wheels bundle NetCDF 4.10.1 (was 4.9.3)
+- API: The multigrid refuses a grid whose coarsest level would exceed 4096 unknowns (100^3 stops at
+  25^3: a dense solve of 16 GiB) instead of attempting it; the limit is a constructor argument
+- API: A single-precision multigrid rounds its coarse operators at every level of the setup (CG counts
+  moved by at most 2, from contrast 1e8) and keeps its coarsest pseudo-inverse in double
+- PERF: Convolution operators on the CPU apply all stencil entries to a grid row while it is
+  in cache; finite-element gradients run up to 13 times faster, with bitwise identical results
+- PERF: The multigrid setup keeps no double copies of the stencils and frees its check vectors:
+  about 250 bytes per voxel less at the peak; its Jacobi step and casts run on contiguous buffers
 - PERF: The hybrid preconditioner's interface solve sends half as much data per exchange,
   stores a third less per level, and on a GPU runs each reduction level as one kernel
 - PERF: The hybrid preconditioner's interface solve exchanges and computes its deeper
   reduction levels only for the modes still coupled across ranks, exactly as before
-- ENH: Ghost exchange can be started and finished separately, and the stiffness
-  operator applied to a range of planes, so a stencil can overlap the halo exchange
 - PERF: The fused residual update of CG reads its fields once on a GPU when they have
   ghosts, and CG combines two of its three global reductions per iteration into one
 - PERF: Dot products and norms of small fields (up to about 64^3 points) take up to two
   thirds less time on GPUs with slow double precision, such as consumer cards
+- DOC: The multigrid documentation states where a single-precision setup rounds
+- BUILD: Wheels bundle NetCDF 4.10.1 (was 4.9.3)
 
 v1.6.1 (02Nov26)
 ----------------
