@@ -898,7 +898,10 @@ def conjugate_gradients_energy(
         which the solve stops. The default is 1e-6.
     d_min : int, optional
         Minimal number of steps in an error estimate, see
-        :class:`EnergyErrorEstimate`. The default is 0.
+        :class:`EnergyErrorEstimate`. The default is 0. With a weak
+        preconditioner and soft modes that CG finds late (high contrast),
+        the default can stop the solve far above the tolerance; `d_min`
+        must then exceed the number of iterations CG stagnates for.
     tau : float, optional
         Targeted relative underestimation of the squared error, see
         :class:`EnergyErrorEstimate`. The default is 0.25.

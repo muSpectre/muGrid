@@ -47,6 +47,20 @@ All operators accept `float64` and `float32` fields (for
 `FEMGradientOperator` the precision is chosen at construction with `dtype=`)
 and host or device fields; the kernel follows the memory space of the fields.
 
+### Field shapes
+
+An operator checks that its fields carry the number of values per pixel that
+it addresses (components times sub-points) and raises otherwise.
+
+Give a quadrature-point field the component shape `(*value_shape, nb_outputs)`
+of its meaning, e.g. `(3, 3)` for the gradient of a vector in 3D, not the
+flat `(9,)`. A component shape of several axes is laid out in memory with
+its first axis fastest on the host and its last axis fastest on a device, so
+that the views `.s` and `.p` have the same meaning on both. A flat component
+axis follows the memory layout: component `c` of it is entry
+`(c % n_0, c // n_0)` of a shape `(n_0, n_1)` on the host, and
+`(c // n_1, c % n_1)` on a device.
+
 ## GenericLinearOperator
 
 A generic operator is defined by an offset $\mathbf{o} \in \mathbb{Z}^d$ and
