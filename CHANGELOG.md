@@ -9,6 +9,12 @@ Change log for µGrid
 
 <!-- towncrier release notes start -->
 
+v1.7.2 (07Dec26)
+----------------
+
+- BUG: A distributed FFT engine that is still alive when Python exits no longer aborts the run with "MPI_Type_free()
+  called after MPI_FINALIZE" (exit code 14); every MPI script that kept an engine to the end ended this way
+
 v1.7.1 (07Dec26)
 ----------------
 
