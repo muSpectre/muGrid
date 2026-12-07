@@ -605,6 +605,35 @@ namespace muGrid {
                 this->check_fields(nodal_field, gradient_field,
                                    operator_name(), is_transpose);
 
+            // The kernels address the nodal field with one sub-point per
+            // pixel and the gradient field with NB_QUAD. A field with another
+            // number would be addressed with the wrong strides and, with
+            // fewer sub-points, written past its end (e.g. the full element
+            // on the one-point field of the reduced one).
+            if (nodal_field.get_nb_sub_pts() !=
+                this->get_nb_input_components()) {
+                std::stringstream err_msg;
+                err_msg << operator_name()
+                        << ": sub-point mismatch: the operator reads "
+                        << this->get_nb_input_components()
+                        << " nodal point(s) per pixel, but the nodal field '"
+                        << nodal_field.get_name() << "' has "
+                        << nodal_field.get_nb_sub_pts()
+                        << " sub-point(s) per pixel.";
+                throw RuntimeError(err_msg.str());
+            }
+            if (gradient_field.get_nb_sub_pts() != NB_QUAD) {
+                std::stringstream err_msg;
+                err_msg << operator_name()
+                        << ": sub-point mismatch: the element has " << NB_QUAD
+                        << " quadrature point(s) per pixel, but the gradient "
+                           "field '"
+                        << gradient_field.get_name() << "' has "
+                        << gradient_field.get_nb_sub_pts()
+                        << " sub-point(s) per pixel.";
+                throw RuntimeError(err_msg.str());
+            }
+
             // The traversal kernels hard-code dense column-major pixel
             // addressing and a fixed dof interleaving.
             this->check_pixel_storage_order(global_fc, operator_name());

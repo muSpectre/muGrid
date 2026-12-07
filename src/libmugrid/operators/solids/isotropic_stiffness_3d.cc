@@ -190,6 +190,8 @@ namespace muGrid {
 
         // Validate field collections and ghosts; the dimension-generic checks
         // live in internal::validate_stiffness_fields (isotropic_stiffness.hh).
+        internal::check_stiffness_field_shapes<3>(
+            {&displacement, &force}, {&lambda, &mu});
         const auto info = internal::validate_stiffness_fields<3>(
             displacement.get_collection(), lambda.get_collection());
         const auto * disp_global_fc = info.disp_fc;
@@ -285,6 +287,9 @@ namespace muGrid {
     void IsotropicStiffnessOperator<3>::apply_uniform_impl(
         const TypedFieldBase<T> & displacement, T lambda, T mu,
         T alpha, TypedFieldBase<T> & force, bool increment) const {
+    internal::check_stiffness_field_shapes<3>(
+        {&displacement, &force}, {});
+
 
         // Uniform Lamé scalars: no material field, so the only geometry comes
         // from the displacement/force collection. Mirrors apply_impl<3> minus
@@ -356,6 +361,8 @@ namespace muGrid {
 
         // The force field plays the role of the node field for geometry; the
         // displacement is the constant affine pattern folded into Gu, Vu.
+        internal::check_stiffness_field_shapes<3>(
+            {&force}, {&lambda, &mu});
         const auto info = internal::validate_stiffness_fields<3>(
             force.get_collection(), lambda.get_collection());
         const auto * node_global_fc = info.disp_fc;
@@ -412,6 +419,8 @@ namespace muGrid {
         // gather with the constant per-element vectors Gu, Vu replaced by the
         // diagonals of the element matrices G, V. The diagonal field plays the
         // role of the node (force) field.
+        internal::check_stiffness_field_shapes<3>(
+            {&diagonal}, {&lambda, &mu});
         const auto info = internal::validate_stiffness_fields<3>(
             diagonal.get_collection(), lambda.get_collection());
         const auto * node_global_fc = info.disp_fc;
@@ -474,6 +483,8 @@ namespace muGrid {
 
         // See the 2D counterpart: g_shear = aₑᵀ G bₑ, g_vol = aₑᵀ V bₑ over the
         // owned elements, per-pixel output on the material collection.
+        internal::check_stiffness_field_shapes<3>(
+            {&forward_disp, &costate_disp}, {&g_shear, &g_vol});
         const auto info = internal::validate_stiffness_fields<3>(
             forward_disp.get_collection(), g_shear.get_collection());
         const auto * disp_fc = info.disp_fc;
@@ -533,6 +544,8 @@ namespace muGrid {
         const TypedFieldBase<T> & lambda, const TypedFieldBase<T> & mu,
         const std::array<Real, 9> & E_macro) const {
 
+        internal::check_stiffness_field_shapes<3>(
+            {&displacement}, {&lambda, &mu});
         const auto info = internal::validate_stiffness_fields<3>(
             displacement.get_collection(), lambda.get_collection());
         const auto * disp_global_fc = info.disp_fc;

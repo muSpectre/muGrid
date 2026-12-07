@@ -332,6 +332,20 @@ namespace muGrid {
                 const auto & ghosts_right{fc.get_nb_ghosts_right()};
                 const auto interior{fc.get_nb_subdomain_grid_pts_without_ghosts()};
 
+                // The kernels hard-code the dof interleaving below. With
+                // one scalar per pixel the two layouts coincide.
+                const StorageOrder expected_order{
+                    device ? StorageOrder::StructureOfArrays
+                           : StorageOrder::ArrayOfStructures};
+                if (nb_dof > 1 and fc.get_storage_order() != expected_order) {
+                    std::stringstream err{};
+                    err << op << " was compiled for " << expected_order
+                        << " dof storage, but the " << names[side]
+                        << " collection stores its fields in "
+                        << fc.get_storage_order() << " order";
+                    throw RuntimeError{err.str()};
+                }
+
                 auto & side_info = info[side];
                 side_info.nb_dof = nb_dof;
                 // host: array of structures (dofs of a pixel adjacent);
