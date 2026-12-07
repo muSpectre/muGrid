@@ -41,6 +41,7 @@
 #include "memory/gpu_runtime.hh"
 #include "memory/device.hh"
 #include "mpi/mpi_counts.hh"
+#include "mpi/mpi_environment.hh"
 
 #include <algorithm>
 #include <cstdlib>
@@ -148,6 +149,18 @@ namespace muGrid {
 #ifdef WITH_MPI
     void Transpose::free_datatypes() {
         if (!types_initialized) {
+            return;
+        }
+        // An engine that outlives MPI (a Python object still alive when the
+        // interpreter exits, after muGrid's exit hook has finalized MPI)
+        // must not free its types: MPI_Type_free after MPI_Finalize aborts
+        // the run. MPI_Finalize has released them anyway.
+        if (!mpi_initialized() || mpi_finalized()) {
+            for (auto * types : {&send_types_fwd, &recv_types_fwd,
+                                 &send_types_bwd, &recv_types_bwd}) {
+                std::fill(types->begin(), types->end(), MPI_DATATYPE_NULL);
+            }
+            types_initialized = false;
             return;
         }
 
