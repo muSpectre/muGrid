@@ -10,6 +10,7 @@ run in-process, under mpirun or not.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -81,6 +82,34 @@ def test_world_starts_mpi_and_exit_stops_it():
         """
     )
     assert out == ["True", "True", "serialized", "1", "finalized", "True"]
+
+
+@needs_mpi
+@subprocess_ok
+@pytest.mark.skipif(shutil.which("mpiexec") is None, reason="needs mpiexec")
+def test_engine_alive_at_exit_does_not_abort():
+    """A distributed FFT engine still alive when the interpreter exits is
+    destroyed after muGrid's exit hook has finalised MPI. Its transposes
+    freed their MPI datatypes then, and MPI aborted the run (exit code 14,
+    "MPI_Type_free() was called after MPI_FINALIZE")."""
+    code = textwrap.dedent(
+        """
+        import muGrid
+        comm = muGrid.Communicator.world()
+        engine = muGrid.FFTEngine([8, 8], comm)
+        real = engine.real_space_field("real")
+        fourier = engine.fourier_space_field("fourier")
+        real.p[...] = 1.0
+        engine.fft(real, fourier)
+        print("done")
+        """
+    )
+    result = subprocess.run(
+        ["mpiexec", "-n", "2", "--oversubscribe", sys.executable, "-c", code],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["done", "done"]
 
 
 @needs_mpi
