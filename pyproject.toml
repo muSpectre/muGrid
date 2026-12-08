@@ -30,6 +30,7 @@ dependencies = [
 test = [
     "pytest",
     "pytest-cov",
+    # the reference of the L-BFGS and trust-region tests
     "NuMPI[test]>=0.7.3",
     "netCDF4",
     "mpi4py"  # not needed at runtime; the interop tests need it

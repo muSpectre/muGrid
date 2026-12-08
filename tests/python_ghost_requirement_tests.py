@@ -97,7 +97,7 @@ def test_collection_ghosts_dim_mismatch():
 
 
 def test_decomposition_from_operator(comm):
-    from NuMPI.Testing.Subdivision import suggest_subdivisions
+    from muGrid import suggest_subdivisions
 
     s = suggest_subdivisions(2, comm.size)
     laplace = muGrid.LaplaceOperator(2)

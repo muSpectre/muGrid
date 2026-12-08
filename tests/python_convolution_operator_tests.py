@@ -39,7 +39,7 @@ import unittest
 
 import numpy as np
 import pytest
-from NuMPI.Testing.Subdivision import suggest_subdivisions
+from muGrid import suggest_subdivisions
 
 import muGrid
 

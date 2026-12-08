@@ -34,6 +34,7 @@ covered by the terms of those libraries' licenses, the licensors of this
 Program grant you additional permission to convey the resulting work.
 """
 
+import math
 import os
 import pickle
 import sys
@@ -745,6 +746,52 @@ def _warn_if_serial_under_launcher():
 
 #: Former name of :class:`Communicator`
 CommunicatorWrapper = Communicator
+
+
+def suggest_subdivisions(nb_dims, nb_ranks):
+    """
+    Numbers of subdivisions per axis for a Cartesian decomposition over
+    `nb_ranks` processes, e.g. the `nb_subdivisions` of
+    :class:`CartesianDecomposition`.
+
+    The prime factors of `nb_ranks`, smallest first, go to the leading axes,
+    one each; the last axis takes the product of the remaining ones. Axes
+    without a factor get 1. The product is always `nb_ranks`.
+
+    Parameters
+    ----------
+    nb_dims : int
+        Number of spatial dimensions.
+    nb_ranks : int
+        Number of processes, e.g. ``comm.size``.
+
+    Returns
+    -------
+    list of int
+
+    Examples
+    --------
+    >>> suggest_subdivisions(2, 12)
+    [2, 6]
+    >>> suggest_subdivisions(3, 2)
+    [2, 1, 1]
+    """
+    nb_dims, nb_ranks = int(nb_dims), int(nb_ranks)
+    if nb_dims < 1 or nb_ranks < 1:
+        raise ValueError(
+            f"need nb_dims >= 1 and nb_ranks >= 1, got {nb_dims} and "
+            f"{nb_ranks}")
+    factors, remainder, divisor = [], nb_ranks, 2
+    while divisor * divisor <= remainder:
+        while remainder % divisor == 0:
+            factors.append(divisor)
+            remainder //= divisor
+        divisor += 1
+    if remainder > 1:
+        factors.append(remainder)
+    if len(factors) < nb_dims:
+        return factors + [1] * (nb_dims - len(factors))
+    return factors[:nb_dims - 1] + [math.prod(factors[nb_dims - 1:])]
 
 
 def parprint(*args, comm=None, **kwargs):

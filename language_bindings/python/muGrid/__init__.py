@@ -94,7 +94,11 @@ from .Field import Field, wrap_field  # noqa: F401, E402
 from .MemoryProfiler import memory_profile  # noqa: F401, E402
 
 # MPI communicator and parallel utilities
-from .Parallel import Communicator, parprint  # noqa: F401, E402
+from .Parallel import (  # noqa: F401, E402
+    Communicator,
+    parprint,
+    suggest_subdivisions,
+)
 
 # Import Python wrappers for main classes (these accept wrapped Field objects)
 from .Wrappers import (  # noqa: F401, E402, E305
