@@ -267,6 +267,10 @@ An mpi4py communicator is accepted too (`Communicator(MPI.COMM_WORLD)`), and
 otherwise.
 
 `muGrid.parprint(*args, comm=None, **kwargs)` prints on rank 0 only.
+`muGrid.suggest_subdivisions(nb_dims, nb_ranks)` splits the ranks over the
+axes for `CartesianDecomposition`: the prime factors of `nb_ranks`, smallest
+first, one per leading axis, and the rest on the last axis (`[2, 6]` for 12
+ranks in 2D).
 
 ## Operators
 

@@ -27,7 +27,7 @@ try:
 except ImportError:
     comm = muGrid.Communicator()
 
-from NuMPI.Testing.Subdivision import suggest_subdivisions
+from muGrid import suggest_subdivisions
 
 parser = argparse.ArgumentParser(
     prog="Poisson", description="Solve the Poisson equation"

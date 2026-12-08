@@ -3,14 +3,13 @@ import os
 import numpy as np
 import pytest
 from conftest import (
+    assert_all_allclose,
     create_device,
     get_array_module,
     get_test_devices,
     skip_if_gpu_unavailable,
 )
-from NuMPI import MPI
-from NuMPI.Testing.Assertions import assert_all_allclose
-from NuMPI.Testing.Subdivision import suggest_subdivisions
+from muGrid import suggest_subdivisions
 
 import muGrid
 from muGrid import GlobalFieldCollection
@@ -184,14 +183,14 @@ def test_field_accessors(comm, nb_grid_pts=(128, 128)):
     xg, yg = decomposition.coordsg
     field.pg[...] = xg + 100 * yg
 
-    assert_all_allclose(MPI.COMM_WORLD, field.pg[..., 1:-1, 1:-1], field.p)
-    assert_all_allclose(MPI.COMM_WORLD, field.sg[..., 1:-1, 1:-1], field.s)
+    assert_all_allclose(comm, field.pg[..., 1:-1, 1:-1], field.p)
+    assert_all_allclose(comm, field.sg[..., 1:-1, 1:-1], field.s)
 
     # Test in-place assignment
     field.pg[...] = np.random.random(field.pg.shape)
 
-    assert_all_allclose(MPI.COMM_WORLD, field.pg[..., 1:-1, 1:-1], field.p)
-    assert_all_allclose(MPI.COMM_WORLD, field.sg[..., 1:-1, 1:-1], field.s)
+    assert_all_allclose(comm, field.pg[..., 1:-1, 1:-1], field.p)
+    assert_all_allclose(comm, field.sg[..., 1:-1, 1:-1], field.s)
 
 
 @pytest.mark.skipif(not HAS_MUGRID_NETCDF, reason="muGrid built without NetCDF support")

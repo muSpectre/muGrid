@@ -50,7 +50,7 @@ try:
 except ImportError:
     comm = muGrid.Communicator()
 
-from NuMPI.Testing.Subdivision import suggest_subdivisions
+from muGrid import suggest_subdivisions
 
 # Voigt notation mappings
 # 2D: [xx, yy, xy] -> indices 0, 1, 2
@@ -490,7 +490,7 @@ quad_weights = np.array(gradient_op.quadrature_weights)
 # solver fields (below), so the fast fused matvec runs together with the
 # preconditioner.
 
-# Determine MPI decomposition using NuMPI's suggest_subdivisions
+# Determine the MPI decomposition
 s = suggest_subdivisions(dim, comm.size)
 
 # The hybrid preconditioner needs the same slab the FFT engine picks: every axis

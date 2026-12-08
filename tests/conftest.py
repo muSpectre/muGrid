@@ -121,6 +121,22 @@ def get_array_module(device):
     return np
 
 
+def assert_all_allclose(comm, actual, desired, **kwargs):
+    """``numpy.testing.assert_allclose`` on every rank of `comm`, failing on
+    all ranks if it fails on one: a rank that failed alone would leave the
+    others waiting in the collective calls of the next test."""
+    import numpy as np
+
+    error = None
+    try:
+        np.testing.assert_allclose(actual, desired, **kwargs)
+    except AssertionError as exc:
+        error = exc
+    if comm.sum(int(error is not None)) > 0:
+        raise error if error is not None else AssertionError(
+            "assert_allclose failed on another rank")
+
+
 # =============================================================================
 # Fixtures
 # =============================================================================

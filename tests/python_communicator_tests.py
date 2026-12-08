@@ -225,6 +225,24 @@ def test_reduction_object_nuMPI_compatible():
     assert float(red.mean(a)) == a.mean()
 
 
+@pytest.mark.parametrize("nb_dims,nb_ranks,expected", [
+    (1, 1, [1]), (2, 1, [1, 1]), (3, 2, [2, 1, 1]), (2, 4, [2, 2]),
+    (2, 12, [2, 6]), (3, 12, [2, 2, 3]), (3, 64, [2, 2, 16]),
+    (2, 7, [7, 1]), (3, 30, [2, 3, 5]),
+])
+def test_suggest_subdivisions(nb_dims, nb_ranks, expected):
+    # Prime factors, smallest first, one per leading axis; the last axis
+    # takes the rest. The same splits as NuMPI's suggest_subdivisions.
+    assert muGrid.suggest_subdivisions(nb_dims, nb_ranks) == expected
+
+
+def test_suggest_subdivisions_rejects_nonpositive():
+    with pytest.raises(ValueError):
+        muGrid.suggest_subdivisions(0, 4)
+    with pytest.raises(ValueError):
+        muGrid.suggest_subdivisions(2, 0)
+
+
 def test_reduce_gpu_matches_numpy():
     # Acceptance tests 1/3/5 (GPU): same results as numpy on a CuPy input,
     # handled without CUDA-aware MPI in the serial case. Skips cleanly when

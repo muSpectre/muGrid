@@ -34,7 +34,7 @@ Program grant you additional permission to convey the resulting work.
 
 import numpy as np
 import pytest
-from NuMPI.Testing.Subdivision import suggest_subdivisions
+from muGrid import suggest_subdivisions
 
 import muGrid
 from muGrid import wrap_field

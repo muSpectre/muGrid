@@ -117,7 +117,7 @@ def _power_of_two_subdivisions(dim, nb_ranks):
 
     The nesting precondition needs every subdivision count to divide the
     subdomain extent at every level, which power-of-two grids guarantee only
-    for power-of-two rank counts. `NuMPI.suggest_subdivisions` does not
+    for power-of-two rank counts. `muGrid.suggest_subdivisions` does not
     promise that (12 ranks gives [2, 2, 3]).
     """
     if nb_ranks & (nb_ranks - 1) != 0:
