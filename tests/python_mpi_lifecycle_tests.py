@@ -104,9 +104,13 @@ def test_engine_alive_at_exit_does_not_abort():
         print("done")
         """
     )
+    # MPI_Init, called by an earlier test of this process, exports variables
+    # of its own job (OMPI_*, PMIX_*) into the C environment, which a child
+    # inherits; Open MPI 4's mpiexec then exits with code 1 and no message.
+    # os.environ is Python's copy from interpreter start and has none of them.
     result = subprocess.run(
         ["mpiexec", "-n", "2", "--oversubscribe", sys.executable, "-c", code],
-        capture_output=True, text=True, timeout=120,
+        capture_output=True, text=True, timeout=120, env=dict(os.environ),
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.split() == ["done", "done"]
