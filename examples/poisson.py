@@ -125,6 +125,18 @@ else:
 
 device = _devices[args.device]
 
+if args.device != "cpu":
+    # Make muGrid the single owner of device memory, as homogenization.py
+    # does: CuPy's arrays then come from muGrid's allocator and are part of
+    # the peak device memory reported below.
+    muGrid.route_cupy_through_mugrid()
+
+# A run that reports JSON records its allocations: its peak device memory is
+# a result.
+if args.json or args.json_out:
+    muGrid.memory_profiler.reset()
+    muGrid.memory_profiler.enable()
+
 dim = len(args.nb_grid_pts)
 if dim not in (2, 3):
     raise ValueError("Only 2D and 3D grids are supported")
@@ -368,6 +380,9 @@ report_estimates = args.preconditioner == "none"
 if args.json or args.json_out:
     # JSON output (convert numpy types to Python types for JSON serialization)
     # Timer's to_dict() includes PAPI data when available
+    import benchmark_db
+
+    peak_memory = benchmark_db.peak_memory_bytes(comm)
     results = {
         "config": {
             "nb_grid_pts": [int(x) for x in args.nb_grid_pts],
@@ -403,6 +418,12 @@ if args.json or args.json_out:
                 if report_estimates
                 else {}
             ),
+            # Peak memory, summed over the ranks. Host: resident set size.
+            # Device: what muGrid's allocator handed out, CuPy's arrays
+            # included (null on the CPU).
+            "peak_host_memory_bytes": peak_memory["host"],
+            "peak_device_memory_bytes": (
+                peak_memory["device"] if device.is_device else None),
             "apply_time_seconds": float(apply_time),
             "apply_MLUPS": float(apply_lups / 1e6),
             "apply_throughput_GBps": float(apply_throughput / 1e9),

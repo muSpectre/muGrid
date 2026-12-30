@@ -109,7 +109,7 @@ def run(device, n, maxiter, nranks=1, precision="double"):
     r, c = d["results"], d["config"]
     return dict(npts=c["nb_grid_pts_total"], iters=r["total_cg_iterations"],
                 secs=r["total_time_seconds"],
-                gbps=r.get("memory_throughput_GBps"))
+                gbps=r.get("memory_throughput_GBps"), **db.memory_metrics(r))
 
 
 def _point_fields(key, device, nranks, n, args):
@@ -191,7 +191,8 @@ def collect(args, prov):
                 continue
             rows.append({**base, "npts": r["npts"], "status": "ok",
                          "iters": r["iters"], "secs": r["secs"],
-                         "gbps": r["gbps"]})
+                         "gbps": r["gbps"],
+                         **db.memory_columns(r)})
             sys.stderr.write(f"  {label} {n}^3 ({r['npts']} pts): "
                              f"{r['secs']:.3f} s, {r['iters']} it, "
                              f"{r['gbps']:.1f} GB/s{tag}\n")

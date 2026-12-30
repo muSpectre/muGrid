@@ -233,13 +233,15 @@ include(Coverage)
 include(FetchContent)
 
 # Find or fetch Eigen3
-find_package(Eigen3 5.0.1 QUIET)
+# Version of Eigen that is required, and fetched if it is not installed
+set(MUGRID_EIGEN_FETCH_VERSION 5.0.1)
+find_package(Eigen3 ${MUGRID_EIGEN_FETCH_VERSION} QUIET)
 if(NOT Eigen3_FOUND)
     message(STATUS "Eigen3 not found, fetching from GitLab...")
     FetchContent_Declare(
         eigen
         GIT_REPOSITORY https://gitlab.com/libeigen/eigen.git
-        GIT_TAG 5.0.1
+        GIT_TAG ${MUGRID_EIGEN_FETCH_VERSION}
         GIT_SHALLOW TRUE
     )
     # Disable Eigen's tests and examples to avoid polluting our test suite
@@ -365,7 +367,7 @@ message(STATUS "  Version        : ${MUGRID_VERSION_STRING}")
 
 # Eigen version
 if(MUGRID_EIGEN_FROM_FETCHCONTENT)
-    message(STATUS "  Eigen          : 5.0.1 (fetched)")
+    message(STATUS "  Eigen          : ${MUGRID_EIGEN_FETCH_VERSION} (fetched)")
 elseif(TARGET Eigen3::Eigen)
     get_target_property(_eigen_version Eigen3::Eigen INTERFACE_EIGEN_VERSION)
     if(_eigen_version)
@@ -451,6 +453,29 @@ message(STATUS "  Coverage       : ${MUGRID_ENABLE_COVERAGE}")
 message(STATUS "--------------------")
 
 # Add subdirectories
+# How the library is built, for version::build_info(): substituted into
+# src/libmugrid/version.cc.skeleton
+set(MUGRID_BUILD_COMPILER
+    "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+set(MUGRID_BUILD_TYPE "${CMAKE_BUILD_TYPE}")
+set(MUGRID_BUILD_GPU_RUNTIME "")
+if(MUGRID_ENABLE_CUDA)
+    set(MUGRID_BUILD_GPU_RUNTIME "CUDA ${CUDAToolkit_VERSION}")
+elseif(MUGRID_ENABLE_HIP)
+    if(hip_VERSION)
+        set(MUGRID_BUILD_GPU_RUNTIME "ROCm/HIP ${hip_VERSION}")
+    elseif(HIP_VERSION)
+        set(MUGRID_BUILD_GPU_RUNTIME "ROCm/HIP ${HIP_VERSION}")
+    else()
+        set(MUGRID_BUILD_GPU_RUNTIME
+            "ROCm/HIP ${CMAKE_HIP_COMPILER_VERSION}")
+    endif()
+endif()
+set(MUGRID_BUILD_EIGEN "${Eigen3_VERSION}")
+if(MUGRID_EIGEN_FROM_FETCHCONTENT)
+    set(MUGRID_BUILD_EIGEN "${MUGRID_EIGEN_FETCH_VERSION}")
+endif()
+
 add_subdirectory(src)
 
 if(MUGRID_ENABLE_PYTHON)

@@ -61,7 +61,8 @@ void add_version(py::module & mod) {
     version.def("info", &muGrid::version::info)
         .def("hash", &muGrid::version::hash)
         .def("description", &muGrid::version::description)
-        .def("is_dirty", &muGrid::version::is_dirty);
+        .def("is_dirty", &muGrid::version::is_dirty)
+        .def("build_info", &muGrid::version::build_info);
 }
 
 void add_enums(py::module & mod) {

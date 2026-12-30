@@ -21,6 +21,13 @@ Provenance (same for every row of one run):
   dirty      1 if the working tree had uncommitted changes, else 0
   cpu        CPU model + logical core count
   gpu        GPU description (or "none")
+  compiler   C++ compiler and version muGrid was built with
+  build_type CMake build type of that build
+  mpi        MPI library and version (or "none")
+  gpu_runtime  GPU toolkit and version, e.g. "CUDA 12.6.85" (or "none")
+  libraries  versions of Eigen, NumPy and CuPy
+  nodes      number of nodes of the job (1 outside a batch system)
+  (the six above are blank in rows of runs that predate them)
 Identity of the data point:
   benchmark  e.g. "homogenization", "homogenization_preconditioner", "poisson"
   study      sub-plot within a benchmark, e.g. "time_vs_size", "mpi_scaling",
@@ -32,6 +39,9 @@ Run parameters:
   (`precision` is "double"/"single"; a blank cell reads as "double")
 Results:
   iters secs gbps E setup_secs prec_precision
+  host_mem_gb    peak resident memory, summed over the ranks, in GB (1e9 bytes)
+  device_mem_gb  peak GPU memory handed out by muGrid, summed over the ranks,
+                 in GB; blank for a run on the CPU
 Unused columns for a given row are left blank.
 """
 
@@ -43,6 +53,7 @@ import os
 import platform
 import re
 import subprocess
+import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
@@ -68,7 +79,20 @@ FIELDS = [
     # material identifier of a study whose material is not the default
     # inclusion (e.g. the phase field: geometry, interface width, contrast)
     "material",
+    # build and job provenance (see BUILD_FIELDS)
+    "compiler", "build_type", "mpi", "gpu_runtime", "libraries", "nodes",
+    # peak memory in GB, summed over the ranks
+    "host_mem_gb", "device_mem_gb",
 ]
+
+# Provenance of the muGrid build and of the job, recorded with every run since
+# the columns exist. Results are comparable only between runs that agree here.
+BUILD_FIELDS = ["compiler", "build_type", "mpi", "gpu_runtime", "libraries",
+                "nodes"]
+
+# Everything that is the same for all rows of one run
+PROVENANCE_FIELDS = ["timestamp", "version", "commit", "dirty", "cpu",
+                     "gpu"] + BUILD_FIELDS
 
 
 # --------------------------------------------------------------------------- #
@@ -188,6 +212,70 @@ def now_iso():
     return datetime.datetime.now().isoformat(timespec="seconds")
 
 
+# Run in a child interpreter, as the data points are: the driver itself then
+# never loads muGrid (or a GPU runtime, or MPI) into the process that
+# launches them.
+_BUILD_QUERY = """
+import json
+from importlib import metadata
+
+import muGrid
+
+info = muGrid.build_info()
+libraries = []
+if info.get("eigen"):
+    libraries.append("Eigen " + info["eigen"])
+for dist in sorted(metadata.distributions(),
+                   key=lambda d: (d.metadata["Name"] or "").lower()):
+    name = (dist.metadata["Name"] or "").lower()
+    if name == "numpy":
+        libraries.append("NumPy " + dist.version)
+    elif name.startswith("cupy"):
+        libraries.append(f"CuPy {dist.version} ({name})")
+info["libraries"] = "; ".join(libraries)
+print("MUGRID_BUILD_INFO " + json.dumps(info))
+"""
+
+
+def job_nodes():
+    """Number of nodes of the batch job this process runs in (1 outside one)."""
+    for var in ("SLURM_JOB_NUM_NODES", "SLURM_NNODES"):
+        try:
+            return max(int(os.environ[var]), 1)
+        except (KeyError, ValueError):
+            pass
+    return 1
+
+
+def build_metadata():
+    """The BUILD_FIELDS of the muGrid that the data points will import.
+
+    A value that does not apply reads "none" (`mpi` of a build without MPI,
+    `gpu_runtime` of one without GPU support). If muGrid cannot be imported
+    or does not report how it was built, the build fields are left blank,
+    like those of a run that predates them.
+    """
+    meta = {key: "" for key in BUILD_FIELDS}
+    meta["nodes"] = job_nodes()
+    try:
+        out = subprocess.run([sys.executable, "-c", _BUILD_QUERY],
+                             capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError):
+        return meta
+    for line in out.stdout.splitlines():
+        if line.startswith("MUGRID_BUILD_INFO "):
+            try:
+                info = json.loads(line.split(" ", 1)[1])
+            except ValueError:
+                return meta
+            meta["compiler"] = info.get("compiler", "")
+            meta["build_type"] = info.get("build_type", "")
+            meta["mpi"] = info.get("mpi") or "none"
+            meta["gpu_runtime"] = info.get("gpu_runtime") or "none"
+            meta["libraries"] = info.get("libraries", "")
+    return meta
+
+
 def run_provenance(timestamp=None):
     """Provenance fields shared by every row of one run (captured once)."""
     gpu, _ = detect_gpu()
@@ -198,7 +286,64 @@ def run_provenance(timestamp=None):
         "dirty": git_dirty(),
         "cpu": detect_cpu(),
         "gpu": gpu,
+        **build_metadata(),
     }
+
+
+# --------------------------------------------------------------------------- #
+# Peak memory of a data point
+# --------------------------------------------------------------------------- #
+def peak_memory_bytes(comm=None):
+    """Peak memory of the calling run: ``{"host": bytes, "device": bytes}``.
+
+    Called by an example at the end of its run, on every rank. `host` is the
+    peak resident set size of the process, i.e. everything it holds in host
+    memory, not only muGrid's fields. `device` is the peak of what muGrid's
+    device allocator has handed out, read from the allocation profiler: it is
+    None unless the profiler was recording (``muGrid.memory_profiler``), and
+    it covers CuPy's arrays only if CuPy allocates through muGrid
+    (``muGrid.route_cupy_through_mugrid``). With `comm`, both are summed over
+    the ranks.
+    """
+    import resource
+
+    import muGrid
+
+    host = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if sys.platform != "darwin":  # kilobytes on Linux, bytes on macOS
+        host *= 1024
+    device = None
+    if muGrid.memory_profiler.is_enabled():
+        pools = muGrid.memory_profiler.report()["pools"]
+        device = sum(pool["peak_bytes"] for name, pool in pools.items()
+                     if name != "host")
+    if comm is not None:
+        host = comm.sum(host)
+        if device is not None:
+            device = comm.sum(device)
+    return {"host": int(host), "device": None if device is None else int(device)}
+
+
+def memory_metrics(results):
+    """Memory columns of a data point from an example's JSON `results`.
+
+    Gigabytes (1e9 bytes, as `gbps`). A run on the CPU has no device memory;
+    its `device_mem_gb` is left out, i.e. blank in the database.
+    """
+    metrics = {}
+    host = results.get("peak_host_memory_bytes")
+    device = results.get("peak_device_memory_bytes")
+    if host is not None:
+        metrics["host_mem_gb"] = host / 1e9
+    if device:
+        metrics["device_mem_gb"] = device / 1e9
+    return metrics
+
+
+def memory_columns(result):
+    """The memory columns present in a data point's result dict."""
+    return {key: result[key] for key in ("host_mem_gb", "device_mem_gb")
+            if result.get(key) is not None}
 
 
 # --------------------------------------------------------------------------- #
@@ -277,15 +422,15 @@ def render_configs(rows, study):
 # --------------------------------------------------------------------------- #
 # Page rendering: provenance and commands
 # --------------------------------------------------------------------------- #
-# Metadata every reported benchmark result should state but that the database
-# does not record. The pages flag each of them with a TODO marker so a reader
-# (and a future schema change) can see what is missing.
-UNRECORDED_METADATA = [
-    ("Compiler", "compiler and version"),
-    ("Libraries", "key library versions (FFT backend, Eigen, pybind11, NumPy)"),
-    ("MPI", "MPI implementation and version"),
-    ("GPU runtime", "CUDA/ROCm version"),
-    ("Nodes", "node count and ranks per node"),
+# Build and job metadata every reported benchmark result should state:
+# (heading, database column, description). Runs that predate the columns have
+# blank cells; the pages flag those with a TODO marker.
+RUN_METADATA = [
+    ("Compiler", "compiler", "compiler and version"),
+    ("Libraries", "libraries", "key library versions (Eigen, NumPy, CuPy)"),
+    ("MPI", "mpi", "MPI implementation and version"),
+    ("GPU runtime", "gpu_runtime", "CUDA/ROCm version"),
+    ("Nodes", "nodes", "node count"),
 ]
 
 
@@ -314,8 +459,8 @@ def provenance_markdown(rows, study_titles=None):
     """Markdown block per measurement run (rows sharing one `timestamp`).
 
     Lists the run date, the studies and precisions it contributes to the page,
-    the code version, the CPU/GPU recorded with the run, and a TODO marker for
-    every metadata field the database does not record (`UNRECORDED_METADATA`).
+    the code version, the CPU/GPU recorded with the run, and the build and job
+    metadata of `RUN_METADATA` -- a TODO marker where a run predates them.
     `study_titles` maps study keys to the headings used on the page.
     """
     study_titles = study_titles or {}
@@ -340,9 +485,15 @@ def provenance_markdown(rows, study_titles=None):
         lines.append(f"    - **Code version:** {_code_version(r0)}")
         lines.append(f"    - **CPU:** {r0.get('cpu') or 'not recorded'}")
         lines.append(f"    - **GPU:** {r0.get('gpu') or 'not recorded'}")
-        for label, field in UNRECORDED_METADATA:
-            lines.append(f"    - **{label}:** not recorded "
-                         f"{todo_metadata(field)}")
+        for label, key, field in RUN_METADATA:
+            value = r0.get(key)
+            if value in (None, ""):
+                lines.append(f"    - **{label}:** not recorded "
+                             f"{todo_metadata(field)}")
+                continue
+            if key == "compiler" and r0.get("build_type"):
+                value = f"{value} ({r0['build_type']} build)"
+            lines.append(f"    - **{label}:** {value}")
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 
@@ -417,7 +568,8 @@ def load(path=DB_PATH):
     if not os.path.exists(path):
         return []
     numeric = {"dirty", "nranks", "dim", "n", "npts", "maxiter", "tol",
-               "iters", "secs", "gbps", "E", "setup_secs"}
+               "iters", "secs", "gbps", "E", "setup_secs", "nodes",
+               "host_mem_gb", "device_mem_gb"}
     rows = []
     with open(path, newline="") as fh:
         for r in csv.DictReader(fh):
@@ -606,6 +758,7 @@ def cached_point(fields, prov, runner, cache_dir=CACHE_DIR, force=False):
             "version": prov.get("version"),
             "cpu": prov.get("cpu"),
             "gpu": prov.get("gpu"),
+            "build": {key: prov.get(key, "") for key in BUILD_FIELDS},
             "measured_at": now_iso(),
             "result": result,
         }, cache_dir)
@@ -638,7 +791,7 @@ def cache_rows(benchmark, studies, prov, cache_dir=CACHE_DIR):
             f = rec.get("fields", {})
             row = {"timestamp": prov["timestamp"], "version": rec.get("version"),
                    "commit": rec.get("commit"), "dirty": 0, "cpu": rec.get("cpu"),
-                   "gpu": rec.get("gpu"), **f}
+                   "gpu": rec.get("gpu"), **rec.get("build", {}), **f}
             if f.get("n") is not None and f.get("dim") is not None:
                 row["npts"] = int(f["n"]) ** int(f["dim"])
             res = rec.get("result")

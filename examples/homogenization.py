@@ -438,8 +438,9 @@ else:
     # the device budget.
     muGrid.route_cupy_through_mugrid()
 
-# Start recording muGrid Field allocations before anything is allocated.
-if args.profile_memory:
+# Start recording muGrid Field allocations before anything is allocated. A
+# run that reports JSON records them too: its peak device memory is a result.
+if args.profile_memory or args.json or args.json_out:
     muGrid.memory_profiler.reset()
     muGrid.memory_profiler.enable()
 
@@ -1506,6 +1507,9 @@ E_eff_approx = C_eff[0, 0] * (1 - nu**2)
 if args.json or args.json_out:
     # JSON output
     # Timer's to_dict() includes PAPI data when available
+    import benchmark_db
+
+    peak_memory = benchmark_db.peak_memory_bytes(comm)
     results = {
         "config": {
             "nb_grid_pts": [int(x) for x in args.nb_grid_pts],
@@ -1548,6 +1552,12 @@ if args.json or args.json_out:
             "bytes_per_call": int(bytes_per_call),
             "total_bytes": int(total_bytes),
             "memory_throughput_GBps": float(memory_throughput / 1e9),
+            # Peak memory, summed over the ranks. Host: resident set size.
+            # Device: what muGrid's allocator handed out, CuPy's arrays
+            # included (null on the CPU).
+            "peak_host_memory_bytes": peak_memory["host"],
+            "peak_device_memory_bytes": (
+                peak_memory["device"] if device.is_device else None),
             "flops_per_call_estimated": int(flops_per_call),
             "total_flops_estimated": int(total_flops),
             "flops_rate_GFLOPs_estimated": float(flops_rate / 1e9),

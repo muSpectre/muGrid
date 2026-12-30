@@ -87,7 +87,7 @@ def run(device, n, maxiter):
     return dict(npts=c["nb_grid_pts_total"], iters=r["iterations"],
                 secs=r["total_time_seconds"],
                 gbps=r.get("memory_throughput_GBps"),
-                converged=r.get("converged", True))
+                converged=r.get("converged", True), **db.memory_metrics(r))
 
 
 def _configs(want_gpu):
@@ -152,7 +152,8 @@ def collect(args, prov):
             conv = "" if r.get("converged", True) else "  [did NOT converge]"
             rows.append({**base, "npts": r["npts"], "status": "ok",
                          "iters": r["iters"], "secs": r["secs"],
-                         "gbps": r["gbps"]})
+                         "gbps": r["gbps"],
+                         **db.memory_columns(r)})
             sys.stderr.write(f"  {label} {n}^3 ({r['npts']} pts): "
                              f"{r['secs']:.3f} s, {r['iters']} it{conv}{tag}\n")
     return rows

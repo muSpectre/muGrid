@@ -292,6 +292,43 @@ def version_string(communicator=None, device=None):
     return f"muGrid {__version__} ({'; '.join(parts)})"
 
 
+def build_info():
+    """Return how this muGrid was built and what it runs with, as a dict.
+
+    Benchmark results are only comparable between runs that agree in these
+    values, so the benchmark database stores them with every measurement.
+    The keys are
+
+    ``version``
+        the muGrid version (``git describe``)
+    ``compiler``
+        identification and version of the C++ compiler
+    ``build_type``
+        the CMake build type, e.g. ``Release``
+    ``gpu_runtime``
+        GPU toolkit and version, e.g. ``CUDA 12.6.85``; empty without GPU
+        support
+    ``eigen``
+        the version of Eigen
+    ``mpi``
+        the MPI library, e.g. ``Open MPI v4.1.6``; empty without MPI
+    ``netcdf``
+        NetCDF backend and version; empty without NetCDF
+
+    A value is an empty string where it does not apply or could not be
+    determined. Calling this function does not start MPI.
+    """
+    info = {"version": __version__}
+    info.update(_muGrid.version.build_info())
+    # The library reports e.g. "Open MPI v4.1.6, package: ..., ident: ...";
+    # the part before the first comma or line break names it
+    mpi = mpi_library_version() if has_mpi else ""
+    info["mpi"] = mpi.replace("\n", ",").split(",")[0].strip()
+    info["netcdf"] = (f"{netcdf_backend} {netcdf_version.split()[0]}"
+                      if has_netcdf else "")
+    return info
+
+
 # Define public API
 __all__ = [
     # Feature flags
@@ -303,6 +340,7 @@ __all__ = [
     "netcdf_backend",
     "netcdf_version",
     "version_string",
+    "build_info",
     "finalize_mpi",
     "mpi_initialized",
     "mpi_thread_level",
