@@ -42,7 +42,8 @@
 
 namespace muGrid {
 
-  BOOST_AUTO_TEST_SUITE(mapped_fields);
+  TEST_SUITE_BEGIN("mapped_fields");
+  namespace mapped_fields {
 
   struct InitialiserBase {
     constexpr static Dim_t DimS{twoD};
@@ -81,7 +82,7 @@ namespace muGrid {
   };
 
   /* ---------------------------------------------------------------------- */
-  BOOST_FIXTURE_TEST_CASE(access_and_iteration_test, MappedFieldFixture) {
+  TEST_CASE_FIXTURE(MappedFieldFixture, "access_and_iteration_test") {
     for (auto && iterate : this->mapped_t2) {
       iterate.setRandom();
     }
@@ -93,14 +94,14 @@ namespace muGrid {
     for (auto && tup : akantu::zip(this->mapped_matrix, this->mapped_array)) {
       const auto & matrix{std::get<0>(tup)};
       const auto & array{std::get<1>(tup)};
-      BOOST_CHECK_EQUAL((matrix - array.matrix()).norm(), 0);
+      CHECK_EQ((matrix - array.matrix()).norm(), 0);
     }
 
-    BOOST_CHECK_EQUAL(
-        (this->mapped_array[4].matrix() - this->mapped_matrix[4]).norm(), 0);
+    CHECK_EQ(
+(this->mapped_array[4].matrix() - this->mapped_matrix[4]).norm(), 0);
   }
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(DynamicMappedField) {
+  TEST_CASE("DynamicMappedField") {
     constexpr Dim_t NbQuad{3};
     constexpr Dim_t NbRow{4};
     constexpr Dim_t NbCol{5};
@@ -117,9 +118,9 @@ namespace muGrid {
     Mapped_t mapped_field{"name",          NbRow,      NbCol,
                           IterUnit::SubPt, collection, division_tag};
 
-    BOOST_CHECK_THROW(Mapped_t("name", NbRow, NbCol, IterUnit::Pixel,
-                               collection, division_tag),
-                      FieldCollectionError);
+    CHECK_THROWS_AS(Mapped_t("name", NbRow, NbCol, IterUnit::Pixel,
+                             collection, division_tag),
+                    FieldCollectionError);
 
     MatrixFieldMap<Real, Mapping::Const, NbRow, NbCol, IterUnit::SubPt>
         static_map(mapped_field.get_field());
@@ -133,18 +134,18 @@ namespace muGrid {
 
     // failure in making dynamically sized MappedField object from an
     // existing field with wrong nb_rows
-    BOOST_CHECK_THROW(Mapped_t(existing_field, 3 * NbRow, IterUnit::SubPt),
-                      RuntimeError);
+    CHECK_THROWS_AS(Mapped_t(existing_field, 3 * NbRow, IterUnit::SubPt),
+                    RuntimeError);
 
-    BOOST_CHECK_THROW(Mapped_t(existing_field, 2 * NbRow, IterUnit::SubPt),
-                      RuntimeError);
+    CHECK_THROWS_AS(Mapped_t(existing_field, 2 * NbRow, IterUnit::SubPt),
+                    RuntimeError);
 
     for (auto && tup : akantu::zip(mapped_field.get_map(), static_map)) {
       auto & dyn{std::get<0>(tup)};
       auto & stat{std::get<1>(tup)};
       dyn.setRandom();
       const Real error{(dyn - stat).norm()};
-      BOOST_CHECK_EQUAL(error, 0);
+      CHECK_EQ(error, 0);
     }
   }
 
@@ -194,16 +195,15 @@ namespace muGrid {
   template <ValidityDomain Validity>
   constexpr Dim_t FieldFixture<Validity>::SDim;
 
-  using field_fixtures = boost::mpl::list<FieldFixture<ValidityDomain::Local>,
+  using field_fixtures = std::tuple<FieldFixture<ValidityDomain::Local>,
                                           FieldFixture<ValidityDomain::Global>>;
 
   /* ---------------------------------------------------------------------- */
-  BOOST_FIXTURE_TEST_CASE(size_check_global,
-                          FieldFixture<ValidityDomain::Global>) {
+  TEST_CASE_FIXTURE(FieldFixture<ValidityDomain::Global>, "size_check_global") {
     // check that fields are initialised with empty vector
-    BOOST_CHECK_EQUAL(tensor_field.get_field().get_nb_entries(), Unknown);
-    BOOST_CHECK_EQUAL(dynamic_field1.get_nb_entries(), Unknown);
-    BOOST_CHECK_EQUAL(dynamic_field2.get_nb_entries(), Unknown);
+    CHECK_EQ(tensor_field.get_field().get_nb_entries(), Unknown);
+    CHECK_EQ(dynamic_field1.get_nb_entries(), Unknown);
+    CHECK_EQ(dynamic_field2.get_nb_entries(), Unknown);
 
     // check that returned size is correct
     Index_t len{2};
@@ -211,18 +211,17 @@ namespace muGrid {
     fc.initialise(sizes, sizes, {});
 
     auto nb_pixels{CcoordOps::get_size(sizes)};
-    BOOST_CHECK_EQUAL(tensor_field.get_field().get_nb_entries(), nb_pixels);
-    BOOST_CHECK_EQUAL(dynamic_field1.get_nb_entries(), nb_pixels);
-    BOOST_CHECK_EQUAL(dynamic_field2.get_nb_entries(), nb_pixels);
+    CHECK_EQ(tensor_field.get_field().get_nb_entries(), nb_pixels);
+    CHECK_EQ(dynamic_field1.get_nb_entries(), nb_pixels);
+    CHECK_EQ(dynamic_field2.get_nb_entries(), nb_pixels);
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_FIXTURE_TEST_CASE(size_check_local,
-                          FieldFixture<ValidityDomain::Local>) {
+  TEST_CASE_FIXTURE(FieldFixture<ValidityDomain::Local>, "size_check_local") {
     // check that fields are initialised with empty vector
-    BOOST_CHECK_EQUAL(tensor_field.get_field().get_nb_entries(), Unknown);
-    BOOST_CHECK_EQUAL(dynamic_field1.get_nb_entries(), Unknown);
-    BOOST_CHECK_EQUAL(dynamic_field2.get_nb_entries(), Unknown);
+    CHECK_EQ(tensor_field.get_field().get_nb_entries(), Unknown);
+    CHECK_EQ(dynamic_field1.get_nb_entries(), Unknown);
+    CHECK_EQ(dynamic_field2.get_nb_entries(), Unknown);
 
     // check that returned size is correct
     Index_t nb_pixels{3};
@@ -237,12 +236,12 @@ namespace muGrid {
     for (Index_t i{0}; i < nb_pixels; ++i) {
       tensor_field.get_field().push_back(new_elem);
       dynamic_field1.push_back(new_elem);
-      BOOST_CHECK_THROW(dynamic_field1.push_back(wrong_elem), FieldError);
-      BOOST_CHECK_THROW(dynamic_field2.push_back(new_elem), FieldError);
+      CHECK_THROWS_AS(dynamic_field1.push_back(wrong_elem), FieldError);
+      CHECK_THROWS_AS(dynamic_field2.push_back(new_elem), FieldError);
     }
-    BOOST_CHECK_EQUAL(tensor_field.get_field().get_nb_entries(), Unknown);
-    BOOST_CHECK_EQUAL(dynamic_field1.get_nb_entries(), Unknown);
-    BOOST_CHECK_EQUAL(dynamic_field2.get_nb_entries(), Unknown);
+    CHECK_EQ(tensor_field.get_field().get_nb_entries(), Unknown);
+    CHECK_EQ(dynamic_field1.get_nb_entries(), Unknown);
+    CHECK_EQ(dynamic_field2.get_nb_entries(), Unknown);
 
     for (Index_t i{0}; i < nb_pixels; ++i) {
       fc.add_pixel(i);
@@ -250,19 +249,20 @@ namespace muGrid {
 
     fc.initialise();
 
-    BOOST_CHECK_EQUAL(tensor_field.get_field().get_nb_entries(), nb_pixels);
-    BOOST_CHECK_EQUAL(dynamic_field1.get_nb_entries(), nb_pixels);
-    BOOST_CHECK_EQUAL(dynamic_field2.get_nb_entries(), nb_pixels);
+    CHECK_EQ(tensor_field.get_field().get_nb_entries(), nb_pixels);
+    CHECK_EQ(dynamic_field1.get_nb_entries(), nb_pixels);
+    CHECK_EQ(dynamic_field2.get_nb_entries(), nb_pixels);
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_FIXTURE_TEST_CASE(mapped_fields_subdivision, SubDivisionFixture) {
+  TEST_CASE_FIXTURE(SubDivisionFixture, "mapped_fields_subdivision") {
     MappedArrayField<Real, Mapping::Mut, NbComponent, 1, IterUnit::Pixel> pixel{
         "pixel", this->fc, PixelTag};
     MappedArrayField<Real, Mapping::Mut, NbComponent, 1, IterUnit::SubPt>
         quad_pt{"quad_pt", this->fc, sub_division_tag()};
   }
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace mapped_fields
+  TEST_SUITE_END();
 
 }  // namespace muGrid

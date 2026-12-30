@@ -39,7 +39,8 @@
 
 namespace muGrid {
 
-  BOOST_AUTO_TEST_SUITE(mapped_state_fields);
+  TEST_SUITE_BEGIN("mapped_state_fields");
+  namespace mapped_state_fields {
   struct InitialiserBase {
     constexpr static Index_t DimS{twoD};
     constexpr static Index_t NbRow{2}, NbCol{3};
@@ -81,7 +82,7 @@ namespace muGrid {
           mapped_t4{"t4", this->fc, sub_division_tag()} {};
   };
 
-  BOOST_FIXTURE_TEST_CASE(access_and_iteration_test, MappedStateFieldFixture) {
+  TEST_CASE_FIXTURE(MappedStateFieldFixture, "access_and_iteration_test") {
     for (auto && iterate : this->mapped_t2) {
       iterate.current().setRandom();
     }
@@ -93,15 +94,16 @@ namespace muGrid {
     for (auto && tup : akantu::zip(this->mapped_matrix, this->mapped_array)) {
       const auto & matrix{std::get<0>(tup).current()};
       const auto & array{std::get<1>(tup).current()};
-      BOOST_CHECK_EQUAL((matrix - array.matrix()).norm(), 0);
+      CHECK_EQ((matrix - array.matrix()).norm(), 0);
     }
 
-    BOOST_CHECK_EQUAL((this->mapped_array[4].current().matrix() -
-                       this->mapped_matrix[4].current())
-                          .norm(),
-                      0);
+    CHECK_EQ((this->mapped_array[4].current().matrix() -
+              this->mapped_matrix[4].current())
+                 .norm(),
+             0);
   }
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace mapped_state_fields
+  TEST_SUITE_END();
 
 }  // namespace muGrid

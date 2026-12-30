@@ -52,12 +52,13 @@
 
 namespace muGrid {
 
-BOOST_AUTO_TEST_SUITE(linalg_tests);
+TEST_SUITE_BEGIN("linalg_tests");
+namespace linalg_tests {
 
 /* ---------------------------------------------------------------------- */
 /* Test norm_sq on host with ghosts                                        */
 /* ---------------------------------------------------------------------- */
-BOOST_AUTO_TEST_CASE(norm_sq_host_with_ghosts_2d) {
+TEST_CASE("norm_sq_host_with_ghosts_2d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{2};
 
@@ -87,13 +88,13 @@ BOOST_AUTO_TEST_CASE(norm_sq_host_with_ghosts_2d) {
 
     Real result = linalg::norm_sq(field);
 
-    BOOST_CHECK_CLOSE(result, expected, 1e-10);
+    CHECK_EQ(result, RelApprox(expected, 1e-12));
 }
 
 /* ---------------------------------------------------------------------- */
 /* Test vecdot on host with ghosts                                         */
 /* ---------------------------------------------------------------------- */
-BOOST_AUTO_TEST_CASE(vecdot_host_with_ghosts_2d) {
+TEST_CASE("vecdot_host_with_ghosts_2d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{2};
 
@@ -126,13 +127,13 @@ BOOST_AUTO_TEST_CASE(vecdot_host_with_ghosts_2d) {
 
     Real result = linalg::vecdot(field_a, field_b);
 
-    BOOST_CHECK_CLOSE(result, expected, 1e-10);
+    CHECK_EQ(result, RelApprox(expected, 1e-12));
 }
 
 /* ---------------------------------------------------------------------- */
 /* Test norm_sq with multi-component field (vector field)                  */
 /* ---------------------------------------------------------------------- */
-BOOST_AUTO_TEST_CASE(norm_sq_host_vector_field_2d) {
+TEST_CASE("norm_sq_host_vector_field_2d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{3};  // 3-component vector field
 
@@ -158,13 +159,13 @@ BOOST_AUTO_TEST_CASE(norm_sq_host_vector_field_2d) {
     const Real expected = static_cast<Real>(len * len * nb_components);
     Real result = linalg::norm_sq(field);
 
-    BOOST_CHECK_CLOSE(result, expected, 1e-10);
+    CHECK_EQ(result, RelApprox(expected, 1e-12));
 }
 
 /* ---------------------------------------------------------------------- */
 /* Test axpy_norm_sq on host with ghosts                                   */
 /* ---------------------------------------------------------------------- */
-BOOST_AUTO_TEST_CASE(axpy_norm_sq_host_with_ghosts_2d) {
+TEST_CASE("axpy_norm_sq_host_with_ghosts_2d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{2};
     const Real alpha{0.5};
@@ -202,7 +203,7 @@ BOOST_AUTO_TEST_CASE(axpy_norm_sq_host_with_ghosts_2d) {
 
     Real result = linalg::axpy_norm_sq(alpha, field_x, field_y);
 
-    BOOST_CHECK_CLOSE(result, expected, 1e-10);
+    CHECK_EQ(result, RelApprox(expected, 1e-12));
 }
 
 /* ---------------------------------------------------------------------- */
@@ -213,7 +214,7 @@ BOOST_AUTO_TEST_CASE(axpy_norm_sq_host_with_ghosts_2d) {
  * Test norm_sq on host with ghosts in 3D.
  * This tests the 3D ghost subtraction which was initially missing on GPU.
  */
-BOOST_AUTO_TEST_CASE(norm_sq_host_with_ghosts_3d) {
+TEST_CASE("norm_sq_host_with_ghosts_3d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{3};
 
@@ -242,13 +243,13 @@ BOOST_AUTO_TEST_CASE(norm_sq_host_with_ghosts_3d) {
 
     Real result = linalg::norm_sq(field);
 
-    BOOST_CHECK_CLOSE(result, expected, 1e-10);
+    CHECK_EQ(result, RelApprox(expected, 1e-12));
 }
 
 /**
  * Test vecdot on host with ghosts in 3D.
  */
-BOOST_AUTO_TEST_CASE(vecdot_host_with_ghosts_3d) {
+TEST_CASE("vecdot_host_with_ghosts_3d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{3};
 
@@ -281,13 +282,13 @@ BOOST_AUTO_TEST_CASE(vecdot_host_with_ghosts_3d) {
 
     Real result = linalg::vecdot(field_a, field_b);
 
-    BOOST_CHECK_CLOSE(result, expected, 1e-10);
+    CHECK_EQ(result, RelApprox(expected, 1e-12));
 }
 
 /**
  * Test axpy_norm_sq on host with ghosts in 3D.
  */
-BOOST_AUTO_TEST_CASE(axpy_norm_sq_host_with_ghosts_3d) {
+TEST_CASE("axpy_norm_sq_host_with_ghosts_3d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{3};
     const Real alpha{0.5};
@@ -325,13 +326,13 @@ BOOST_AUTO_TEST_CASE(axpy_norm_sq_host_with_ghosts_3d) {
 
     Real result = linalg::axpy_norm_sq(alpha, field_x, field_y);
 
-    BOOST_CHECK_CLOSE(result, expected, 1e-10);
+    CHECK_EQ(result, RelApprox(expected, 1e-12));
 }
 
 /**
  * Test norm_sq with asymmetric ghosts in 3D.
  */
-BOOST_AUTO_TEST_CASE(norm_sq_host_asymmetric_ghosts_3d) {
+TEST_CASE("norm_sq_host_asymmetric_ghosts_3d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{2};
 
@@ -359,7 +360,7 @@ BOOST_AUTO_TEST_CASE(norm_sq_host_asymmetric_ghosts_3d) {
 
     Real result = linalg::norm_sq(field);
 
-    BOOST_CHECK_CLOSE(result, expected, 1e-10);
+    CHECK_EQ(result, RelApprox(expected, 1e-12));
 }
 
 /* ---------------------------------------------------------------------- */
@@ -371,7 +372,7 @@ BOOST_AUTO_TEST_CASE(norm_sq_host_asymmetric_ghosts_3d) {
  * Test norm_sq on GPU with ghosts - this specifically tests the SoA layout
  * ghost subtraction which was fixed in the GPU kernels.
  */
-BOOST_AUTO_TEST_CASE(norm_sq_device_with_ghosts_2d) {
+TEST_CASE("norm_sq_device_with_ghosts_2d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{2};
 
@@ -418,13 +419,13 @@ BOOST_AUTO_TEST_CASE(norm_sq_device_with_ghosts_2d) {
 
     Real result = linalg::norm_sq(field);
 
-    BOOST_CHECK_CLOSE(result, expected, 1e-10);
+    CHECK_EQ(result, RelApprox(expected, 1e-12));
 }
 
 /**
  * Test vecdot on GPU with ghosts - tests SoA ghost subtraction in dot product.
  */
-BOOST_AUTO_TEST_CASE(vecdot_device_with_ghosts_2d) {
+TEST_CASE("vecdot_device_with_ghosts_2d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{2};
 
@@ -475,14 +476,14 @@ BOOST_AUTO_TEST_CASE(vecdot_device_with_ghosts_2d) {
     const Real expected = static_cast<Real>(len * len * nb_components * 2.0);
     Real result = linalg::vecdot(field_a, field_b);
 
-    BOOST_CHECK_CLOSE(result, expected, 1e-10);
+    CHECK_EQ(result, RelApprox(expected, 1e-12));
 }
 
 /**
  * Test norm_sq with multi-component field (vector field) on GPU.
  * GPU counterpart of norm_sq_host_vector_field_2d.
  */
-BOOST_AUTO_TEST_CASE(norm_sq_device_vector_field_2d) {
+TEST_CASE("norm_sq_device_vector_field_2d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{3};  // 3-component vector field
 
@@ -524,13 +525,13 @@ BOOST_AUTO_TEST_CASE(norm_sq_device_vector_field_2d) {
     const Real expected = static_cast<Real>(len * len * nb_components);
     Real result = linalg::norm_sq(field);
 
-    BOOST_CHECK_CLOSE(result, expected, 1e-10);
+    CHECK_EQ(result, RelApprox(expected, 1e-12));
 }
 
 /**
  * Test axpy_norm_sq on GPU only - GPU counterpart of axpy_norm_sq_host_with_ghosts_2d.
  */
-BOOST_AUTO_TEST_CASE(axpy_norm_sq_device_with_ghosts_2d) {
+TEST_CASE("axpy_norm_sq_device_with_ghosts_2d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{2};
     const Real alpha{0.5};
@@ -585,7 +586,7 @@ BOOST_AUTO_TEST_CASE(axpy_norm_sq_device_with_ghosts_2d) {
 
     Real result = linalg::axpy_norm_sq(alpha, field_x, field_y);
 
-    BOOST_CHECK_CLOSE(result, expected, 1e-10);
+    CHECK_EQ(result, RelApprox(expected, 1e-12));
 }
 
 /* ---------------------------------------------------------------------- */
@@ -597,7 +598,7 @@ BOOST_AUTO_TEST_CASE(axpy_norm_sq_device_with_ghosts_2d) {
  * The reduction must cover the interior only, whatever the ghost buffers
  * hold; in 3D the ghost region is the bulk of the buffer.
  */
-BOOST_AUTO_TEST_CASE(norm_sq_device_with_ghosts_3d) {
+TEST_CASE("norm_sq_device_with_ghosts_3d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{3};
 
@@ -643,14 +644,14 @@ BOOST_AUTO_TEST_CASE(norm_sq_device_with_ghosts_3d) {
 
     Real result = linalg::norm_sq(field);
 
-    BOOST_CHECK_CLOSE(result, expected, 1e-10);
+    CHECK_EQ(result, RelApprox(expected, 1e-12));
 }
 
 /**
  * Test vecdot on GPU with ghosts in 3D.
  * This tests the 3D ghost subtraction for dot product.
  */
-BOOST_AUTO_TEST_CASE(vecdot_device_with_ghosts_3d) {
+TEST_CASE("vecdot_device_with_ghosts_3d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{3};
 
@@ -703,13 +704,13 @@ BOOST_AUTO_TEST_CASE(vecdot_device_with_ghosts_3d) {
 
     Real result = linalg::vecdot(field_a, field_b);
 
-    BOOST_CHECK_CLOSE(result, expected, 1e-10);
+    CHECK_EQ(result, RelApprox(expected, 1e-12));
 }
 
 /**
  * Test axpy_norm_sq on GPU with ghosts in 3D.
  */
-BOOST_AUTO_TEST_CASE(axpy_norm_sq_device_with_ghosts_3d) {
+TEST_CASE("axpy_norm_sq_device_with_ghosts_3d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{3};
     const Real alpha{0.5};
@@ -765,7 +766,7 @@ BOOST_AUTO_TEST_CASE(axpy_norm_sq_device_with_ghosts_3d) {
 
     Real result = linalg::axpy_norm_sq(alpha, field_x, field_y);
 
-    BOOST_CHECK_CLOSE(result, expected, 1e-10);
+    CHECK_EQ(result, RelApprox(expected, 1e-12));
 }
 
 /**
@@ -773,7 +774,7 @@ BOOST_AUTO_TEST_CASE(axpy_norm_sq_device_with_ghosts_3d) {
  * A Krylov solver steers on these norms, so a backend that disagrees here
  * converges on one device and diverges on the other.
  */
-BOOST_AUTO_TEST_CASE(norm_sq_cpu_gpu_match_3d) {
+TEST_CASE("norm_sq_cpu_gpu_match_3d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{3};
     const Real fill_value{2.5};
@@ -820,18 +821,18 @@ BOOST_AUTO_TEST_CASE(norm_sq_cpu_gpu_match_3d) {
     Real gpu_result = linalg::norm_sq(gpu_field);
 
     // Results should match exactly
-    BOOST_CHECK_CLOSE(cpu_result, gpu_result, 1e-10);
+    CHECK_EQ(cpu_result, RelApprox(gpu_result, 1e-12));
 
     // Also verify expected value
     const Real expected = static_cast<Real>(len * len * len * nb_components) *
                           fill_value * fill_value;
-    BOOST_CHECK_CLOSE(cpu_result, expected, 1e-10);
+    CHECK_EQ(cpu_result, RelApprox(expected, 1e-12));
 }
 
 /**
  * Test that CPU and GPU produce identical results for vecdot in 3D.
  */
-BOOST_AUTO_TEST_CASE(vecdot_cpu_gpu_match_3d) {
+TEST_CASE("vecdot_cpu_gpu_match_3d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{3};
     const Real fill_a{2.5};
@@ -885,18 +886,18 @@ BOOST_AUTO_TEST_CASE(vecdot_cpu_gpu_match_3d) {
     Real cpu_result = linalg::vecdot(cpu_field_a, cpu_field_b);
     Real gpu_result = linalg::vecdot(gpu_field_a, gpu_field_b);
 
-    BOOST_CHECK_CLOSE(cpu_result, gpu_result, 1e-10);
+    CHECK_EQ(cpu_result, RelApprox(gpu_result, 1e-12));
 
     // Also verify expected value
     const Real expected = static_cast<Real>(len * len * len * nb_components) *
                           fill_a * fill_b;
-    BOOST_CHECK_CLOSE(cpu_result, expected, 1e-10);
+    CHECK_EQ(cpu_result, RelApprox(expected, 1e-12));
 }
 
 /**
  * Test axpy_norm_sq CPU/GPU match in 3D.
  */
-BOOST_AUTO_TEST_CASE(axpy_norm_sq_cpu_gpu_match_3d) {
+TEST_CASE("axpy_norm_sq_cpu_gpu_match_3d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{3};
     const Real alpha{0.5};
@@ -951,19 +952,19 @@ BOOST_AUTO_TEST_CASE(axpy_norm_sq_cpu_gpu_match_3d) {
     Real cpu_result = linalg::axpy_norm_sq(alpha, cpu_x, cpu_y);
     Real gpu_result = linalg::axpy_norm_sq(alpha, gpu_x, gpu_y);
 
-    BOOST_CHECK_CLOSE(cpu_result, gpu_result, 1e-10);
+    CHECK_EQ(cpu_result, RelApprox(gpu_result, 1e-12));
 
     // Also verify expected value
     const Real y_new = alpha * fill_x + fill_y;
     const Real expected = static_cast<Real>(len * len * len * nb_components) *
                           y_new * y_new;
-    BOOST_CHECK_CLOSE(cpu_result, expected, 1e-10);
+    CHECK_EQ(cpu_result, RelApprox(expected, 1e-12));
 }
 
 /**
  * Test with asymmetric ghost sizes in 3D to verify edge cases.
  */
-BOOST_AUTO_TEST_CASE(norm_sq_asymmetric_ghosts_3d) {
+TEST_CASE("norm_sq_asymmetric_ghosts_3d") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{2};
 
@@ -1008,11 +1009,11 @@ BOOST_AUTO_TEST_CASE(norm_sq_asymmetric_ghosts_3d) {
     Real cpu_result = linalg::norm_sq(cpu_field);
     Real gpu_result = linalg::norm_sq(gpu_field);
 
-    BOOST_CHECK_CLOSE(cpu_result, gpu_result, 1e-10);
+    CHECK_EQ(cpu_result, RelApprox(gpu_result, 1e-12));
 
     // And should equal the expected value
     const Real expected = static_cast<Real>(len * len * len * nb_components);
-    BOOST_CHECK_CLOSE(cpu_result, expected, 1e-10);
+    CHECK_EQ(cpu_result, RelApprox(expected, 1e-12));
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1025,7 +1026,7 @@ BOOST_AUTO_TEST_CASE(norm_sq_asymmetric_ghosts_3d) {
  * deep_copy now performs automatic layout conversion between AoS (CPU) and
  * SoA (GPU) formats, so logical field values are preserved across the copy.
  */
-BOOST_AUTO_TEST_CASE(deep_copy_cpu_to_gpu_constant_values) {
+TEST_CASE("deep_copy_cpu_to_gpu_constant_values") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{3};
     const Real fill_value{2.5};
@@ -1071,12 +1072,12 @@ BOOST_AUTO_TEST_CASE(deep_copy_cpu_to_gpu_constant_values) {
     Real cpu_norm = linalg::norm_sq(cpu_field);
     Real gpu_norm = linalg::norm_sq(gpu_field);
 
-    BOOST_CHECK_CLOSE(cpu_norm, gpu_norm, 1e-10);
+    CHECK_EQ(cpu_norm, RelApprox(gpu_norm, 1e-12));
 
     // Verify expected value
     const Real expected = static_cast<Real>(len * len * nb_components) *
                           fill_value * fill_value;
-    BOOST_CHECK_CLOSE(cpu_norm, expected, 1e-10);
+    CHECK_EQ(cpu_norm, RelApprox(expected, 1e-12));
 }
 
 /**
@@ -1085,7 +1086,7 @@ BOOST_AUTO_TEST_CASE(deep_copy_cpu_to_gpu_constant_values) {
  * This test uses non-constant values to verify that layout conversion
  * correctly transforms between AoS (CPU) and SoA (GPU) formats and back.
  */
-BOOST_AUTO_TEST_CASE(deep_copy_round_trip_cpu_gpu_cpu) {
+TEST_CASE("deep_copy_round_trip_cpu_gpu_cpu") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{2};
 
@@ -1138,12 +1139,12 @@ BOOST_AUTO_TEST_CASE(deep_copy_round_trip_cpu_gpu_cpu) {
             break;
         }
     }
-    BOOST_CHECK(all_match);
+    CHECK(all_match);
 
     // Also check via norm_sq
     Real src_norm = linalg::norm_sq(cpu_field_src);
     Real dst_norm = linalg::norm_sq(cpu_field_dst);
-    BOOST_CHECK_CLOSE(src_norm, dst_norm, 1e-10);
+    CHECK_EQ(src_norm, RelApprox(dst_norm, 1e-12));
 }
 
 /**
@@ -1153,7 +1154,7 @@ BOOST_AUTO_TEST_CASE(deep_copy_round_trip_cpu_gpu_cpu) {
  * AoS->SoA layout conversion), and verifies that norm_sq produces the same
  * result on both devices.
  */
-BOOST_AUTO_TEST_CASE(deep_copy_cpu_to_gpu_varying_values) {
+TEST_CASE("deep_copy_cpu_to_gpu_varying_values") {
     constexpr Index_t len{8};
     constexpr Index_t nb_components{3};
 
@@ -1200,7 +1201,7 @@ BOOST_AUTO_TEST_CASE(deep_copy_cpu_to_gpu_varying_values) {
     // Compute norm_sq on GPU - should match CPU if layout conversion worked
     Real gpu_norm = linalg::norm_sq(gpu_field);
 
-    BOOST_CHECK_CLOSE(cpu_norm, gpu_norm, 1e-10);
+    CHECK_EQ(cpu_norm, RelApprox(gpu_norm, 1e-12));
 }
 
 /**
@@ -1208,7 +1209,7 @@ BOOST_AUTO_TEST_CASE(deep_copy_cpu_to_gpu_varying_values) {
  * Covers the SoA memory layout, where the component stride is the pixel
  * count rather than 1, so the two backends must still agree.
  */
-BOOST_AUTO_TEST_CASE(norm_sq_cpu_gpu_match_2d) {
+TEST_CASE("norm_sq_cpu_gpu_match_2d") {
     constexpr Index_t len{16};
     constexpr Index_t nb_components{2};
     const Real fill_value{3.5};
@@ -1255,18 +1256,18 @@ BOOST_AUTO_TEST_CASE(norm_sq_cpu_gpu_match_2d) {
     Real gpu_result = linalg::norm_sq(gpu_field);
 
     // Results should match exactly
-    BOOST_CHECK_CLOSE(cpu_result, gpu_result, 1e-10);
+    CHECK_EQ(cpu_result, RelApprox(gpu_result, 1e-12));
 
     // Also verify expected value
     const Real expected = static_cast<Real>(len * len * nb_components) *
                           fill_value * fill_value;
-    BOOST_CHECK_CLOSE(cpu_result, expected, 1e-10);
+    CHECK_EQ(cpu_result, RelApprox(expected, 1e-12));
 }
 
 /**
  * Test that CPU and GPU produce identical results for vecdot with ghosts.
  */
-BOOST_AUTO_TEST_CASE(vecdot_cpu_gpu_match_2d) {
+TEST_CASE("vecdot_cpu_gpu_match_2d") {
     constexpr Index_t len{16};
     constexpr Index_t nb_components{3};
     const Real fill_a{2.5};
@@ -1320,18 +1321,18 @@ BOOST_AUTO_TEST_CASE(vecdot_cpu_gpu_match_2d) {
     Real cpu_result = linalg::vecdot(cpu_field_a, cpu_field_b);
     Real gpu_result = linalg::vecdot(gpu_field_a, gpu_field_b);
 
-    BOOST_CHECK_CLOSE(cpu_result, gpu_result, 1e-10);
+    CHECK_EQ(cpu_result, RelApprox(gpu_result, 1e-12));
 
     // Also verify expected value
     const Real expected = static_cast<Real>(len * len * nb_components) *
                           fill_a * fill_b;
-    BOOST_CHECK_CLOSE(cpu_result, expected, 1e-10);
+    CHECK_EQ(cpu_result, RelApprox(expected, 1e-12));
 }
 
 /**
  * Test axpy_norm_sq on GPU - fused operation that was also affected.
  */
-BOOST_AUTO_TEST_CASE(axpy_norm_sq_cpu_gpu_match_2d) {
+TEST_CASE("axpy_norm_sq_cpu_gpu_match_2d") {
     constexpr Index_t len{16};
     constexpr Index_t nb_components{2};
     const Real alpha{0.5};
@@ -1386,20 +1387,20 @@ BOOST_AUTO_TEST_CASE(axpy_norm_sq_cpu_gpu_match_2d) {
     Real cpu_result = linalg::axpy_norm_sq(alpha, cpu_x, cpu_y);
     Real gpu_result = linalg::axpy_norm_sq(alpha, gpu_x, gpu_y);
 
-    BOOST_CHECK_CLOSE(cpu_result, gpu_result, 1e-10);
+    CHECK_EQ(cpu_result, RelApprox(gpu_result, 1e-12));
 
     // Also verify expected value: y_new = alpha * x + y = 0.5 * 2 + 3 = 4
     // norm_sq(y_new) = len * len * nb_components * 4^2 = 256 * 2 * 16 = 8192
     const Real y_new = alpha * fill_x + fill_y;
     const Real expected = static_cast<Real>(len * len * nb_components) *
                           y_new * y_new;
-    BOOST_CHECK_CLOSE(cpu_result, expected, 1e-10);
+    CHECK_EQ(cpu_result, RelApprox(expected, 1e-12));
 }
 
 /**
  * Test with asymmetric ghost sizes to verify edge cases.
  */
-BOOST_AUTO_TEST_CASE(norm_sq_asymmetric_ghosts_2d) {
+TEST_CASE("norm_sq_asymmetric_ghosts_2d") {
     constexpr Index_t len{10};
     constexpr Index_t nb_components{2};
 
@@ -1444,15 +1445,16 @@ BOOST_AUTO_TEST_CASE(norm_sq_asymmetric_ghosts_2d) {
     Real cpu_result = linalg::norm_sq(cpu_field);
     Real gpu_result = linalg::norm_sq(gpu_field);
 
-    BOOST_CHECK_CLOSE(cpu_result, gpu_result, 1e-10);
+    CHECK_EQ(cpu_result, RelApprox(gpu_result, 1e-12));
 
     // And should equal the expected value
     const Real expected = static_cast<Real>(len * len * nb_components);
-    BOOST_CHECK_CLOSE(cpu_result, expected, 1e-10);
+    CHECK_EQ(cpu_result, RelApprox(expected, 1e-12));
 }
 
 #endif  // MUGRID_ENABLE_CUDA || MUGRID_ENABLE_HIP
 
-BOOST_AUTO_TEST_SUITE_END();
+}  // namespace linalg_tests
+TEST_SUITE_END();
 
 }  // namespace muGrid

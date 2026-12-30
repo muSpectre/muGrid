@@ -61,7 +61,6 @@ jobs:
             sudo apt-get install -y \
               cmake \
               ninja-build \
-              libboost-test-dev \
               openmpi-bin \
               libopenmpi-dev \
               libpnetcdf-dev \
@@ -77,7 +76,6 @@ jobs:
             sudo apt-get install -y \
               cmake \
               ninja-build \
-              libboost-test-dev \
               libnetcdf-dev
           fi
           python3 -m pip install build pytest numpy NuMPI[test] netCDF4 muTimer
@@ -137,8 +135,7 @@ jobs:
           sudo apt-get update -qy
           sudo apt-get install -y \
             cmake \
-            ninja-build \
-            libboost-test-dev
+            ninja-build
 
       - name: Compile with CUDA enabled
         run: |
@@ -196,8 +193,7 @@ jobs:
         run: |
           sudo apt-get install -y \
             cmake \
-            ninja-build \
-            libboost-test-dev
+            ninja-build
 
       - name: Compile with HIP enabled
         run: |

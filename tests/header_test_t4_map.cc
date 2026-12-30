@@ -36,14 +36,14 @@
 #include <iostream>
 #include <Eigen/Dense>
 #include <unsupported/Eigen/CXX11/Tensor>
-#include <boost/mpl/list.hpp>
 #include "util/T4_map_proxy.hh"
 #include "tests.hh"
 #include "test_goodies.hh"
 
 namespace muGrid {
 
-  BOOST_AUTO_TEST_SUITE(T4map_tests);
+  TEST_SUITE_BEGIN("T4map_tests");
+  namespace T4map_tests {
 
   /**
    * Test fixture for construction of T4Map for the time being, symmetry is not
@@ -63,14 +63,13 @@ namespace muGrid {
   };
 
   using fix_collection =
-      boost::mpl::list<T4_fixture<Real, twoD>, T4_fixture<Real, threeD>>;
+      std::tuple<T4_fixture<Real, twoD>, T4_fixture<Real, threeD>>;
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(Simple_construction_test, F, fix_collection,
-                                   F) {
-    BOOST_CHECK_EQUAL(F::tensor.cols(), F::dim * F::dim);
+  TEST_CASE_FIXTURE_TEMPLATE(F, fix_collection, "Simple_construction_test") {
+    CHECK_EQ(F::tensor.cols(), F::dim * F::dim);
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(write_access_test, F, fix_collection, F) {
+  TEST_CASE_FIXTURE_TEMPLATE(F, fix_collection, "write_access_test") {
     auto & t4 = F::tensor;
     constexpr Dim_t dim{F::dim};
     Eigen::TensorFixedSize<Real, Eigen::Sizes<dim, dim, dim, dim>> t4c;
@@ -88,11 +87,11 @@ namespace muGrid {
       }
     }
     for (Dim_t i = 0; i < ipow(dim, 4); ++i) {
-      BOOST_CHECK_EQUAL(F::matrix.data()[i], t4c.data()[i]);
+      CHECK_EQ(F::matrix.data()[i], t4c.data()[i]);
     }
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(numpy_compatibility, F, fix_collection, F) {
+  TEST_CASE_FIXTURE_TEMPLATE(F, fix_collection, "numpy_compatibility") {
     auto & t4 = F::tensor;
     typename F::M4 numpy_ref{};
     if (F::dim == twoD) {
@@ -121,7 +120,7 @@ namespace muGrid {
     }
 
     Real error{(t4 - testGoodies::from_numpy(numpy_ref)).norm()};
-    BOOST_CHECK_EQUAL(error, 0);
+    CHECK_EQ(error, 0);
     if (error != 0) {
       std::cout << "T4:" << std::endl << t4 << std::endl;
       std::cout << "reshuffled np:" << std::endl
@@ -130,7 +129,7 @@ namespace muGrid {
     }
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(numpy_right_trans, F, fix_collection, F) {
+  TEST_CASE_FIXTURE_TEMPLATE(F, fix_collection, "numpy_right_trans") {
     auto & t4 = F::tensor;
     typename F::M4 numpy_ref{};
     if (F::dim == twoD) {
@@ -159,7 +158,7 @@ namespace muGrid {
     }
 
     Real error{(t4 - testGoodies::right_transpose(numpy_ref)).norm()};
-    BOOST_CHECK_EQUAL(error, 0);
+    CHECK_EQ(error, 0);
     if (error != 0) {
       std::cout << "T4:" << std::endl << t4 << std::endl;
       std::cout << "reshuffled np:" << std::endl
@@ -168,16 +167,16 @@ namespace muGrid {
     }
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(assign_matrix_test, F, fix_collection, F) {
+  TEST_CASE_FIXTURE_TEMPLATE(F, fix_collection, "assign_matrix_test") {
     typename F::M4 matrix;
     matrix.setRandom();
     F::tensor = matrix;
     for (Dim_t i = 0; i < ipow(F::dim, 4); ++i) {
-      BOOST_CHECK_EQUAL(F::matrix.data()[i], matrix.data()[i]);
+      CHECK_EQ(F::matrix.data()[i], matrix.data()[i]);
     }
   }
 
-  BOOST_AUTO_TEST_CASE(Return_ref_from_const_test) {
+  TEST_CASE("Return_ref_from_const_test") {
     constexpr Dim_t dim{2};
     using T = int;
     using M4 = Eigen::Matrix<T, dim * dim, dim * dim>;
@@ -193,9 +192,10 @@ namespace muGrid {
 
     T a = get(tensor, 0, 0, 0, 1);
     T b = get(ctensor, 0, 0, 0, 1);
-    BOOST_CHECK_EQUAL(a, b);
+    CHECK_EQ(a, b);
   }
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace T4map_tests
+  TEST_SUITE_END();
 
 }  // namespace muGrid

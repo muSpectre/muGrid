@@ -33,7 +33,10 @@
  *
  */
 
+#include "tests.hh"
 #include "test_goodies.hh"
+
+#include <limits>
 
 namespace muGrid {
 
@@ -69,5 +72,34 @@ namespace muGrid {
     }
 
   }  // namespace testGoodies
+
+  TEST_SUITE_BEGIN("test_goodies");
+  namespace test_goodies {
+
+  /* ---------------------------------------------------------------------- */
+  TEST_CASE("rel_approx_test") {
+    CHECK(1. == RelApprox(1. + 1e-13, 1e-12));
+    CHECK_FALSE(1. == RelApprox(1. + 1e-11, 1e-12));
+    // the tolerance is relative also for values far from one
+    CHECK(1e-20 == RelApprox(1e-20 * (1. + 1e-13), 1e-12));
+    CHECK_FALSE(1e-20 == RelApprox(2e-20, 1e-12));
+    CHECK(-1e20 == RelApprox(-1e20 * (1. + 1e-13), 1e-12));
+    CHECK_FALSE(1. == RelApprox(-1., 1e-12));
+    // zero equals only zero, NaN nothing
+    CHECK(0. == RelApprox(0., 1e-12));
+    CHECK_FALSE(1e-300 == RelApprox(0., 1e-12));
+    CHECK_FALSE(0. == RelApprox(1e-300, 1e-12));
+    const Real nan{std::numeric_limits<Real>::quiet_NaN()};
+    CHECK_FALSE(nan == RelApprox(nan, 1e-12));
+    CHECK_FALSE(1. == RelApprox(nan, 1e-12));
+    // infinities equal nothing, in particular not the opposite one
+    const Real inf{std::numeric_limits<Real>::infinity()};
+    CHECK_FALSE(inf == RelApprox(-inf, 1e-12));
+    CHECK_FALSE(inf == RelApprox(inf, 1e-12));
+    CHECK_FALSE(1. == RelApprox(inf, 1e-12));
+  }
+
+  }  // namespace test_goodies
+  TEST_SUITE_END();
 
 }  // namespace muGrid

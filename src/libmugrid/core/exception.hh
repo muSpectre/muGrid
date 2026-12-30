@@ -224,7 +224,7 @@ namespace muGrid {
       for (; i < self.stack.size(); ++i) {
         /* We stop dumping the stack trace at the first entry that could not be
          * resolved to a function name. This is typically the entry point to
-         * the library from Python or from the Boost test environment. Since
+         * the library from Python or from the C++ test environment. Since
          * Python provides traceback, we actually do not want the full stack
          * trace that also contains calls within the Python library.
          */

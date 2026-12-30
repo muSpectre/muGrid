@@ -41,10 +41,10 @@
 #include "tests.hh"
 
 namespace muGrid {
-  BOOST_AUTO_TEST_SUITE(ccoords_operations);
+  TEST_SUITE_BEGIN("ccoords_operations");
+  namespace ccoords_operations {
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(test_enumeration, Fix, testGoodies::dimlist,
-                                   Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, testGoodies::dimlist, "test_enumeration") {
     constexpr auto Dim{Fix::dim};
     using Ccoord = GridIndex<Dim>;
     constexpr Index_t size{5};
@@ -62,62 +62,62 @@ namespace muGrid {
 
       auto && aka_id{std::get<0>(aka_tup)};
       auto && msp_id{std::get<0>(msp_tup)};
-      BOOST_CHECK_EQUAL(aka_id, msp_id);
+      CHECK_EQ(aka_id, msp_id);
 
       auto && aka_pix{std::get<1>(aka_tup)};
       auto && msp_pix{std::get<1>(msp_tup)};
-      BOOST_CHECK_EQUAL(aka_pix, msp_pix);
+      CHECK_EQ(aka_pix, msp_pix);
     }
   }
 
-  BOOST_AUTO_TEST_CASE(test_is_buffer_contiguous) {
+  TEST_CASE("test_is_buffer_contiguous") {
     DynGridIndex nb_grid_pts2({2, 3});
     DynGridIndex column_major2({1, 2});
     DynGridIndex row_major2({3, 1});
-    BOOST_CHECK(CcoordOps::is_buffer_contiguous(
-        nb_grid_pts2, CcoordOps::get_col_major_strides(nb_grid_pts2)));
-    BOOST_CHECK(CcoordOps::is_buffer_contiguous(nb_grid_pts2, column_major2));
-    BOOST_CHECK(CcoordOps::is_buffer_contiguous(nb_grid_pts2, row_major2));
+    CHECK(CcoordOps::is_buffer_contiguous(
+  nb_grid_pts2, CcoordOps::get_col_major_strides(nb_grid_pts2)));
+    CHECK(CcoordOps::is_buffer_contiguous(nb_grid_pts2, column_major2));
+    CHECK(CcoordOps::is_buffer_contiguous(nb_grid_pts2, row_major2));
     DynGridIndex non_contiguous2({6, 1});
-    BOOST_CHECK(
-        !CcoordOps::is_buffer_contiguous(nb_grid_pts2, non_contiguous2));
+    CHECK(
+  !CcoordOps::is_buffer_contiguous(nb_grid_pts2, non_contiguous2));
 
     DynGridIndex nb_grid_pts3({5, 3, 4});
     DynGridIndex column_major3({1, 5, 15});
     DynGridIndex row_major3({12, 4, 1});
-    BOOST_CHECK(CcoordOps::is_buffer_contiguous(
-        nb_grid_pts3, CcoordOps::get_col_major_strides(nb_grid_pts3)));
-    BOOST_CHECK(CcoordOps::is_buffer_contiguous(nb_grid_pts3, column_major3));
-    BOOST_CHECK(CcoordOps::is_buffer_contiguous(nb_grid_pts3, row_major3));
+    CHECK(CcoordOps::is_buffer_contiguous(
+  nb_grid_pts3, CcoordOps::get_col_major_strides(nb_grid_pts3)));
+    CHECK(CcoordOps::is_buffer_contiguous(nb_grid_pts3, column_major3));
+    CHECK(CcoordOps::is_buffer_contiguous(nb_grid_pts3, row_major3));
     DynGridIndex partial_transpose3({1, 20, 5});
-    BOOST_CHECK(
-        CcoordOps::is_buffer_contiguous(nb_grid_pts3, partial_transpose3));
+    CHECK(
+  CcoordOps::is_buffer_contiguous(nb_grid_pts3, partial_transpose3));
     DynGridIndex non_contiguous3({6, 5, 15});
-    BOOST_CHECK(
-        !CcoordOps::is_buffer_contiguous(nb_grid_pts3, non_contiguous3));
+    CHECK(
+  !CcoordOps::is_buffer_contiguous(nb_grid_pts3, non_contiguous3));
 
     // A size-1 axis may share its stride with the next one (column-major
     // strides of (4, 1, 3) are (1, 4, 4)) or carry any stride at all; it is
     // never stepped along, so the buffer is contiguous either way (audit M7:
     // the tie was broken arbitrarily and could report it non-contiguous).
     DynGridIndex with_unit_axis({4, 1, 3});
-    BOOST_CHECK(CcoordOps::is_buffer_contiguous(with_unit_axis,
-                                                DynGridIndex({1, 4, 4})));
-    BOOST_CHECK(CcoordOps::is_buffer_contiguous(with_unit_axis,
-                                                DynGridIndex({1, 99, 4})));
-    BOOST_CHECK(CcoordOps::is_buffer_contiguous(with_unit_axis,
-                                                DynGridIndex({3, 12, 1})));
-    BOOST_CHECK(!CcoordOps::is_buffer_contiguous(with_unit_axis,
-                                                 DynGridIndex({1, 4, 8})));
+    CHECK(CcoordOps::is_buffer_contiguous(with_unit_axis,
+                                          DynGridIndex({1, 4, 4})));
+    CHECK(CcoordOps::is_buffer_contiguous(with_unit_axis,
+                                          DynGridIndex({1, 99, 4})));
+    CHECK(CcoordOps::is_buffer_contiguous(with_unit_axis,
+                                          DynGridIndex({3, 12, 1})));
+    CHECK(!CcoordOps::is_buffer_contiguous(with_unit_axis,
+                                           DynGridIndex({1, 4, 8})));
   }
 
-  BOOST_AUTO_TEST_CASE(test_get_size_large) {
+  TEST_CASE("test_get_size_large") {
     muGrid::DynGridIndex nb_grid_pts{65536, 65536}, nb_grid_pts2{131072, 131072};
-    BOOST_CHECK(CcoordOps::get_size(nb_grid_pts) == 65536L * 65536L);
-    BOOST_CHECK(CcoordOps::get_size(nb_grid_pts2) == 131072L * 131072L);
+    CHECK(CcoordOps::get_size(nb_grid_pts) == 65536L * 65536L);
+    CHECK(CcoordOps::get_size(nb_grid_pts2) == 131072L * 131072L);
   }
 
-  BOOST_AUTO_TEST_CASE(arithmetic_operators) {
+  TEST_CASE("arithmetic_operators") {
     DynGridIndex a{3, 4};
     DynGridIndex b{1, 2};
     DynGridIndex sum{4, 6};
@@ -125,10 +125,10 @@ namespace muGrid {
 
     DynGridIndex c{a + b};
 
-    BOOST_CHECK_EQUAL(sum, c);
+    CHECK_EQ(sum, c);
 
     c = a - b;
-    BOOST_CHECK_EQUAL(diff, c);
+    CHECK_EQ(diff, c);
 
     DynCoord<fourD, Real> c1{1, 2, 3};
     DynCoord<fourD, Real> c2{1.3, 2.8, 5.7};
@@ -136,10 +136,11 @@ namespace muGrid {
     DynCoord<fourD, Real> c1pc2{c1[0] + c2[0], c1[1] + c2[1], c1[2] + c2[2]};
     DynCoord<fourD, Real> c1mc2{c1[0] - c2[0], c1[1] - c2[1], c1[2] - c2[2]};
 
-    BOOST_CHECK_EQUAL(c1 + c2, c1pc2);
-    BOOST_CHECK_EQUAL(c1 - c2, c1mc2);
+    CHECK_EQ(c1 + c2, c1pc2);
+    CHECK_EQ(c1 - c2, c1mc2);
   }
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace ccoords_operations
+  TEST_SUITE_END();
 
 }  // namespace muGrid

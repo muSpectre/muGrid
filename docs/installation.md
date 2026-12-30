@@ -65,13 +65,13 @@ Required:
 Fetched automatically if not found:
 
 - [pybind11](https://pybind11.readthedocs.io/) (≥ 2.11),
-  [Eigen](https://eigen.tuxfamily.org/) (≥ 5.0.1), and
-  [DLPack](https://github.com/dmlc/dlpack) (for zero-copy array exchange).
+  [Eigen](https://eigen.tuxfamily.org/) (≥ 5.0.1),
+  [DLPack](https://github.com/dmlc/dlpack) (for zero-copy array exchange), and
+  [doctest](https://github.com/doctest/doctest) (≥ 2.4.11, for the C++ tests).
 
 Optional:
 
-- [Boost.Test](https://www.boost.org/doc/libs/release/libs/test/) (C++ unit
-  tests), [Unidata NetCDF](https://www.unidata.ucar.edu/software/netcdf/)
+- [Unidata NetCDF](https://www.unidata.ucar.edu/software/netcdf/)
   (serial I/O), [PnetCDF](https://parallel-netcdf.github.io/) (parallel I/O),
   [mpi4py](https://mpi4py.readthedocs.io/) (not required: µGrid starts MPI
   itself; only for exchanging communicators with mpi4py-based code),
@@ -189,8 +189,8 @@ pip install cupy-rocm-5-0   # ROCm (pick the package matching your ROCm)
 ## Running the tests
 
 ```bash
-# Everything registered with CTest: C++ Boost.Test suites (if Boost.Test was
-# found), Python tests, MPI runs on several rank counts
+# Everything registered with CTest: C++ test suites, Python tests, MPI
+# runs on several rank counts
 ctest --test-dir build-release --output-on-failure
 
 # Python tests only, against whatever `import muGrid` resolves to

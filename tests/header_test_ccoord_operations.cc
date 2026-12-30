@@ -40,9 +40,10 @@
 #include "tests.hh"
 
 namespace muGrid {
-  BOOST_AUTO_TEST_SUITE(ccoords_operations);
+  TEST_SUITE_BEGIN("ccoords_operations");
+  namespace ccoords_operations {
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(test_cube, Fix, testGoodies::dimlist, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, testGoodies::dimlist, "test_cube") {
     constexpr auto dim{Fix::dim};
     using Ccoord = GridIndex<dim>;
     constexpr Index_t size{5};
@@ -53,22 +54,21 @@ namespace muGrid {
       ref_cube[i] = size;
     }
 
-    BOOST_CHECK_EQUAL_COLLECTIONS(ref_cube.begin(), ref_cube.end(),
-                                  cube.begin(), cube.end());
+    CHECK(std::equal(ref_cube.begin(), ref_cube.end(), cube.begin(),
+                     cube.end()));
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(test_size, Fix, testGoodies::dimlist, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, testGoodies::dimlist, "test_size") {
     constexpr auto dim{Fix::dim};
     using Ccoord = GridIndex<dim>;
     constexpr Index_t size{5};
 
     constexpr Ccoord cube{CcoordOps::get_cube<dim>(size)};
 
-    BOOST_CHECK_EQUAL(CcoordOps::get_size(cube), ipow(size, dim));
+    CHECK_EQ(CcoordOps::get_size(cube), ipow(size, dim));
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(test_stride_size, Fix, testGoodies::dimlist,
-                                   Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, testGoodies::dimlist, "test_stride_size") {
     constexpr auto dim{Fix::dim};
     using Ccoord = GridIndex<dim>;
     constexpr Index_t size{5};
@@ -76,11 +76,11 @@ namespace muGrid {
     constexpr Ccoord cube{CcoordOps::get_cube<dim>(size)};
     constexpr Ccoord stride{CcoordOps::get_col_major_strides(cube)};
 
-    BOOST_CHECK_EQUAL(CcoordOps::get_buffer_size(cube, stride),
-                      ipow(size, dim));
+    CHECK_EQ(CcoordOps::get_buffer_size(cube, stride),
+             ipow(size, dim));
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(test_index, Fix, testGoodies::dimlist, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, testGoodies::dimlist, "test_index") {
     constexpr auto dim{Fix::dim};
     using Ccoord = GridIndex<dim>;
 
@@ -95,14 +95,13 @@ namespace muGrid {
     const size_t nb_pix{CcoordOps::get_size(sizes)};
 
     for (size_t i{0}; i < nb_pix; ++i) {
-      BOOST_CHECK_EQUAL(
-          i, CcoordOps::get_index(sizes, locations,
-                                  CcoordOps::get_coord(sizes, locations, i)));
+      CHECK_EQ(
+ i, CcoordOps::get_index(sizes, locations,
+                         CcoordOps::get_coord(sizes, locations, i)));
     }
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(test_index_col_major, Fix,
-                                   testGoodies::dimlist, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, testGoodies::dimlist, "test_index_col_major") {
     constexpr auto dim{Fix::dim};
     using Ccoord = GridIndex<dim>;
 
@@ -118,22 +117,21 @@ namespace muGrid {
     const size_t nb_pix{CcoordOps::get_size(sizes)};
 
     for (size_t i{0}; i < nb_pix; ++i) {
-      BOOST_CHECK_EQUAL(
-          i, CcoordOps::get_index_from_strides(
-                 strides, Ccoord{},
-                 CcoordOps::get_coord(sizes, locations, i)));
+      CHECK_EQ(
+ i, CcoordOps::get_index_from_strides(
+        strides, Ccoord{},
+        CcoordOps::get_coord(sizes, locations, i)));
     }
 
     for (size_t i{0}; i < nb_pix; ++i) {
-      BOOST_CHECK_EQUAL(
-          i, CcoordOps::get_index(
-          sizes, Ccoord{},
-          CcoordOps::get_coord_from_strides(sizes, locations, strides, i)));
+      CHECK_EQ(
+ i, CcoordOps::get_index(
+ sizes, Ccoord{},
+ CcoordOps::get_coord_from_strides(sizes, locations, strides, i)));
     }
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(test_index_row_major, Fix,
-                                   testGoodies::dimlist, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, testGoodies::dimlist, "test_index_row_major") {
     constexpr auto dim{Fix::dim};
     using Ccoord = GridIndex<dim>;
 
@@ -149,15 +147,14 @@ namespace muGrid {
     const size_t nb_pix{CcoordOps::get_size(sizes)};
 
     for (size_t i{0}; i < nb_pix; ++i) {
-      BOOST_CHECK_EQUAL(
-          i, CcoordOps::get_index_from_strides(
-          strides, Ccoord{},
-          CcoordOps::get_coord_from_strides(sizes, locations, strides, i)));
+      CHECK_EQ(
+ i, CcoordOps::get_index_from_strides(
+ strides, Ccoord{},
+ CcoordOps::get_coord_from_strides(sizes, locations, strides, i)));
     }
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(test_index_non_contiguous_strides, Fix,
-                                 testGoodies::dimlist, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, testGoodies::dimlist, "test_index_non_contiguous_strides") {
     constexpr auto dim{Fix::dim};
     using Ccoord = GridIndex<dim>;
 
@@ -179,7 +176,7 @@ namespace muGrid {
       auto coord2{
           CcoordOps::get_coord_from_strides(sizes, Ccoord{}, strides, j)};
       for (Dim_t k{0}; k < dim; ++k) {
-        BOOST_CHECK_EQUAL(coord[k], coord2[k]);
+        CHECK_EQ(coord[k], coord2[k]);
       }
     }
   }
@@ -187,8 +184,7 @@ namespace muGrid {
   /**
    * transposed strides only make sense for multi-dimensional cases
    */
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(test_index_transposed_strides, Fix,
-                                   testGoodies::multidimlist, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, testGoodies::multidimlist, "test_index_transposed_strides") {
     constexpr auto dim{Fix::dim};
     using Ccoord = GridIndex<dim>;
 
@@ -218,31 +214,32 @@ namespace muGrid {
       auto coord2{
           CcoordOps::get_coord_from_strides(sizes, Ccoord{}, strides, j)};
       for (Dim_t k{0}; k < dim; ++k) {
-        BOOST_CHECK_EQUAL(coord[k], coord2[k]);
+        CHECK_EQ(coord[k], coord2[k]);
       }
     }
   }
 
-  BOOST_AUTO_TEST_CASE(test_ccoord_unit_grid_pts) {
+  TEST_CASE("test_ccoord_unit_grid_pts") {
     DynGridIndex nb_grid_pts1{1, 2};
     DynGridIndex strides1{1, 1};
     DynGridIndex ccoord1{0, 1};
-    BOOST_CHECK_EQUAL(CcoordOps::get_coord_from_strides(
-                          nb_grid_pts1, DynGridIndex{}, strides1, 1), ccoord1);
+    CHECK_EQ(CcoordOps::get_coord_from_strides(
+                 nb_grid_pts1, DynGridIndex{}, strides1, 1), ccoord1);
 
     DynGridIndex nb_grid_pts2{1, 1, 2};
     DynGridIndex strides2{1, 1, 1};
     DynGridIndex ccoord2{0, 0, 1};
-    BOOST_CHECK_EQUAL(CcoordOps::get_coord_from_strides(
-                          nb_grid_pts2, DynGridIndex{}, strides2, 1), ccoord2);
+    CHECK_EQ(CcoordOps::get_coord_from_strides(
+                 nb_grid_pts2, DynGridIndex{}, strides2, 1), ccoord2);
 
     DynGridIndex nb_grid_pts3{1, 2, 1};
     DynGridIndex strides3{1, 1, 1};
     DynGridIndex ccoord3{0, 1, 0};
-    BOOST_CHECK_EQUAL(CcoordOps::get_coord_from_strides(
-                          nb_grid_pts3, DynGridIndex{}, strides3, 1), ccoord3);
+    CHECK_EQ(CcoordOps::get_coord_from_strides(
+                 nb_grid_pts3, DynGridIndex{}, strides3, 1), ccoord3);
   }
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace ccoords_operations
+  TEST_SUITE_END();
 
 }  // namespace muGrid

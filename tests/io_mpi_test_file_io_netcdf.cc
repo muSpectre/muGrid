@@ -35,7 +35,6 @@
 
 #include <stdio.h>
 
-#include <boost/mpl/list.hpp>
 
 #include "mpi_context.hh"
 
@@ -51,9 +50,10 @@
 using muGrid::operator<<;
 
 namespace muGrid {
-  BOOST_AUTO_TEST_SUITE(file_io_netcdf);
+  TEST_SUITE_BEGIN("file_io_netcdf");
+  namespace file_io_netcdf {
 
-  BOOST_FIXTURE_TEST_CASE(FileIONetCDFCWrite, FileIOFixture) {
+  TEST_CASE_FIXTURE(FileIOFixture, "FileIONetCDFCWrite") {
     // Use unique filename based on MPI size to avoid race conditions when
     // tests run in parallel with different process counts
     const std::string file_name{"test_parallel_file_np" +
@@ -123,7 +123,7 @@ namespace muGrid {
     file_io_netcdf_w.close();
   };
 
-  BOOST_FIXTURE_TEST_CASE(FileIONetCDFRead, FileIOFixture) {
+  TEST_CASE_FIXTURE(FileIOFixture, "FileIONetCDFRead") {
     // test reading of NetCDF file (use unique filename based on MPI size)
     const std::string file_name{"test_parallel_file_np" +
                                 std::to_string(this->comm.size()) + ".nc"};
@@ -145,7 +145,7 @@ namespace muGrid {
             this->comm.rank() * muGrid::ipow(this->spatial_dimension, 4) *
                 this->nb_subdomain_grid_pts[0] *
                 this->nb_subdomain_grid_pts[1] * 2)};
-        BOOST_CHECK_EQUAL(value(i), reference);
+        CHECK_EQ(value(i), reference);
       }
     }
 
@@ -158,7 +158,7 @@ namespace muGrid {
             this->comm.rank() * muGrid::ipow(this->spatial_dimension, 2) *
                 this->nb_subdomain_grid_pts[0] *
                 this->nb_subdomain_grid_pts[1] * 2)};
-        BOOST_CHECK_EQUAL(value(i), reference);
+        CHECK_EQ(value(i), reference);
       }
     }
 
@@ -168,13 +168,13 @@ namespace muGrid {
       fill_value++;
       for (int i = 0; i < 2; i++) {
         int reference = fill_value * (i + 1) + this->comm.rank() * 100;
-        BOOST_CHECK_EQUAL(value(i), reference);
+        CHECK_EQ(value(i), reference);
       }
     }
     file_io_netcdf_r.close();  // close file
   };
 
-  BOOST_FIXTURE_TEST_CASE(FileIONetCDFAppend, FileIOFixture) {
+  TEST_CASE_FIXTURE(FileIOFixture, "FileIONetCDFAppend") {
     // fill the fields with other values than in previous write
     for (auto && id_val : this->t4_field_map.enumerate_indices()) {
       auto && index{std::get<0>(id_val)};
@@ -236,7 +236,7 @@ namespace muGrid {
 
     // does it know about all current frames
     Index_t n_frames{2};
-    BOOST_CHECK_EQUAL(file_io_netcdf_a.size(), n_frames);
+    CHECK_EQ(file_io_netcdf_a.size(), n_frames);
 
     // test overwrite and append!
     Index_t frame{0};
@@ -253,7 +253,7 @@ namespace muGrid {
         auto && value{std::get<1>(id_val)};
         for (int i = 0; i < 16; i++) {
           Real reference{static_cast<Real>(index * 16 + i) / 4};
-          BOOST_CHECK_EQUAL(value(i), reference);
+          CHECK_EQ(value(i), reference);
         }
       }
 
@@ -262,7 +262,7 @@ namespace muGrid {
         auto && value{std::get<1>(id_val)};
         for (int i = 0; i < 4; i++) {
           Real reference{static_cast<Real>(index * 4 * 2 + 2 * i) / 2};
-          BOOST_CHECK_EQUAL(value(i), reference);
+          CHECK_EQ(value(i), reference);
         }
       }
 
@@ -273,7 +273,7 @@ namespace muGrid {
         fill_value++;
         for (int i = 0; i < 2; i++) {
           int reference = fill_value * (i + 1) + this->comm.rank() * 100;
-          BOOST_CHECK_EQUAL(value(i), reference);
+          CHECK_EQ(value(i), reference);
         }
       }
       */
@@ -285,7 +285,7 @@ namespace muGrid {
   // TODO(RLeute): read with a different number of processors than the file was
   // written, especially for local fields (e.g. write 2 procs read 1 and 3
   // procs)!!!
-  BOOST_AUTO_TEST_CASE(VaryingNumberOfProcs) {
+  TEST_CASE("VaryingNumberOfProcs") {
     // read/write with different number of processors (1 proc and 2 proc)
     // in total the following operations are done on the same file (1p means
     // operation done with one processor 2p with two processors):
@@ -430,7 +430,7 @@ namespace muGrid {
         file_io_netcdf_r.register_field_collection(global_fc_1);
         // file_io_netcdf_r.register_field_collection(local_fc_1);
         Index_t n_frames_r{1};
-        BOOST_CHECK_EQUAL(file_io_netcdf_r.size(), n_frames_r);
+        CHECK_EQ(file_io_netcdf_r.size(), n_frames_r);
         file_io_netcdf_r.read(0);  // read frame 0
         // check values
         for (auto && id_val : t2_field_map_1.enumerate_indices()) {
@@ -442,7 +442,7 @@ namespace muGrid {
                 comm_1.rank() * muGrid::ipow(spatial_dimension, 2) *
                     nb_subdomain_grid_pts_1[0] * nb_subdomain_grid_pts_1[1] *
                     2)};
-            BOOST_CHECK_EQUAL(value(i), reference);
+            CHECK_EQ(value(i), reference);
           }
         }
         /*
@@ -457,7 +457,7 @@ namespace muGrid {
           fill_value_1++;
           for (int i = 0; i < 2; i++) {
             int reference = fill_value_1 * (i + 1) + (index >= 18 ? 100 : 0);
-            BOOST_CHECK_EQUAL(value(i), reference);
+            CHECK_EQ(value(i), reference);
           }
         }
         */
@@ -470,7 +470,7 @@ namespace muGrid {
         FileIONetCDF file_io_netcdf_a(file_name, open_mode_a, comm_1);
         // does it know about all current frames
         Index_t n_frames_a{1};
-        BOOST_CHECK_EQUAL(file_io_netcdf_a.size(), n_frames_a);
+        CHECK_EQ(file_io_netcdf_a.size(), n_frames_a);
         file_io_netcdf_a.register_field_collection(global_fc_1);
         // file_io_netcdf_a.register_field_collection(local_fc_1);
         file_io_netcdf_a.append_frame().write();  // write frame 1
@@ -481,9 +481,9 @@ namespace muGrid {
         // you can only write a file once afterwards you can only append or read
         std::cout << "write(1p) - not possible to write two times the same file"
                   << std::endl;
-        BOOST_CHECK_THROW(
-            FileIONetCDF file_io_netcdf_w(file_name, open_mode_w, comm_1),
-            std::runtime_error);
+        CHECK_THROWS_AS(
+          FileIONetCDF(file_name, open_mode_w, comm_1),
+          std::runtime_error);
       }
 
       MPI_Barrier(comm_2.get_mpi_comm());
@@ -497,7 +497,7 @@ namespace muGrid {
       file_io_netcdf_r.register_field_collection(global_fc_2);
       // file_io_netcdf_r.register_field_collection(local_fc_2);
       Index_t n_frames_r{2};
-      BOOST_CHECK_EQUAL(file_io_netcdf_r.size(), n_frames_r);
+      CHECK_EQ(file_io_netcdf_r.size(), n_frames_r);
       file_io_netcdf_r.read(1);  // read frame 1
       // check values
       for (auto && id_val : t2_field_map_2.enumerate_indices()) {
@@ -508,7 +508,7 @@ namespace muGrid {
               index * muGrid::ipow(spatial_dimension, 2) * 2 + 2 * i +
               comm_2.rank() * muGrid::ipow(spatial_dimension, 2) *
                   nb_subdomain_grid_pts_2[0] * nb_subdomain_grid_pts_2[1] * 2)};
-          BOOST_CHECK_EQUAL(value(i), reference);
+          CHECK_EQ(value(i), reference);
         }
       }
       /*
@@ -523,7 +523,7 @@ namespace muGrid {
         fill_value_1++;
         for (int i = 0; i < 2; i++) {
           int reference = fill_value_1 * (i + 1) + comm_2.rank() * 100;
-          BOOST_CHECK_EQUAL(value(i), reference);
+          CHECK_EQ(value(i), reference);
         }
       }
       */
@@ -553,7 +553,7 @@ namespace muGrid {
       FileIONetCDF file_io_netcdf_a(file_name, open_mode_a, comm_2);
       // does it know about all current frames
       Index_t n_frames_a{2};
-      BOOST_CHECK_EQUAL(file_io_netcdf_a.size(), n_frames_a);
+      CHECK_EQ(file_io_netcdf_a.size(), n_frames_a);
       file_io_netcdf_a.register_field_collection(global_fc_2);
       // file_io_netcdf_a.register_field_collection(local_fc_2);
       file_io_netcdf_a.append_frame().write();  // write frame 2
@@ -568,7 +568,7 @@ namespace muGrid {
         file_io_netcdf_r.register_field_collection(global_fc_1);
         // file_io_netcdf_r.register_field_collection(local_fc_1);
         Index_t n_frames_r{3};
-        BOOST_CHECK_EQUAL(file_io_netcdf_r.size(), n_frames_r);
+        CHECK_EQ(file_io_netcdf_r.size(), n_frames_r);
         file_io_netcdf_r.read(2);  // read frame 2
         // check values
         for (auto && id_val : t2_field_map_1.enumerate_indices()) {
@@ -576,7 +576,7 @@ namespace muGrid {
           auto && value{std::get<1>(id_val)};
           Real reference = 20 + (index >= 6 ? 1 : 0) + 1;
           for (int i = 0; i < 4; i++) {
-            BOOST_CHECK_EQUAL(value(i), reference);
+            CHECK_EQ(value(i), reference);
           }
         }
         /*
@@ -585,7 +585,7 @@ namespace muGrid {
           auto && value{std::get<1>(id_val)};
           int reference = 20 + (index >= 18 ? 1 : 0) + 1;
           for (int i = 0; i < 2; i++) {
-            BOOST_CHECK_EQUAL(value(i), reference);
+            CHECK_EQ(value(i), reference);
           }
         }
         */
@@ -595,7 +595,8 @@ namespace muGrid {
   };
 #endif
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace file_io_netcdf
+  TEST_SUITE_END();
 
   
   /* ---------------------------------------------------------------------- */
@@ -606,7 +607,7 @@ namespace muGrid {
     std::vector<std::string> names;
   };
 
-  BOOST_FIXTURE_TEST_CASE(FileIONetCDFEmptyRankWriteRead, FileIOFixtureEmptyRank) {
+  TEST_CASE_FIXTURE(FileIOFixtureEmptyRank, "FileIONetCDFEmptyRankWriteRead") {
     const std::string file_name{"test_empty_rank_np" + 
                                 std::to_string(this->comm.size()) + ".nc"};
     remove(file_name.c_str());
@@ -633,7 +634,7 @@ namespace muGrid {
       
       // Verification
       if (this->pixel_map.size() > 0) {
-          BOOST_CHECK(this->pixel_field.eigen_vec().mean() != -123.45);
+          CHECK(this->pixel_field.eigen_vec().mean() != -123.45);
       }
     }
   }

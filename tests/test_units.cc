@@ -43,36 +43,37 @@
 
 namespace muGrid {
 
-  BOOST_AUTO_TEST_SUITE(unit_checks);
+  TEST_SUITE_BEGIN("unit_checks");
+  namespace unit_checks {
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(prime_generation) {
+  TEST_CASE("prime_generation") {
     const auto primes{testGoodies::generate_primes(7, 28)};
     const std::vector<Uint> primes_ref{7, 11, 13, 17, 19, 23};
 
-    BOOST_CHECK_EQUAL(primes_ref.size(), primes.size());
+    CHECK_EQ(primes_ref.size(), primes.size());
 
     for (auto && val_ref : akantu::zip(primes, primes_ref)) {
       const auto & val{std::get<0>(val_ref)};
       const auto & ref{std::get<1>(val_ref)};
-      BOOST_CHECK_EQUAL(ref, val);
+      CHECK_EQ(ref, val);
     }
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(gcd_test) {
+  TEST_CASE("gcd_test") {
     const auto primes{testGoodies::generate_primes(10, 100)};
 
     // check that gcd of two primes is one
-    BOOST_CHECK_EQUAL(1, compute_gcd(primes[0], primes[1]));
+    CHECK_EQ(1, compute_gcd(primes[0], primes[1]));
 
     // check that the gcd of two primes times a third prime is that third prime
-    BOOST_CHECK_EQUAL(
-        primes[2], compute_gcd(primes[0] * primes[2], primes[1] * primes[2]));
+    CHECK_EQ(
+primes[2], compute_gcd(primes[0] * primes[2], primes[1] * primes[2]));
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(fraction_reduction) {
+  TEST_CASE("fraction_reduction") {
     testGoodies::RandRange<Int> rand_int{};
 
     const auto primes{testGoodies::generate_primes(10, 100)};
@@ -81,86 +82,86 @@ namespace muGrid {
     // 1) not a fraction
     auto num{primes[0]};
     UnitExponent sub_unit(num);
-    BOOST_CHECK_EQUAL(sub_unit.get_numerator(), num);
+    CHECK_EQ(sub_unit.get_numerator(), num);
     // 2) two primes
     auto den{primes[1]};
     sub_unit = UnitExponent(num, den);
-    BOOST_CHECK_EQUAL(sub_unit.get_numerator(), num);
-    BOOST_CHECK_EQUAL(sub_unit.get_denominator(), den);
+    CHECK_EQ(sub_unit.get_numerator(), num);
+    CHECK_EQ(sub_unit.get_denominator(), den);
     // 3) no common factor
     auto factor1{primes[2]};
     auto factor2{primes[3]};
     sub_unit = UnitExponent(num * factor1, den * factor2);
-    BOOST_CHECK_EQUAL(sub_unit.get_numerator(), num * factor1);
-    BOOST_CHECK_EQUAL(sub_unit.get_denominator(), den * factor2);
+    CHECK_EQ(sub_unit.get_numerator(), num * factor1);
+    CHECK_EQ(sub_unit.get_denominator(), den * factor2);
     // 4) denominator is zero
-    BOOST_CHECK_THROW(UnitExponent(num, 0), RuntimeError);
-    BOOST_CHECK_THROW(UnitExponent(num, 0), UnitError);
+    CHECK_THROWS_AS(UnitExponent(num, 0), RuntimeError);
+    CHECK_THROWS_AS(UnitExponent(num, 0), UnitError);
 
     // simple cases, just sign things
     sub_unit = UnitExponent(num, -1);
-    BOOST_CHECK_EQUAL(sub_unit.get_numerator(), -num);
-    BOOST_CHECK_EQUAL(sub_unit.get_denominator(), 1);
+    CHECK_EQ(sub_unit.get_numerator(), -num);
+    CHECK_EQ(sub_unit.get_denominator(), 1);
 
     // reducing cases:
     // 1) standard
     sub_unit = UnitExponent(num * factor1, den * factor1);
-    BOOST_CHECK_EQUAL(sub_unit.get_numerator(), num);
-    BOOST_CHECK_EQUAL(sub_unit.get_denominator(), den);
+    CHECK_EQ(sub_unit.get_numerator(), num);
+    CHECK_EQ(sub_unit.get_denominator(), den);
     // 2) with sign flip
     sub_unit = UnitExponent(num * factor1, -den * factor1);
-    BOOST_CHECK_EQUAL(sub_unit.get_numerator(), -num);
-    BOOST_CHECK_EQUAL(sub_unit.get_denominator(), den);
+    CHECK_EQ(sub_unit.get_numerator(), -num);
+    CHECK_EQ(sub_unit.get_denominator(), den);
   }
 
-  BOOST_AUTO_TEST_CASE(comparison_operators) {
+  TEST_CASE("comparison_operators") {
     UnitExponent a{-2};
     UnitExponent b{1, 2};
     UnitExponent c{2, 3};
     UnitExponent d{1};
 
-    BOOST_CHECK_LT(a, b);
-    BOOST_CHECK_LT(a, c);
-    BOOST_CHECK_LT(a, d);
+    CHECK_LT(a, b);
+    CHECK_LT(a, c);
+    CHECK_LT(a, d);
 
-    BOOST_CHECK_LT(b, c);
-    BOOST_CHECK_LT(b, d);
+    CHECK_LT(b, c);
+    CHECK_LT(b, d);
 
-    BOOST_CHECK_LT(c, d);
+    CHECK_LT(c, d);
 
-    BOOST_CHECK(not(a < a));
-    BOOST_CHECK(not(b < a));
-    BOOST_CHECK(not(c < a));
-    BOOST_CHECK(not(d < a));
+    CHECK(not(a < a));
+    CHECK(not(b < a));
+    CHECK(not(c < a));
+    CHECK(not(d < a));
 
-    BOOST_CHECK(not(b < b));
-    BOOST_CHECK(not(c < b));
-    BOOST_CHECK(not(d < b));
+    CHECK(not(b < b));
+    CHECK(not(c < b));
+    CHECK(not(d < b));
 
-    BOOST_CHECK(not(c < c));
-    BOOST_CHECK(not(d < c));
+    CHECK(not(c < c));
+    CHECK(not(d < c));
 
-    BOOST_CHECK(not(d < d));
+    CHECK(not(d < d));
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(unit_operations) {
+  TEST_CASE("unit_operations") {
     const Int num1{1};
     const Int num2{2};
     const UnitExponent a{num1};
     const UnitExponent b{num2};
 
-    BOOST_CHECK_EQUAL(a, a + a);
-    BOOST_CHECK_EQUAL(a, a - a);
-    BOOST_CHECK_EQUAL(b, a * a);
-    BOOST_CHECK_EQUAL(a, b / a);
+    CHECK_EQ(a, a + a);
+    CHECK_EQ(a, a - a);
+    CHECK_EQ(b, a * a);
+    CHECK_EQ(a, b / a);
 
-    BOOST_CHECK_THROW(a + b, UnitError);
-    BOOST_CHECK_THROW(a + b, UnitError);
+    CHECK_THROWS_AS(a + b, UnitError);
+    CHECK_THROWS_AS(a + b, UnitError);
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(full_operation) {
+  TEST_CASE("full_operation") {
     const Unit length{Unit::length()};
     const Unit force{Unit::mass() * Unit::length() /
                         (Unit::time() * Unit::time())};
@@ -170,40 +171,41 @@ namespace muGrid {
 
     const Unit energy{force * length};
 
-    BOOST_CHECK_EQUAL(energy, stress * volume);
+    CHECK_EQ(energy, stress * volume);
 
-    BOOST_CHECK_EQUAL(energy.get_temperature(), UnitExponent(0));
-    BOOST_CHECK_EQUAL(energy.get_length(), UnitExponent(2));
-    BOOST_CHECK_EQUAL(energy.get_mass(), UnitExponent(1));
-    BOOST_CHECK_EQUAL(energy.get_time(), UnitExponent(-2));
+    CHECK_EQ(energy.get_temperature(), UnitExponent(0));
+    CHECK_EQ(energy.get_length(), UnitExponent(2));
+    CHECK_EQ(energy.get_mass(), UnitExponent(1));
+    CHECK_EQ(energy.get_time(), UnitExponent(-2));
     std::string energy_ref{"l²·m·t⁻²"};
     std::stringstream energy_ostream{};
     energy_ostream << energy;
-    BOOST_CHECK_EQUAL(energy_ostream.str(), energy_ref);
+    CHECK_EQ(energy_ostream.str(), energy_ref);
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(tag_discrimination) {
+  TEST_CASE("tag_discrimination") {
     constexpr Int SomeTag{24};
     const Unit l1{Unit::length()};
     const Unit l2{Unit::length(SomeTag)};
     const Unit t1{Unit::time()};
     const Unit t2{Unit::time(SomeTag)};
 
-    BOOST_CHECK_THROW(l1 + l2, UnitError);
-    BOOST_CHECK_THROW(l1 * l2, UnitError);
-    BOOST_CHECK_THROW(t1 * l2, UnitError);
-    BOOST_CHECK_THROW(t2 + l2, UnitError);
+    CHECK_THROWS_AS(l1 + l2, UnitError);
+    CHECK_THROWS_AS(l1 * l2, UnitError);
+    CHECK_THROWS_AS(t1 * l2, UnitError);
+    CHECK_THROWS_AS(t2 + l2, UnitError);
 
-    BOOST_CHECK_NO_THROW(l2 * l2);
-    BOOST_CHECK_NO_THROW(t2 * l2);
+    CHECK_NOTHROW(l2 * l2);
+    CHECK_NOTHROW(t2 * l2);
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(hashability_test) {
+  TEST_CASE("hashability_test") {
     std::map<Unit, int> map{};
     map[Unit::length()] = 24;
   }
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace unit_checks
+  TEST_SUITE_END();
 
 }  // namespace muGrid

@@ -42,7 +42,8 @@
 
 namespace muGrid {
 
-    BOOST_AUTO_TEST_SUITE(device_alloc_test);
+    TEST_SUITE_BEGIN("device_alloc_test");
+    namespace device_alloc_test {
 
     namespace {
         //! Host-backed fake allocator recording what was called on its ctx.
@@ -78,43 +79,43 @@ namespace muGrid {
     }  // namespace
 
     /* ---------------------------------------------------------------------- */
-    BOOST_AUTO_TEST_CASE(rejects_incomplete_allocator) {
+    TEST_CASE("rejects_incomplete_allocator") {
         DeviceAllocator a{};
-        BOOST_CHECK_THROW(set_device_allocator(a), RuntimeError);
-        BOOST_CHECK(!device_allocator_is_external());
+        CHECK_THROWS_AS(set_device_allocator(a), RuntimeError);
+        CHECK(!device_allocator_is_external());
     }
 
     /* ---------------------------------------------------------------------- */
-    BOOST_AUTO_TEST_CASE(frees_go_to_the_producing_allocator) {
+    TEST_CASE("frees_go_to_the_producing_allocator") {
         ClearAllocatorGuard guard{};
         FakeAllocator first{}, second{};
 
         set_device_allocator(first.registration());
-        BOOST_CHECK(device_allocator_is_external());
+        CHECK(device_allocator_is_external());
         void * p1{device_allocate(64)};
-        BOOST_CHECK_EQUAL(first.nb_allocs, 1);
+        CHECK_EQ(first.nb_allocs, 1);
 
         // Replacing the allocator must neither free nor release `first`
         // while p1 is alive.
         set_device_allocator(second.registration());
         void * p2{device_allocate(64)};
-        BOOST_CHECK_EQUAL(second.nb_allocs, 1);
-        BOOST_CHECK_EQUAL(first.nb_releases, 0);
+        CHECK_EQ(second.nb_allocs, 1);
+        CHECK_EQ(first.nb_releases, 0);
 
         device_deallocate(p1);
-        BOOST_CHECK_EQUAL(first.nb_frees, 1);
-        BOOST_CHECK_EQUAL(second.nb_frees, 0);
+        CHECK_EQ(first.nb_frees, 1);
+        CHECK_EQ(second.nb_frees, 0);
         // Replaced and its last pointer gone: released exactly once.
-        BOOST_CHECK_EQUAL(first.nb_releases, 1);
+        CHECK_EQ(first.nb_releases, 1);
 
         device_deallocate(p2);
-        BOOST_CHECK_EQUAL(second.nb_frees, 1);
+        CHECK_EQ(second.nb_frees, 1);
         // Still current, so not released.
-        BOOST_CHECK_EQUAL(second.nb_releases, 0);
+        CHECK_EQ(second.nb_releases, 0);
     }
 
     /* ---------------------------------------------------------------------- */
-    BOOST_AUTO_TEST_CASE(clear_keeps_live_allocations_valid) {
+    TEST_CASE("clear_keeps_live_allocations_valid") {
         FakeAllocator fake{};
         set_device_allocator(fake.registration());
         std::vector<void *> ptrs{};
@@ -123,24 +124,25 @@ namespace muGrid {
         }
 
         clear_device_allocator();
-        BOOST_CHECK(!device_allocator_is_external());
-        BOOST_CHECK_EQUAL(fake.nb_releases, 0);
+        CHECK(!device_allocator_is_external());
+        CHECK_EQ(fake.nb_releases, 0);
 
         for (auto * p : ptrs) {
             device_deallocate(p);
         }
-        BOOST_CHECK_EQUAL(fake.nb_frees, 3);
-        BOOST_CHECK_EQUAL(fake.nb_releases, 1);
+        CHECK_EQ(fake.nb_frees, 3);
+        CHECK_EQ(fake.nb_releases, 1);
     }
 
     /* ---------------------------------------------------------------------- */
-    BOOST_AUTO_TEST_CASE(unused_allocator_released_on_clear) {
+    TEST_CASE("unused_allocator_released_on_clear") {
         FakeAllocator fake{};
         set_device_allocator(fake.registration());
         clear_device_allocator();
-        BOOST_CHECK_EQUAL(fake.nb_releases, 1);
+        CHECK_EQ(fake.nb_releases, 1);
     }
 
-    BOOST_AUTO_TEST_SUITE_END();
+    }  // namespace device_alloc_test
+    TEST_SUITE_END();
 
 }  // namespace muGrid

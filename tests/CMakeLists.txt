@@ -1,6 +1,3 @@
-# Find Boost.Test
-find_package(Boost COMPONENTS unit_test_framework QUIET)
-
 # Find PAPI for performance tests (optional)
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
@@ -12,151 +9,164 @@ else()
     message(STATUS "PAPI not found - performance tests will be skipped")
 endif()
 
-if(Boost_FOUND)
-    # Serial test sources
-    set(MUGRID_TEST_SOURCES
-        main_test_suite.cc
-        header_test_ccoord_operations.cc
-        header_test_ref_array.cc
-        header_test_t4_map.cc
-        header_test_tensor_algebra.cc
-        test_allocation_profiler.cc
-        test_ccoord_operations.cc
-        test_convolution_operator.cc
-        test_device_alloc.cc
-        test_exception.cc
-        test_environment.cc
-        test_field.cc
-        test_field_gpu.cc
-        test_field_collection.cc
-        test_field_map.cc
-        test_goodies.cc
-        test_linalg.cc
-        test_mapped_fields.cc
-        test_mapped_state_fields.cc
-        test_state_field_maps.cc
-        test_state_fields.cc
-        test_units.cc
-        test_fft_engine.cc
+# Find or fetch doctest, the framework of the C++ tests (header-only)
+find_package(doctest 2.4.11 QUIET)
+if(NOT doctest_FOUND)
+    message(STATUS "doctest not found, fetching from GitHub...")
+    # Only the header is needed: no static library with a main function, and
+    # nothing of doctest in muGrid's installation
+    set(DOCTEST_WITH_MAIN_IN_STATIC_LIB OFF CACHE BOOL "" FORCE)
+    set(DOCTEST_NO_INSTALL ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        doctest
+        GIT_REPOSITORY https://github.com/doctest/doctest.git
+        GIT_TAG v2.5.3
+        GIT_SHALLOW TRUE
     )
+    FetchContent_MakeAvailable(doctest)
+endif()
 
-    # Add NetCDF tests if available
-    if(MUGRID_ENABLE_NETCDF)
-        list(APPEND MUGRID_TEST_SOURCES
-            io_test_file_io_base.cc
-            io_test_file_io_netcdf.cc
-        )
+# Serial test sources
+set(MUGRID_TEST_SOURCES
+    main_test_suite.cc
+    header_test_ccoord_operations.cc
+    header_test_ref_array.cc
+    header_test_t4_map.cc
+    header_test_tensor_algebra.cc
+    test_allocation_profiler.cc
+    test_ccoord_operations.cc
+    test_convolution_operator.cc
+    test_device_alloc.cc
+    test_exception.cc
+    test_environment.cc
+    test_field.cc
+    test_field_gpu.cc
+    test_field_collection.cc
+    test_field_map.cc
+    test_goodies.cc
+    test_linalg.cc
+    test_mapped_fields.cc
+    test_mapped_state_fields.cc
+    test_state_field_maps.cc
+    test_state_fields.cc
+    test_units.cc
+    test_fft_engine.cc
+)
+
+# Add NetCDF tests if available
+if(MUGRID_ENABLE_NETCDF)
+    list(APPEND MUGRID_TEST_SOURCES
+        io_test_file_io_base.cc
+        io_test_file_io_netcdf.cc
+    )
+endif()
+
+# Main test suite executable
+add_executable(mugrid_main_test_suite ${MUGRID_TEST_SOURCES})
+target_link_libraries(mugrid_main_test_suite PRIVATE
+    muGrid
+    doctest::doctest
+)
+if(MUGRID_ENABLE_NETCDF)
+    target_link_libraries(mugrid_main_test_suite PRIVATE ${MUGRID_NETCDF_LIBRARIES})
+endif()
+target_include_directories(mugrid_main_test_suite PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/libmugrid
+    ${CMAKE_SOURCE_DIR}/src
+)
+
+# Register test
+# When MPI and NetCDF are enabled, some tests (io_test_file_io_netcdf.cc) use
+# MPIContext which requires proper MPI initialization. With HPC-X/OpenMPI,
+# running without mpiexec causes collective operations to hang.
+set(MUGRID_MAIN_TEST_LAUNCHER)
+if(MUGRID_ENABLE_MPI AND MUGRID_ENABLE_NETCDF)
+    find_program(MPIEXEC_EXECUTABLE mpiexec)
+    if(MPIEXEC_EXECUTABLE)
+        set(MUGRID_MAIN_TEST_LAUNCHER ${MPIEXEC_EXECUTABLE} -n 1 --oversubscribe)
     endif()
+endif()
+add_test(NAME mugrid_main_test_suite
+    COMMAND ${MUGRID_MAIN_TEST_LAUNCHER} $<TARGET_FILE:mugrid_main_test_suite>)
+set_tests_properties(mugrid_main_test_suite PROPERTIES TIMEOUT 300)
 
-    # Main test suite executable
-    add_executable(mugrid_main_test_suite ${MUGRID_TEST_SOURCES})
-    target_link_libraries(mugrid_main_test_suite PRIVATE
-        muGrid
-        Boost::unit_test_framework
-    )
-    if(MUGRID_ENABLE_NETCDF)
-        target_link_libraries(mugrid_main_test_suite PRIVATE ${MUGRID_NETCDF_LIBRARIES})
-    endif()
-    target_include_directories(mugrid_main_test_suite PRIVATE
-        ${CMAKE_SOURCE_DIR}/src/libmugrid
-        ${CMAKE_SOURCE_DIR}/src
-    )
+# FFT engine tests again with the host backend's N-D transforms hidden
+# (MUGRID_FFT_NO_ND=1 selects PocketFFTAxisBackend), which is the only way
+# to reach the engine's axis-by-axis transform paths.
+add_test(NAME mugrid_fft_no_nd_test_suite
+    COMMAND ${MUGRID_MAIN_TEST_LAUNCHER} $<TARGET_FILE:mugrid_main_test_suite>
+        --test-suite=fft_engine_tests)
+set_tests_properties(mugrid_fft_no_nd_test_suite PROPERTIES
+    TIMEOUT 300
+    ENVIRONMENT "MUGRID_FFT_NO_ND=1"
+)
 
-    # Register test
-    # When MPI and NetCDF are enabled, some tests (io_test_file_io_netcdf.cc) use
-    # MPIContext which requires proper MPI initialization. With HPC-X/OpenMPI,
-    # running without mpiexec causes collective operations to hang.
-    set(MUGRID_MAIN_TEST_LAUNCHER)
-    if(MUGRID_ENABLE_MPI AND MUGRID_ENABLE_NETCDF)
-        find_program(MPIEXEC_EXECUTABLE mpiexec)
-        if(MPIEXEC_EXECUTABLE)
-            set(MUGRID_MAIN_TEST_LAUNCHER ${MPIEXEC_EXECUTABLE} -n 1 --oversubscribe)
-        endif()
-    endif()
-    add_test(NAME mugrid_main_test_suite
-        COMMAND ${MUGRID_MAIN_TEST_LAUNCHER} $<TARGET_FILE:mugrid_main_test_suite>)
-    set_tests_properties(mugrid_main_test_suite PROPERTIES TIMEOUT 300)
+# gpu_runtime.hh must refuse a per-thread default stream (#error): the
+# communicator's device exchanges rely on stream 0 being the legacy one.
+# The target is not part of the build; the test builds it and expects
+# the #error.
+if(MUGRID_ENABLE_CUDA OR MUGRID_ENABLE_HIP)
+    add_executable(gpu_runtime_needs_legacy_stream EXCLUDE_FROM_ALL
+        gpu_runtime_needs_legacy_stream.cc)
+    target_link_libraries(gpu_runtime_needs_legacy_stream PRIVATE muGrid)
+    target_compile_definitions(gpu_runtime_needs_legacy_stream PRIVATE
+        $<IF:$<BOOL:${MUGRID_ENABLE_CUDA}>,CUDA_API_PER_THREAD_DEFAULT_STREAM,HIP_API_PER_THREAD_DEFAULT_STREAM>)
+    add_test(NAME gpu_runtime_needs_legacy_stream
+        COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR}
+            --target gpu_runtime_needs_legacy_stream)
+    set_tests_properties(gpu_runtime_needs_legacy_stream PROPERTIES
+        PASS_REGULAR_EXPRESSION "requires the legacy default stream"
+        TIMEOUT 300)
+endif()
 
-    # FFT engine tests again with the host backend's N-D transforms hidden
-    # (MUGRID_FFT_NO_ND=1 selects PocketFFTAxisBackend), which is the only way
-    # to reach the engine's axis-by-axis transform paths.
-    add_test(NAME mugrid_fft_no_nd_test_suite
-        COMMAND ${MUGRID_MAIN_TEST_LAUNCHER} $<TARGET_FILE:mugrid_main_test_suite>
-            --run_test=fft_engine_tests)
-    set_tests_properties(mugrid_fft_no_nd_test_suite PROPERTIES
-        TIMEOUT 300
-        ENVIRONMENT "MUGRID_FFT_NO_ND=1"
-    )
+# MPI test sources
+set(MUGRID_MPI_TEST_SOURCES
+    main_test_suite.cc
+    mpi_test_communicator.cc
+    mpi_test_decomposition.cc
+    mpi_test_field_map.cc
+)
 
-    # gpu_runtime.hh must refuse a per-thread default stream (#error): the
-    # communicator's device exchanges rely on stream 0 being the legacy one.
-    # The target is not part of the build; the test builds it and expects
-    # the #error.
-    if(MUGRID_ENABLE_CUDA OR MUGRID_ENABLE_HIP)
-        add_executable(gpu_runtime_needs_legacy_stream EXCLUDE_FROM_ALL
-            gpu_runtime_needs_legacy_stream.cc)
-        target_link_libraries(gpu_runtime_needs_legacy_stream PRIVATE muGrid)
-        target_compile_definitions(gpu_runtime_needs_legacy_stream PRIVATE
-            $<IF:$<BOOL:${MUGRID_ENABLE_CUDA}>,CUDA_API_PER_THREAD_DEFAULT_STREAM,HIP_API_PER_THREAD_DEFAULT_STREAM>)
-        add_test(NAME gpu_runtime_needs_legacy_stream
-            COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR}
-                --target gpu_runtime_needs_legacy_stream)
-        set_tests_properties(gpu_runtime_needs_legacy_stream PROPERTIES
-            PASS_REGULAR_EXPRESSION "requires the legacy default stream"
-            TIMEOUT 300)
-    endif()
+# Add MPI NetCDF test if both MPI and NetCDF are available
+if(MUGRID_ENABLE_MPI AND MUGRID_ENABLE_NETCDF)
+    list(APPEND MUGRID_MPI_TEST_SOURCES io_mpi_test_file_io_netcdf.cc)
+endif()
 
-    # MPI test sources
-    set(MUGRID_MPI_TEST_SOURCES
-        main_test_suite.cc
-        mpi_test_communicator.cc
-        mpi_test_decomposition.cc
-        mpi_test_field_map.cc
-    )
+# MPI test suite executable
+add_executable(mpi_mugrid_main_test_suite ${MUGRID_MPI_TEST_SOURCES})
+target_link_libraries(mpi_mugrid_main_test_suite PRIVATE
+    muGrid
+    doctest::doctest
+)
+if(MUGRID_ENABLE_NETCDF)
+    target_link_libraries(mpi_mugrid_main_test_suite PRIVATE ${MUGRID_NETCDF_LIBRARIES})
+endif()
+target_include_directories(mpi_mugrid_main_test_suite PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/libmugrid
+    ${CMAKE_SOURCE_DIR}/src
+)
 
-    # Add MPI NetCDF test if both MPI and NetCDF are available
-    if(MUGRID_ENABLE_MPI AND MUGRID_ENABLE_NETCDF)
-        list(APPEND MUGRID_MPI_TEST_SOURCES io_mpi_test_file_io_netcdf.cc)
-    endif()
-
-    # MPI test suite executable
-    add_executable(mpi_mugrid_main_test_suite ${MUGRID_MPI_TEST_SOURCES})
-    target_link_libraries(mpi_mugrid_main_test_suite PRIVATE
-        muGrid
-        Boost::unit_test_framework
-    )
-    if(MUGRID_ENABLE_NETCDF)
-        target_link_libraries(mpi_mugrid_main_test_suite PRIVATE ${MUGRID_NETCDF_LIBRARIES})
-    endif()
-    target_include_directories(mpi_mugrid_main_test_suite PRIVATE
-        ${CMAKE_SOURCE_DIR}/src/libmugrid
-        ${CMAKE_SOURCE_DIR}/src
-    )
-
-    # Register MPI tests
-    if(MUGRID_ENABLE_MPI)
-        find_program(MPIEXEC_EXECUTABLE mpiexec)
-        if(MPIEXEC_EXECUTABLE)
-            foreach(NP 1 2 4 8)
-                add_test(
-                    NAME mpi_mugrid_main_test_suite-np_${NP}
-                    COMMAND ${MPIEXEC_EXECUTABLE} -n ${NP} --oversubscribe $<TARGET_FILE:mpi_mugrid_main_test_suite>
-                )
-                set_tests_properties(mpi_mugrid_main_test_suite-np_${NP} PROPERTIES
-                    TIMEOUT 300
-                    PROCESSORS ${NP}
-                )
-            endforeach()
-        else()
-            message(WARNING "mpiexec not found, skipping MPI tests")
-        endif()
+# Register MPI tests
+if(MUGRID_ENABLE_MPI)
+    find_program(MPIEXEC_EXECUTABLE mpiexec)
+    if(MPIEXEC_EXECUTABLE)
+        foreach(NP 1 2 4 8)
+            add_test(
+                NAME mpi_mugrid_main_test_suite-np_${NP}
+                COMMAND ${MPIEXEC_EXECUTABLE} -n ${NP} --oversubscribe $<TARGET_FILE:mpi_mugrid_main_test_suite>
+            )
+            set_tests_properties(mpi_mugrid_main_test_suite-np_${NP} PROPERTIES
+                TIMEOUT 300
+                PROCESSORS ${NP}
+            )
+        endforeach()
     else()
-        # Without MPI, run as serial test
-        add_test(NAME mpi_mugrid_main_test_suite-with_stub COMMAND mpi_mugrid_main_test_suite)
-        set_tests_properties(mpi_mugrid_main_test_suite-with_stub PROPERTIES TIMEOUT 300)
+        message(WARNING "mpiexec not found, skipping MPI tests")
     endif()
 else()
-    message(STATUS "Boost.Test not found, skipping C++ unit tests")
+    # Without MPI, run as serial test
+    add_test(NAME mpi_mugrid_main_test_suite-with_stub COMMAND mpi_mugrid_main_test_suite)
+    set_tests_properties(mpi_mugrid_main_test_suite-with_stub PROPERTIES TIMEOUT 300)
 endif()
 
 # Python tests

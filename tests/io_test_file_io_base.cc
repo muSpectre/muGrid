@@ -33,7 +33,6 @@
  *
  */
 
-#include <boost/mpl/list.hpp>
 
 #include "mpi_context.hh"
 
@@ -41,24 +40,26 @@
 #include "io/file_io_netcdf.hh"
 
 namespace muGrid {
-  BOOST_AUTO_TEST_SUITE(file_io_base);
+  TEST_SUITE_BEGIN("file_io_base");
+  namespace file_io_base {
 
-  BOOST_AUTO_TEST_CASE(FileIOBaseClass) {
+  TEST_CASE("FileIOBaseClass") {
     const std::string file_name{"file_io_base_test.nc"};
     remove(file_name.c_str());  // remove test_file if it already exists
     FileIOBase::OpenMode open_mode{FileIOBase::OpenMode::Write};
     auto & comm{MPIContext::get_context().comm};
     FileIONetCDF file_io_object(file_name, open_mode, comm);
 
-    BOOST_CHECK_EQUAL(comm.size(), file_io_object.get_communicator().size());
+    CHECK_EQ(comm.size(), file_io_object.get_communicator().size());
 
     const FileFrame frame = file_io_object.append_frame();
-    BOOST_CHECK_EQUAL(file_io_object.size(), 1);
+    CHECK_EQ(file_io_object.size(), 1);
 
     for (volatile FileFrame frame_it : file_io_object) {
       continue;
     }
   };
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace file_io_base
+  TEST_SUITE_END();
 }  // namespace muGrid

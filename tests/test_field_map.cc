@@ -40,26 +40,27 @@
 #include "grid/iterators.hh"
 
 namespace muGrid {
-  BOOST_AUTO_TEST_SUITE(field_maps);
+  TEST_SUITE_BEGIN("field_maps");
+  namespace field_maps {
 
   using Maps =
-      boost::mpl::list<FieldMapFixture<Real, LocalFieldCollectionFixture>,
+      std::tuple<FieldMapFixture<Real, LocalFieldCollectionFixture>,
                        FieldMapFixture<Complex, LocalFieldCollectionFixture>,
                        FieldMapFixture<Real, GlobalFieldCollectionFixture>,
                        FieldMapFixture<Complex, GlobalFieldCollectionFixture>>;
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(construction_test, Fix, Maps, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, Maps, "construction_test") {
     typename FieldMap<typename Fix::type,
                       Mapping::Mut>::template Iterator<Mapping::Mut>
         beg{Fix::scalar_quad.begin()};
-    BOOST_CHECK_EQUAL((*beg).size(), 1);
-    BOOST_CHECK_EQUAL((*Fix::scalar_pixel.begin()).size(), Fix::NbQuadPts);
+    CHECK_EQ((*beg).size(), 1);
+    CHECK_EQ((*Fix::scalar_pixel.begin()).size(), Fix::NbQuadPts);
     // check also const version
     const auto & const_scalar_pixel{Fix::scalar_pixel};
-    BOOST_CHECK_EQUAL((*const_scalar_pixel.begin()).size(), Fix::NbQuadPts);
+    CHECK_EQ((*const_scalar_pixel.begin()).size(), Fix::NbQuadPts);
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(iteration_test, Fix, Maps, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, Maps, "iteration_test") {
     for (auto && tup : akantu::enumerate(Fix::scalar_pixel)) {
       const auto & i{std::get<0>(tup)};
       auto iterate{std::get<1>(tup)};
@@ -68,11 +69,11 @@ namespace muGrid {
     for (auto && tup : akantu::enumerate(Fix::scalar_pixel)) {
       const auto & i{std::get<0>(tup)};
       auto & iterate{std::get<1>(tup)};
-      BOOST_CHECK_EQUAL(iterate.norm(), i);
+      CHECK_EQ(iterate.norm(), i);
     }
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(static_size_test, Fix, Maps, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, Maps, "static_size_test") {
     using StaticMap_t = MatrixFieldMap<typename Fix::type, Mapping::Const,
                                        Fix::Dim, Fix::Dim, IterUnit::SubPt>;
     StaticMap_t static_map{Fix::matrix_field};
@@ -82,11 +83,11 @@ namespace muGrid {
     for (auto && tup : akantu::zip(Fix::matrix_quad, static_map)) {
       const auto & dynamic_iterate{std::get<0>(tup)};
       const auto & static_iterate{std::get<1>(tup)};
-      BOOST_CHECK_EQUAL((dynamic_iterate - static_iterate).norm(), 0);
+      CHECK_EQ((dynamic_iterate - static_iterate).norm(), 0);
     }
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(static_size_test_pixels, Fix, Maps, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, Maps, "static_size_test_pixels") {
     using StaticMatrixMap_t =
         MatrixFieldMap<typename Fix::type, Mapping::Const, Fix::Dim,
                        Fix::Dim * Fix::NbQuadPts, IterUnit::Pixel>;
@@ -97,7 +98,7 @@ namespace muGrid {
     for (auto && tup : akantu::zip(Fix::matrix_pixel, static_map)) {
       const auto & dynamic_iterate{std::get<0>(tup)};
       const auto & static_iterate{std::get<1>(tup)};
-      BOOST_CHECK_EQUAL((dynamic_iterate - static_iterate).norm(), 0);
+      CHECK_EQ((dynamic_iterate - static_iterate).norm(), 0);
     }
 
     using ScalarMap_t =
@@ -108,12 +109,12 @@ namespace muGrid {
       const auto & dynamic_iterate{std::get<0>(tup)};
       auto & static_iterate{std::get<1>(tup)};
       static_iterate += 1;
-      BOOST_CHECK_EQUAL(std::abs(dynamic_iterate(0, 0) - static_iterate), 0);
+      CHECK_EQ(std::abs(dynamic_iterate(0, 0) - static_iterate), 0);
     }
 
     // testing both operators -> and *
     for (auto it{static_map.begin()}; it != static_map.end(); ++it) {
-      BOOST_CHECK_EQUAL((*it).norm(), it->norm());
+      CHECK_EQ((*it).norm(), it->norm());
     }
 
     // testing array map and t2 map
@@ -128,7 +129,7 @@ namespace muGrid {
     for (auto && tup : akantu::zip(array_map, t2_map)) {
       const auto & array_iterate{std::get<0>(tup)};
       const auto & t2_iterate{std::get<1>(tup)};
-      BOOST_CHECK_EQUAL((array_iterate.matrix() - t2_iterate).norm(), 0);
+      CHECK_EQ((array_iterate.matrix() - t2_iterate).norm(), 0);
     }
     // testing t4 map
     using StaticMatrix4Map_t =
@@ -144,11 +145,11 @@ namespace muGrid {
     for (auto && tup : akantu::zip(matrix4_map, t4_map)) {
       const auto & matrix4_iterate{std::get<0>(tup)};
       const auto & t4_iterate{std::get<1>(tup)};
-      BOOST_CHECK_EQUAL((matrix4_iterate.matrix() - t4_iterate).norm(), 0);
+      CHECK_EQ((matrix4_iterate.matrix() - t4_iterate).norm(), 0);
     }
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(enumeration_test, Fix, Maps, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, Maps, "enumeration_test") {
     for (auto && tup :
          akantu::zip(Fix::fc.get_pixel_indices(), Fix::scalar_pixel)) {
       const auto & i{std::get<0>(tup)};
@@ -158,11 +159,11 @@ namespace muGrid {
     for (auto && tup : Fix::scalar_pixel.enumerate_pixel_indices_fast()) {
       const auto & i{std::get<0>(tup)};
       auto & iterate{std::get<1>(tup)};
-      BOOST_CHECK_EQUAL(iterate.norm(), i);
+      CHECK_EQ(iterate.norm(), i);
     }
 
-    BOOST_CHECK_THROW(Fix::scalar_quad.enumerate_pixel_indices_fast(),
-                      FieldMapError);
+    CHECK_THROWS_AS(Fix::scalar_quad.enumerate_pixel_indices_fast(),
+                    FieldMapError);
 
     for (auto && tup :
          akantu::zip(Fix::fc.get_sub_pt_indices(this->sub_division_tag()),
@@ -175,7 +176,7 @@ namespace muGrid {
     for (auto && tup : Fix::scalar_quad.enumerate_indices()) {
       const auto & i{std::get<0>(tup)};
       auto & iterate{std::get<1>(tup)};
-      BOOST_CHECK_EQUAL(iterate.norm(), i);
+      CHECK_EQ(iterate.norm(), i);
     }
 
     for (auto && val : Fix::scalar_quad.enumerate_indices()) {
@@ -190,7 +191,7 @@ namespace muGrid {
     }
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(static_enumeration_test, Fix, Maps, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, Maps, "static_enumeration_test") {
     ScalarFieldMap<typename Fix::type, Mapping::Const, IterUnit::SubPt>
         static_scalar_quad{Fix::scalar_field};
     MatrixFieldMap<typename Fix::type, Mapping::Const, Fix::NbQuadPts, 1,
@@ -205,7 +206,7 @@ namespace muGrid {
     for (auto && tup : static_scalar_pixel.enumerate_indices()) {
       const auto & i{std::get<0>(tup)};
       auto & iterate{std::get<1>(tup)};
-      BOOST_CHECK_EQUAL(iterate.norm(), i);
+      CHECK_EQ(iterate.norm(), i);
     }
 
     for (auto && tup :
@@ -220,7 +221,7 @@ namespace muGrid {
       const auto & i{std::get<0>(tup)};
       auto & iterate{std::get<1>(tup)};
       // the std::remove_reference_t<decltype(... is because of the Complex case
-      BOOST_CHECK_EQUAL(iterate, std::remove_reference_t<decltype(iterate)>(i));
+      CHECK_EQ(iterate, std::remove_reference_t<decltype(iterate)>(i));
     }
 
     for (auto && val : static_scalar_quad.enumerate_indices()) {
@@ -237,12 +238,12 @@ namespace muGrid {
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_FIXTURE_TEST_CASE(sub_divisions, SubDivisionFixture) {
+  TEST_CASE_FIXTURE(SubDivisionFixture, "sub_divisions") {
     const auto nb_pix{this->fc.get_nb_pixels()};
-    BOOST_CHECK_EQUAL(this->pixel_field.get_nb_entries(), nb_pix);
-    BOOST_CHECK_EQUAL(this->quad_pt_field.get_nb_entries(),
-                      nb_pix * this->fc.get_nb_sub_pts(sub_division_tag()));
-    BOOST_CHECK_EQUAL(this->pixel_quad_pt_map.size(), nb_pix);
+    CHECK_EQ(this->pixel_field.get_nb_entries(), nb_pix);
+    CHECK_EQ(this->quad_pt_field.get_nb_entries(),
+             nb_pix * this->fc.get_nb_sub_pts(sub_division_tag()));
+    CHECK_EQ(this->pixel_quad_pt_map.size(), nb_pix);
 
     FieldMap<Real, Mapping::Mut> new_pix_quad{this->quad_pt_field,
                                               IterUnit::Pixel};
@@ -250,10 +251,10 @@ namespace muGrid {
     // check correctness of random access
     auto && eigen_quad{this->quad_pt_field.eigen_vec()};
     eigen_quad.setRandom();
-    BOOST_CHECK_EQUAL(this->pixel_quad_pt_map[0].rows(), this->NbComponent);
-    BOOST_CHECK_EQUAL(this->pixel_quad_pt_map[0].cols(), this->NbQuadPts);
-    BOOST_CHECK_EQUAL(this->quad_pt_map[0].rows(), this->NbComponent);
-    BOOST_CHECK_EQUAL(this->quad_pt_map[0].cols(), 1);
+    CHECK_EQ(this->pixel_quad_pt_map[0].rows(), this->NbComponent);
+    CHECK_EQ(this->pixel_quad_pt_map[0].cols(), this->NbQuadPts);
+    CHECK_EQ(this->quad_pt_map[0].rows(), this->NbComponent);
+    CHECK_EQ(this->quad_pt_map[0].cols(), 1);
     for (Dim_t i{0}; i < nb_pix * this->NbQuadPts * this->NbComponent; ++i) {
       const auto && pix_id{i / (this->NbQuadPts * this->NbComponent)};
       const auto && pix_id_with_array{i %
@@ -262,16 +263,16 @@ namespace muGrid {
       const auto && pix_j{pix_id_with_array / this->NbComponent};
       Eigen::MatrixXd pix_val{this->pixel_quad_pt_map[pix_id]};
 
-      BOOST_CHECK_EQUAL(eigen_quad(i), pix_val(pix_i, pix_j));
+      CHECK_EQ(eigen_quad(i), pix_val(pix_i, pix_j));
 
       const auto && quad_id{i / this->NbComponent};
       const auto && quad_i{i % this->NbComponent};
-      BOOST_CHECK_EQUAL(eigen_quad(i), this->quad_pt_map[quad_id](quad_i));
+      CHECK_EQ(eigen_quad(i), this->quad_pt_map[quad_id](quad_i));
     }
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_FIXTURE_TEST_CASE(fieldmap_size_sum_mean_tests, SubDivisionFixture) {
+  TEST_CASE_FIXTURE(SubDivisionFixture, "fieldmap_size_sum_mean_tests") {
     constexpr Dim_t nb_comps{SubDivisionFixture::NbComponent};
     // init random fields
     auto && eigen_pix{this->pixel_field.eigen_vec()};
@@ -283,9 +284,9 @@ namespace muGrid {
     const auto nb_pix{this->fc.get_nb_pixels()};
     const auto & nb_quad_pts{nb_pix *
                              this->fc.get_nb_sub_pts(sub_division_tag())};
-    BOOST_CHECK_EQUAL(this->pixel_map.size(), nb_pix);
-    BOOST_CHECK_EQUAL(this->quad_pt_map.size(), nb_quad_pts);
-    BOOST_CHECK_EQUAL(this->pixel_quad_pt_map.size(), nb_pix);
+    CHECK_EQ(this->pixel_map.size(), nb_pix);
+    CHECK_EQ(this->quad_pt_map.size(), nb_quad_pts);
+    CHECK_EQ(this->pixel_quad_pt_map.size(), nb_pix);
 
     // --- test FieldMaps sum() ---
     // iterate over pixels
@@ -294,7 +295,7 @@ namespace muGrid {
     for (Index_t pix{0}; pix < nb_pix; pix++) {
       pix_sum += this->pixel_map[pix];
     }
-    BOOST_CHECK_EQUAL(this->pixel_map.sum(), pix_sum);
+    CHECK_EQ(this->pixel_map.sum(), pix_sum);
 
     // iterate over quad points
     Eigen::Matrix<Real, nb_comps, 1> quad_pt_sum;
@@ -302,7 +303,7 @@ namespace muGrid {
     for (Index_t qpt{0}; qpt < nb_quad_pts; qpt++) {
       quad_pt_sum += this->quad_pt_map[qpt];
     }
-    BOOST_CHECK_EQUAL(this->quad_pt_map.sum(), quad_pt_sum);
+    CHECK_EQ(this->quad_pt_map.sum(), quad_pt_sum);
 
     // iterate over pixels of a field with quad points
     Eigen::Matrix<Real, nb_comps, nb_comps> pix_quad_sum;
@@ -310,24 +311,25 @@ namespace muGrid {
     for (Index_t pix{0}; pix < nb_pix; pix++) {
       pix_quad_sum += this->pixel_quad_pt_map[pix];
     }
-    BOOST_CHECK_EQUAL(this->pixel_quad_pt_map.sum(), pix_quad_sum);
+    CHECK_EQ(this->pixel_quad_pt_map.sum(), pix_quad_sum);
 
 
     // --- test FieldMap mean ---
     // iterate over pixels
     Eigen::Matrix<Real, nb_comps, 1> pix_mean{pix_sum / nb_pix};
-    BOOST_CHECK_EQUAL(this->pixel_map.mean(), pix_mean);
+    CHECK_EQ(this->pixel_map.mean(), pix_mean);
 
     // iterate over quad points
     Eigen::Matrix<Real, nb_comps, 1> quad_pt_mean{quad_pt_sum /
                                                            nb_quad_pts};
-    BOOST_CHECK_EQUAL(this->quad_pt_map.mean(), quad_pt_mean);
+    CHECK_EQ(this->quad_pt_map.mean(), quad_pt_mean);
 
     // iterate over pixels of a field with quad points
     Eigen::Matrix<Real, nb_comps, nb_comps> pix_quad_mean{
         pix_quad_sum / nb_pix};
-    BOOST_CHECK_EQUAL(this->pixel_quad_pt_map.mean(), pix_quad_mean);
+    CHECK_EQ(this->pixel_quad_pt_map.mean(), pix_quad_mean);
   }
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace field_maps
+  TEST_SUITE_END();
 }  // namespace muGrid

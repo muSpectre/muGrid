@@ -39,16 +39,18 @@
 
 namespace muGrid {
 
-  BOOST_AUTO_TEST_SUITE(RefArray_tests);
+  TEST_SUITE_BEGIN("RefArray_tests");
+  namespace RefArray_tests {
 
-  BOOST_AUTO_TEST_CASE(two_d_test) {
+  TEST_CASE("two_d_test") {
     std::array<int, 2> values{2, 3};
     RefArray<int, 2> refs{values[0], values[1]};
 
-    BOOST_CHECK_EQUAL(values[0], refs[0]);
-    BOOST_CHECK_EQUAL(values[1], refs[1]);
+    CHECK_EQ(values[0], refs[0]);
+    CHECK_EQ(values[1], refs[1]);
   }
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace RefArray_tests
+  TEST_SUITE_END();
 
 }  // namespace muGrid
