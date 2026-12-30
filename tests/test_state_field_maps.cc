@@ -40,11 +40,11 @@
 #include "collection/field_collection_local.hh"
 #include "field/state_field_map_static.hh"
 
-#include <boost/mpl/list.hpp>
 
 namespace muGrid {
 
-  BOOST_AUTO_TEST_SUITE(state_field_maps_tests);
+  TEST_SUITE_BEGIN("state_field_maps_tests");
+  namespace state_field_maps_tests {
 
   struct LocalFieldBasicFixture {
     LocalFieldCollection fc{Unknown};
@@ -116,13 +116,12 @@ namespace muGrid {
   };
 
   using StateFieldMapFixtures =
-      boost::mpl::list<StateFieldMapFixture<1>, StateFieldMapFixture<3>>;
+      std::tuple<StateFieldMapFixture<1>, StateFieldMapFixture<3>>;
   using StaticStateFieldMapFixtures =
-      boost::mpl::list<StaticStateFieldMapFixture<1>,
+      std::tuple<StaticStateFieldMapFixture<1>,
                        StaticStateFieldMapFixture<3>>;
   /* ---------------------------------------------------------------------- */
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(iteration_test, Fix, StateFieldMapFixtures,
-                                   Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, StateFieldMapFixtures, "iteration_test") {
     Fix::array_field.current().eigen_vec().setZero();
     for (Dim_t i{1}; i < this->NbMemory() + 1; ++i) {
       Fix::array_field.cycle();
@@ -133,14 +132,13 @@ namespace muGrid {
       auto && current{iterate.current()};
       for (Dim_t i{1}; i < this->NbMemory() + 1; ++i) {
         auto && old{iterate.old(i)};
-        BOOST_CHECK_EQUAL((current - old).array().mean(), i);
+        CHECK_EQ((current - old).array().mean(), i);
       }
     }
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(direct_access_test, Fix,
-                                   StateFieldMapFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, StateFieldMapFixtures, "direct_access_test") {
     Fix::array_field.current().eigen_vec().setZero();
     for (Dim_t i{1}; i < this->NbMemory() + 1; ++i) {
       Fix::array_field.cycle();
@@ -151,58 +149,56 @@ namespace muGrid {
     auto && current{iterate.current()};
     for (Dim_t i{1}; i < this->NbMemory() + 1; ++i) {
       auto && old{iterate.old(i)};
-      BOOST_CHECK_EQUAL((current - old).array().mean(), i);
+      CHECK_EQ((current - old).array().mean(), i);
     }
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(static_size_test, Fix, StateFieldMapFixtures,
-                                   Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, StateFieldMapFixtures, "static_size_test") {
     using Type1 = ArrayStateFieldMap<Int, Mapping::Mut, Fix::NbComponents(), 1,
                                      Fix::NbMemory(), IterUnit::SubPt>;
-    BOOST_CHECK_NO_THROW(Type1{this->array_field};);
+    CHECK_NOTHROW(Type1{this->array_field});
     using Type2 = ArrayStateFieldMap<Int, Mapping::Const, Fix::NbComponents(),
                                      1, Fix::NbMemory(), IterUnit::SubPt>;
-    BOOST_CHECK_NO_THROW(Type2{this->array_field});
+    CHECK_NOTHROW(Type2{this->array_field});
     using WrongSize_t =
         ArrayStateFieldMap<Int, Mapping::Mut, Fix::NbComponents(),
                            Fix::NbComponents(), Fix::NbMemory(),
                            IterUnit::SubPt>;
-    BOOST_CHECK_THROW(WrongSize_t{this->array_field}, FieldMapError);
+    CHECK_THROWS_AS(WrongSize_t{this->array_field}, FieldMapError);
 
     using WrongNbMemory_t =
         ArrayStateFieldMap<Int, Mapping::Mut, 1, Fix::NbComponents(),
                            Fix::NbMemory() + 1, IterUnit::SubPt>;
-    BOOST_CHECK_THROW(WrongNbMemory_t{this->array_field}, FieldMapError);
+    CHECK_THROWS_AS(WrongNbMemory_t{this->array_field}, FieldMapError);
 
     using Pixel_t =
         ArrayStateFieldMap<Int, Mapping::Mut, Fix::NbComponents(),
                            Fix::NbSubPt(), Fix::NbMemory(), IterUnit::Pixel>;
-    BOOST_CHECK_NO_THROW(Pixel_t{this->array_field});
+    CHECK_NOTHROW(Pixel_t{this->array_field});
 
     using Matrix_t =
         MatrixStateFieldMap<Int, Mapping::Mut, Fix::NbComponents(), 1,
                             Fix::NbMemory(), IterUnit::SubPt>;
-    BOOST_CHECK_NO_THROW(Matrix_t{this->array_field});
+    CHECK_NOTHROW(Matrix_t{this->array_field});
 
     using T2_t = T2StateFieldMap<Int, Mapping::Mut, twoD, Fix::NbMemory(),
                                  IterUnit::SubPt>;
-    BOOST_CHECK_NO_THROW(T2_t{this->array_field});
+    CHECK_NOTHROW(T2_t{this->array_field});
     using T4_t = T4StateFieldMap<Int, Mapping::Mut, twoD, Fix::NbMemory(),
                                  IterUnit::SubPt>;
-    BOOST_CHECK_NO_THROW(T4_t{this->t4_field});
+    CHECK_NOTHROW(T4_t{this->t4_field});
     using Scalar_t = ScalarStateFieldMap<Int, Mapping::Mut, Fix::NbMemory(),
                                          IterUnit::SubPt>;
-    BOOST_CHECK_NO_THROW(Scalar_t{this->scalar_field});
+    CHECK_NOTHROW(Scalar_t{this->scalar_field});
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(static_iteration_test, Fix,
-                                   StaticStateFieldMapFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, StaticStateFieldMapFixtures, "static_iteration_test") {
     size_t counter{0};
     ScalarFieldMap<Int, Mapping::Mut, IterUnit::SubPt> & current{
         this->scalar_map.get_current_static()};
-    BOOST_CHECK_NO_THROW(current[0]++);
+    CHECK_NOTHROW(current[0]++);
     static_assert(
         std::is_same<std::remove_reference_t<decltype(current[0])>, int>::value,
         "make sure this resolved to the static state field map's "
@@ -213,13 +209,12 @@ namespace muGrid {
     }
     this->scalar_field.cycle();
     for (int i{0}; i < this->scalar_field.current().eigen_vec().size(); ++i) {
-      BOOST_CHECK_EQUAL(i, this->scalar_field.old(1).eigen_vec()(i));
+      CHECK_EQ(i, this->scalar_field.old(1).eigen_vec()(i));
     }
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(static_direct_access_test, Fix,
-                                   StaticStateFieldMapFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, StaticStateFieldMapFixtures, "static_direct_access_test") {
     Fix::array_field.current().eigen_vec().setZero();
     for (Dim_t i{1}; i < this->NbMemory() + 1; ++i) {
       Fix::array_field.cycle();
@@ -230,12 +225,11 @@ namespace muGrid {
     auto && current{iterate.current()};
     for (Dim_t i{1}; i < this->NbMemory() + 1; ++i) {
       auto && old{iterate.old(i)};
-      BOOST_CHECK_EQUAL((current - old).array().mean(), i);
+      CHECK_EQ((current - old).array().mean(), i);
     }
   }
   /* ---------------------------------------------------------------------- */
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(static_iteration_testb, Fix,
-                                   StaticStateFieldMapFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, StaticStateFieldMapFixtures, "static_iteration_testb") {
     Fix::array_field.current().eigen_vec().setZero();
     for (Dim_t i{1}; i < this->NbMemory() + 1; ++i) {
       Fix::array_field.cycle();
@@ -246,11 +240,12 @@ namespace muGrid {
       auto && current{iterate.current()};
       for (Dim_t i{1}; i < this->NbMemory() + 1; ++i) {
         auto && old{iterate.old(i)};
-        BOOST_CHECK_EQUAL((current - old).array().mean(), i);
+        CHECK_EQ((current - old).array().mean(), i);
       }
     }
   }
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace state_field_maps_tests
+  TEST_SUITE_END();
 
 }  // namespace muGrid

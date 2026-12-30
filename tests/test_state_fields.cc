@@ -40,7 +40,8 @@
 
 namespace muGrid {
 
-  BOOST_AUTO_TEST_SUITE(state_field_tests);
+  TEST_SUITE_BEGIN("state_field_tests");
+  namespace state_field_tests {
 
   struct LocalFieldBasicFixture {
     LocalFieldCollection fc{Unknown};
@@ -62,20 +63,20 @@ namespace muGrid {
     TypedStateField<Real> & state_field;
   };
 
-  BOOST_FIXTURE_TEST_CASE(construction_test, LocalFieldBasicFixture) {
+  TEST_CASE_FIXTURE(LocalFieldBasicFixture, "construction_test") {
     constexpr Dim_t NbMemory{1}, NbComponents{21};
     auto & state_field{fc.register_state_field<Real>(
         "test", NbMemory, NbComponents, SubDivision())};
 
     state_field.current();
-    BOOST_CHECK(fc.state_field_exists("test"));
+    CHECK(fc.state_field_exists("test"));
 
-    BOOST_CHECK_THROW(fc.register_state_field<Real>(
-                          "test", NbMemory, NbComponents, SubDivision()),
-                      FieldCollectionError);
+    CHECK_THROWS_AS(fc.register_state_field<Real>(
+                        "test", NbMemory, NbComponents, SubDivision()),
+                    FieldCollectionError);
   }
 
-  BOOST_FIXTURE_TEST_CASE(cycle_test, LocalFieldBasicFixtureFilled) {
+  TEST_CASE_FIXTURE(LocalFieldBasicFixtureFilled, "cycle_test") {
     auto & current_field{state_field.current()};
     current_field.eigen_sub_pt().setZero();
     for (Dim_t i{0}; i < NbMemory(); ++i) {
@@ -85,11 +86,11 @@ namespace muGrid {
       map *= (i + 1);
     }
 
-    BOOST_CHECK_EQUAL(state_field.current().eigen_vec()(0), NbMemory());
+    CHECK_EQ(state_field.current().eigen_vec()(0), NbMemory());
 
     for (Dim_t i{0}; i < NbMemory(); ++i) {
-      BOOST_CHECK_EQUAL(state_field.old(i + 1).eigen_vec()(0),
-                        NbMemory() - 1 - i);
+      CHECK_EQ(state_field.old(i + 1).eigen_vec()(0),
+               NbMemory() - 1 - i);
     }
   }
 
@@ -100,8 +101,7 @@ namespace muGrid {
   // slot (via the mutable current(), cycling between writes) and reading them
   // back via old() must round-trip. If two indices alias, a later write
   // overwrites an earlier slot and the read-back fails.
-  BOOST_FIXTURE_TEST_CASE(distinct_indices_nb_memory_2,
-                          LocalFieldBasicFixture) {
+  TEST_CASE_FIXTURE(LocalFieldBasicFixture, "distinct_indices_nb_memory_2") {
     constexpr Dim_t NbMemory{2}, NbComponents{1};
     auto & state_field{fc.register_state_field<Real>(
         "test", NbMemory, NbComponents, SubDivision())};
@@ -119,11 +119,12 @@ namespace muGrid {
 
     // The three physical buffers now hold the distinct values 0, 1, 2; after
     // the cycles current() == 2, old(1) == 1, old(2) == 0.
-    BOOST_CHECK_EQUAL(state_field.current().eigen_vec()(0), 2.);
-    BOOST_CHECK_EQUAL(state_field.old(1).eigen_vec()(0), 1.);
-    BOOST_CHECK_EQUAL(state_field.old(2).eigen_vec()(0), 0.);
+    CHECK_EQ(state_field.current().eigen_vec()(0), 2.);
+    CHECK_EQ(state_field.old(1).eigen_vec()(0), 1.);
+    CHECK_EQ(state_field.old(2).eigen_vec()(0), 0.);
   }
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace state_field_tests
+  TEST_SUITE_END();
 
 }  // namespace muGrid

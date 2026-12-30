@@ -35,7 +35,6 @@
 
 #include <stdio.h>
 
-#include <boost/mpl/list.hpp>
 
 #include "io_test_file_io.hh"
 
@@ -51,14 +50,15 @@
 #include "mpi_context.hh"
 
 namespace muGrid {
-  BOOST_AUTO_TEST_SUITE(file_io_netcdf);
-  BOOST_AUTO_TEST_CASE(NetCDFDimClass) {
+  TEST_SUITE_BEGIN("file_io_netcdf");
+  namespace file_io_netcdf {
+  TEST_CASE("NetCDFDimClass") {
     std::string dim_base_name{"test_name"};
     int dim_size{5};
     NetCDFDim netcdf_dim(dim_base_name, dim_size);
   };
 
-  BOOST_AUTO_TEST_CASE(NetCDFVariablesClass) {
+  TEST_CASE("NetCDFVariablesClass") {
     auto & comm{MPIContext::get_context().comm};
     const Index_t spatial_dimension{twoD};
     const muGrid::FieldCollection::SubPtMap_t & nb_sub_pts{{"one", 1}};
@@ -93,7 +93,7 @@ namespace muGrid {
     variables.add_field_var(local_field, dim_sp);
   };
 
-  BOOST_FIXTURE_TEST_CASE(FileIONetCDFCWrite, FileIOFixture) {
+  TEST_CASE_FIXTURE(FileIOFixture, "FileIONetCDFCWrite") {
     const std::string file_name{"test_file.nc"};
     auto open_mode_w = muGrid::FileIOBase::OpenMode::Write;
     remove(file_name.c_str());  // remove test_file if it already exists
@@ -157,7 +157,7 @@ namespace muGrid {
     }
 
     // error because you wan to access an frame out of range
-    BOOST_CHECK_THROW(file_io_netcdf_w.write(2, names), muGrid::FileIOError);
+    CHECK_THROWS_AS(file_io_netcdf_w.write(2, names), muGrid::FileIOError);
     // negative frame number
     file_io_netcdf_w.write(-1, this->names);
 
@@ -170,7 +170,7 @@ namespace muGrid {
     file_io_netcdf_w.close();
   };
 
-  BOOST_FIXTURE_TEST_CASE(FileIONetCDFRead, FileIOFixture) {
+  TEST_CASE_FIXTURE(FileIOFixture, "FileIONetCDFRead") {
     const std::string file_name{"test_file.nc"};
     auto open_mode_r = muGrid::FileIOBase::OpenMode::Read;
 
@@ -190,7 +190,7 @@ namespace muGrid {
         for (int i = 0; i < 16; i++) {
           Real reference{
               static_cast<Real>((index * 16 + i) * 2 * (i_frame + 1))};
-          BOOST_CHECK_EQUAL(value(i), reference);
+          CHECK_EQ(value(i), reference);
         }
       }
       i_frame++;
@@ -205,7 +205,7 @@ namespace muGrid {
         for (int i = 0; i < 4; i++) {
           Real reference{static_cast<Real>(index * 4 * 2 + 2 * i) *
                          (frame + 1)};
-          BOOST_CHECK_EQUAL(value(i), reference);
+          CHECK_EQ(value(i), reference);
         }
       }
       int fill_value{9};
@@ -214,14 +214,14 @@ namespace muGrid {
         fill_value++;
         for (int i = 0; i < 2; i++) {
           int reference{fill_value * (i + 1)};
-          BOOST_CHECK_EQUAL(value(i), reference);
+          CHECK_EQ(value(i), reference);
         }
       }
     }
     file_io_netcdf_r.close();  // close file
   };
 
-  BOOST_FIXTURE_TEST_CASE(FileIONetCDFAppend, FileIOFixture) {
+  TEST_CASE_FIXTURE(FileIOFixture, "FileIONetCDFAppend") {
     // fields with other values than in previous write
     for (auto && id_val : this->t4_field_map.enumerate_indices()) {
       auto && index{std::get<0>(id_val)};
@@ -271,7 +271,7 @@ namespace muGrid {
 
     // does it know about all current frames?
     Index_t n_frames{2};
-    BOOST_CHECK_EQUAL(file_io_netcdf_a.size(), n_frames);
+    CHECK_EQ(file_io_netcdf_a.size(), n_frames);
 
     // test overwrite and append!
     Index_t frame{0};
@@ -290,7 +290,7 @@ namespace muGrid {
         auto && value{std::get<1>(id_val)};
         for (int i = 0; i < 16; i++) {
           Real reference{static_cast<Real>(index * 16 + i) / 4};
-          BOOST_CHECK_EQUAL(value(i), reference);
+          CHECK_EQ(value(i), reference);
         }
       }
 
@@ -299,7 +299,7 @@ namespace muGrid {
         auto && value{std::get<1>(id_val)};
         for (int i = 0; i < 4; i++) {
           Real reference{static_cast<Real>(index * 4 * 2 + 2 * i) / 2};
-          BOOST_CHECK_EQUAL(value(i), reference);
+          CHECK_EQ(value(i), reference);
         }
       }
 
@@ -309,14 +309,14 @@ namespace muGrid {
         fill_value++;
         for (int i = 0; i < 2; i++) {
           int reference{fill_value * (i + 1)};
-          BOOST_CHECK_EQUAL(value(i), reference);
+          CHECK_EQ(value(i), reference);
         }
       }
     }
     file_io_netcdf_a.close();  // close file
   };
 
-  BOOST_FIXTURE_TEST_CASE(FileIONetCDFIterator, FileIOFixtureIterator) {
+  TEST_CASE_FIXTURE(FileIOFixtureIterator, "FileIONetCDFIterator") {
     // write a file with several frames
     const std::string file_name{"test_frames.nc"};
     remove(file_name.c_str());  // remove file if it already exists
@@ -362,7 +362,7 @@ namespace muGrid {
     }
   };
 
-  BOOST_FIXTURE_TEST_CASE(LocalFCSameNames, FileIOFixture) {
+  TEST_CASE_FIXTURE(FileIOFixture, "LocalFCSameNames") {
     const std::string file_name{"LFC_same_names.nc"};
     remove(file_name.c_str());  // remove file if it already exists
     auto open_mode_w = muGrid::FileIOBase::OpenMode::Write;
@@ -382,11 +382,11 @@ namespace muGrid {
     }
     local_fc_2.initialise();
 
-    BOOST_CHECK_THROW(file_io_netcdf.register_field_collection(local_fc_2),
-                      muGrid::FieldCollectionError);
+    CHECK_THROWS_AS(file_io_netcdf.register_field_collection(local_fc_2),
+                    muGrid::FieldCollectionError);
   }
 
-  BOOST_FIXTURE_TEST_CASE(WriteStateFields, FileIOFixture) {
+  TEST_CASE_FIXTURE(FileIOFixture, "WriteStateFields") {
     const std::string file_name{"test_statefields.nc"};
     remove(file_name.c_str());  // remove file if it already exists
     auto open_mode = muGrid::FileIOBase::OpenMode::Write;
@@ -437,8 +437,8 @@ namespace muGrid {
     file_io_netcdf.register_field_collection(this->local_fc, field_names);
 
     // double registration raises error
-    BOOST_CHECK_THROW(file_io_netcdf.register_field_collection(this->global_fc),
-                      muGrid::FileIOError);
+    CHECK_THROWS_AS(file_io_netcdf.register_field_collection(this->global_fc),
+                    muGrid::FileIOError);
 
     // write frame 0
     file_io_netcdf.append_frame().write();
@@ -468,7 +468,7 @@ namespace muGrid {
     file_io_netcdf.close();
   }
 
-  BOOST_FIXTURE_TEST_CASE(AppendStateFields, FileIOFixture) {
+  TEST_CASE_FIXTURE(FileIOFixture, "AppendStateFields") {
     const std::string file_name{"test_statefields.nc"};
     auto open_mode = muGrid::FileIOBase::OpenMode::Append;
     FileIONetCDF file_io_netcdf(file_name, open_mode, this->comm);
@@ -518,7 +518,7 @@ namespace muGrid {
     file_io_netcdf.close();
   }
 
-  BOOST_FIXTURE_TEST_CASE(ReadStateFields, FileIOFixture) {
+  TEST_CASE_FIXTURE(FileIOFixture, "ReadStateFields") {
     const std::string file_name{"test_statefields.nc"};
     auto open_mode = muGrid::FileIOBase::OpenMode::Read;
     FileIONetCDF file_io_netcdf(file_name, open_mode, this->comm);
@@ -556,38 +556,38 @@ namespace muGrid {
     std::vector<std::string> read_field_names{glob_sf_name, loc_sf_name};
     file_io_netcdf.read(0, read_field_names);
 
-    BOOST_CHECK_EQUAL(glob_state_field.current().eigen_vec()(0, 0), 0);
-    BOOST_CHECK_EQUAL(glob_state_field.old(1).eigen_vec()(0, 0), 1);
-    BOOST_CHECK_EQUAL(glob_state_field.old(2).eigen_vec()(0, 0), 2);
-    BOOST_CHECK_EQUAL(glob_state_field.old(3).eigen_vec()(0, 0), 3);
+    CHECK_EQ(glob_state_field.current().eigen_vec()(0, 0), 0);
+    CHECK_EQ(glob_state_field.old(1).eigen_vec()(0, 0), 1);
+    CHECK_EQ(glob_state_field.old(2).eigen_vec()(0, 0), 2);
+    CHECK_EQ(glob_state_field.old(3).eigen_vec()(0, 0), 3);
 
-    BOOST_CHECK_EQUAL(loc_state_field.current().eigen_vec()(0, 0), 1);
-    BOOST_CHECK_EQUAL(loc_state_field.old(1).eigen_vec()(0, 0), 0);
+    CHECK_EQ(loc_state_field.current().eigen_vec()(0, 0), 1);
+    CHECK_EQ(loc_state_field.old(1).eigen_vec()(0, 0), 0);
 
     // check reading frame 1
     file_io_netcdf.read(1);
-    BOOST_CHECK_EQUAL(glob_state_field.current().eigen_vec()(0, 0), 4);
-    BOOST_CHECK_EQUAL(glob_state_field.old(1).eigen_vec()(0, 0), 5);
-    BOOST_CHECK_EQUAL(glob_state_field.old(2).eigen_vec()(0, 0), 6);
-    BOOST_CHECK_EQUAL(glob_state_field.old(3).eigen_vec()(0, 0), 7);
+    CHECK_EQ(glob_state_field.current().eigen_vec()(0, 0), 4);
+    CHECK_EQ(glob_state_field.old(1).eigen_vec()(0, 0), 5);
+    CHECK_EQ(glob_state_field.old(2).eigen_vec()(0, 0), 6);
+    CHECK_EQ(glob_state_field.old(3).eigen_vec()(0, 0), 7);
 
-    BOOST_CHECK_EQUAL(loc_state_field.current().eigen_vec()(0, 0), 2);
-    BOOST_CHECK_EQUAL(loc_state_field.old(1).eigen_vec()(0, 0), 3);
+    CHECK_EQ(loc_state_field.current().eigen_vec()(0, 0), 2);
+    CHECK_EQ(loc_state_field.old(1).eigen_vec()(0, 0), 3);
 
     // check reading frame 2
     file_io_netcdf.read(2);
-    BOOST_CHECK_EQUAL(glob_state_field.current().eigen_vec()(0, 0), 10);
-    BOOST_CHECK_EQUAL(glob_state_field.old(1).eigen_vec()(0, 0), 11);
-    BOOST_CHECK_EQUAL(glob_state_field.old(2).eigen_vec()(0, 0), 8);
-    BOOST_CHECK_EQUAL(glob_state_field.old(3).eigen_vec()(0, 0), 9);
+    CHECK_EQ(glob_state_field.current().eigen_vec()(0, 0), 10);
+    CHECK_EQ(glob_state_field.old(1).eigen_vec()(0, 0), 11);
+    CHECK_EQ(glob_state_field.old(2).eigen_vec()(0, 0), 8);
+    CHECK_EQ(glob_state_field.old(3).eigen_vec()(0, 0), 9);
 
-    BOOST_CHECK_EQUAL(loc_state_field.current().eigen_vec()(0, 0), 4);
-    BOOST_CHECK_EQUAL(loc_state_field.old(1).eigen_vec()(0, 0), 5);
+    CHECK_EQ(loc_state_field.current().eigen_vec()(0, 0), 4);
+    CHECK_EQ(loc_state_field.old(1).eigen_vec()(0, 0), 5);
 
     file_io_netcdf.close();
   }
 
-  BOOST_FIXTURE_TEST_CASE(GlobalAttributesWriteMode, FileIOFixture) {
+  TEST_CASE_FIXTURE(FileIOFixture, "GlobalAttributesWriteMode") {
     // WRITE-MODE
     const std::string file_name{"test_global_attributes.nc"};
     remove(file_name.c_str());  // remove file if it already exists
@@ -601,9 +601,9 @@ namespace muGrid {
     file_io_netcdf_w.register_field_collection(this->global_fc);
 
     // error for double registration of global attributes
-    BOOST_CHECK_THROW(file_io_netcdf_w.write_global_attribute(
-                          this->global_att_1_name, this->global_att_1_value),
-                      muGrid::FileIOError);
+    CHECK_THROWS_AS(file_io_netcdf_w.write_global_attribute(
+                        this->global_att_1_name, this->global_att_1_value),
+                    muGrid::FileIOError);
 
     // check registration of global att after field registration
     file_io_netcdf_w.write_global_attribute(this->global_att_2_name,
@@ -611,9 +611,9 @@ namespace muGrid {
 
     // error registration after write()
     file_io_netcdf_w.append_frame().write();
-    BOOST_CHECK_THROW(file_io_netcdf_w.write_global_attribute(
-                          this->global_att_2_name, this->global_att_2_value),
-                      muGrid::FileIOError);
+    CHECK_THROWS_AS(file_io_netcdf_w.write_global_attribute(
+                        this->global_att_2_name, this->global_att_2_value),
+                    muGrid::FileIOError);
 
     // check read_global_att_names()
     std::vector<std::string> global_att_names_ref{
@@ -622,20 +622,20 @@ namespace muGrid {
     global_att_names_ref.push_back(global_att_2_name);
     const std::vector<std::string> global_att_names{
         file_io_netcdf_w.read_global_attribute_names()};
-    BOOST_CHECK_EQUAL(global_att_names.size(), global_att_names_ref.size());
+    CHECK_EQ(global_att_names.size(), global_att_names_ref.size());
     for (size_t i{0}; i < global_att_names.size(); i++) {
-      BOOST_CHECK_EQUAL(global_att_names[i], global_att_names_ref[i]);
+      CHECK_EQ(global_att_names[i], global_att_names_ref[i]);
     }
     // check read_global_att()
-    BOOST_CHECK(file_io_netcdf_w.read_global_attribute(this->global_att_1_name)
-                    .equal_value(this->global_att_1_value.data()));
-    BOOST_CHECK(file_io_netcdf_w.read_global_attribute(this->global_att_2_name)
-                    .equal_value(this->global_att_2_value.data()));
+    CHECK(file_io_netcdf_w.read_global_attribute(this->global_att_1_name)
+              .equal_value(this->global_att_1_value.data()));
+    CHECK(file_io_netcdf_w.read_global_attribute(this->global_att_2_name)
+              .equal_value(this->global_att_2_value.data()));
 
     file_io_netcdf_w.close();
   }
 
-  BOOST_FIXTURE_TEST_CASE(GlobalAttributesReadMode, FileIOFixture) {
+  TEST_CASE_FIXTURE(FileIOFixture, "GlobalAttributesReadMode") {
     // READ-MODE
     const std::string file_name{"test_global_attributes.nc"};
     auto open_mode_r = muGrid::FileIOBase::OpenMode::Read;
@@ -646,16 +646,16 @@ namespace muGrid {
     global_att_names_ref.push_back(global_att_2_name);
     const std::vector<std::string> global_att_names{
         file_io_netcdf_r.read_global_attribute_names()};
-    BOOST_CHECK_EQUAL(global_att_names.size(), global_att_names_ref.size());
+    CHECK_EQ(global_att_names.size(), global_att_names_ref.size());
     for (size_t i{0}; i < global_att_names.size(); i++) {
-      BOOST_CHECK_EQUAL(global_att_names[i], global_att_names_ref[i]);
+      CHECK_EQ(global_att_names[i], global_att_names_ref[i]);
     }
     for (auto & g_att_name : global_att_names) {
       file_io_netcdf_r.read_global_attribute(g_att_name);
     }
   }
 
-  BOOST_FIXTURE_TEST_CASE(GlobalAttributesAppendMode, FileIOFixture) {
+  TEST_CASE_FIXTURE(FileIOFixture, "GlobalAttributesAppendMode") {
     // APPEND-MODE
     const std::string file_name{"test_global_attributes.nc"};
     auto open_mode_a = muGrid::FileIOBase::OpenMode::Append;
@@ -666,9 +666,9 @@ namespace muGrid {
     global_att_names_ref.push_back(global_att_2_name);
     const std::vector<std::string> global_att_names{
         file_io_netcdf_r.read_global_attribute_names()};
-    BOOST_CHECK_EQUAL(global_att_names.size(), global_att_names_ref.size());
+    CHECK_EQ(global_att_names.size(), global_att_names_ref.size());
     for (size_t i{0}; i < global_att_names.size(); i++) {
-      BOOST_CHECK_EQUAL(global_att_names[i], global_att_names_ref[i]);
+      CHECK_EQ(global_att_names[i], global_att_names_ref[i]);
     }
     for (auto & g_att_name : global_att_names) {
       file_io_netcdf_r.read_global_attribute(g_att_name);
@@ -676,103 +676,103 @@ namespace muGrid {
   }
 
   // Tests for Phase 1 refactoring improvements
-  BOOST_AUTO_TEST_CASE(NetCDFAttVariantStorage) {
+  TEST_CASE("NetCDFAttVariantStorage") {
     // Test 1.2: Variant-based attribute storage
     // Verify that all attribute types are correctly stored and retrieved
 
     // Test char vector
     std::vector<char> char_values{'h', 'e', 'l', 'l', 'o'};
     muGrid::NetCDFAtt att_char("test_char", char_values);
-    BOOST_CHECK_EQUAL(att_char.get_data_type(), muGrid::MU_NC_CHAR);
-    BOOST_CHECK_EQUAL(att_char.get_nelems(), 5);
+    CHECK_EQ(att_char.get_data_type(), muGrid::MU_NC_CHAR);
+    CHECK_EQ(att_char.get_nelems(), 5);
     // Verify individual elements instead of comparing vectors
     const auto & retrieved_char = att_char.get_typed_value_c();
-    BOOST_CHECK_EQUAL(retrieved_char[0], 'h');
-    BOOST_CHECK_EQUAL(retrieved_char.size(), size_t(5));
+    CHECK_EQ(retrieved_char[0], 'h');
+    CHECK_EQ(retrieved_char.size(), size_t(5));
 
     // Test int vector
     std::vector<muGrid::Int> int_values{1, 2, 3, 4, 5};
     muGrid::NetCDFAtt att_int("test_int", int_values);
-    BOOST_CHECK_EQUAL(att_int.get_data_type(), muGrid::MU_NC_INT);
-    BOOST_CHECK_EQUAL(att_int.get_nelems(), 5);
+    CHECK_EQ(att_int.get_data_type(), muGrid::MU_NC_INT);
+    CHECK_EQ(att_int.get_nelems(), 5);
     const auto & retrieved_int = att_int.get_typed_value_i();
-    BOOST_CHECK_EQUAL(retrieved_int[0], 1);
-    BOOST_CHECK_EQUAL(retrieved_int.size(), size_t(5));
+    CHECK_EQ(retrieved_int[0], 1);
+    CHECK_EQ(retrieved_int.size(), size_t(5));
 
     // Test uint vector
     std::vector<muGrid::Uint> uint_values{10, 20, 30};
     muGrid::NetCDFAtt att_uint("test_uint", uint_values);
-    BOOST_CHECK_EQUAL(att_uint.get_data_type(), muGrid::MU_NC_UINT);
-    BOOST_CHECK_EQUAL(att_uint.get_nelems(), 3);
+    CHECK_EQ(att_uint.get_data_type(), muGrid::MU_NC_UINT);
+    CHECK_EQ(att_uint.get_nelems(), 3);
     const auto & retrieved_uint = att_uint.get_typed_value_ui();
-    BOOST_CHECK_EQUAL(retrieved_uint[0], 10u);
-    BOOST_CHECK_EQUAL(retrieved_uint.size(), size_t(3));
+    CHECK_EQ(retrieved_uint[0], 10u);
+    CHECK_EQ(retrieved_uint.size(), size_t(3));
 
     // Test Index_t vector
     std::vector<muGrid::Index_t> index_values{100, 200, 300, 400};
     muGrid::NetCDFAtt att_index("test_index", index_values);
-    BOOST_CHECK_EQUAL(att_index.get_data_type(), muGrid::MU_NC_INDEX_T);
-    BOOST_CHECK_EQUAL(att_index.get_nelems(), 4);
+    CHECK_EQ(att_index.get_data_type(), muGrid::MU_NC_INDEX_T);
+    CHECK_EQ(att_index.get_nelems(), 4);
     const auto & retrieved_index = att_index.get_typed_value_l();
-    BOOST_CHECK_EQUAL(retrieved_index[0], 100);
-    BOOST_CHECK_EQUAL(retrieved_index.size(), size_t(4));
+    CHECK_EQ(retrieved_index[0], 100);
+    CHECK_EQ(retrieved_index.size(), size_t(4));
 
     // Test Real vector
     std::vector<muGrid::Real> real_values{1.5, 2.5, 3.5};
     muGrid::NetCDFAtt att_real("test_real", real_values);
-    BOOST_CHECK_EQUAL(att_real.get_data_type(), muGrid::MU_NC_REAL);
-    BOOST_CHECK_EQUAL(att_real.get_nelems(), 3);
+    CHECK_EQ(att_real.get_data_type(), muGrid::MU_NC_REAL);
+    CHECK_EQ(att_real.get_nelems(), 3);
     const auto & retrieved_real = att_real.get_typed_value_d();
-    BOOST_CHECK_EQUAL(retrieved_real[0], 1.5);
-    BOOST_CHECK_EQUAL(retrieved_real.size(), size_t(3));
+    CHECK_EQ(retrieved_real[0], 1.5);
+    CHECK_EQ(retrieved_real.size(), size_t(3));
   }
 
-  BOOST_AUTO_TEST_CASE(NetCDFAttVariantDataSize) {
+  TEST_CASE("NetCDFAttVariantDataSize") {
     // Test that variant-based storage correctly computes data sizes
     std::vector<char> char_vals{'a', 'b', 'c'};
     muGrid::NetCDFAtt att_char("test", char_vals);
-    BOOST_CHECK_EQUAL(att_char.get_data_size(), 3 * sizeof(char));
+    CHECK_EQ(att_char.get_data_size(), 3 * sizeof(char));
 
     std::vector<muGrid::Real> real_vals{1.0, 2.0};
     muGrid::NetCDFAtt att_real("test", real_vals);
-    BOOST_CHECK_EQUAL(att_real.get_data_size(), 2 * sizeof(muGrid::Real));
+    CHECK_EQ(att_real.get_data_size(), 2 * sizeof(muGrid::Real));
   }
 
-  BOOST_AUTO_TEST_CASE(NetCDFAttVariantGetValue) {
+  TEST_CASE("NetCDFAttVariantGetValue") {
     // Test that get_value() correctly returns void pointer to variant data
     std::vector<muGrid::Int> int_values{42, 84};
     muGrid::NetCDFAtt att("test", int_values);
 
     const void * ptr = att.get_value();
     const muGrid::Int * int_ptr = static_cast<const muGrid::Int *>(ptr);
-    BOOST_CHECK_EQUAL(int_ptr[0], 42);
-    BOOST_CHECK_EQUAL(int_ptr[1], 84);
+    CHECK_EQ(int_ptr[0], 42);
+    CHECK_EQ(int_ptr[1], 84);
   }
 
-  BOOST_AUTO_TEST_CASE(NetCDFAttVariantGetValueAsString) {
+  TEST_CASE("NetCDFAttVariantGetValueAsString") {
     // Test that get_value_as_string() works with variant storage
     // Use a string directly which has a built-in vector serialization
     std::string test_str{"test_value"};
     muGrid::NetCDFAtt att("test", test_str);
     std::string str_value = att.get_value_as_string();
     // String formatting produces output, just verify non-empty
-    BOOST_CHECK(!str_value.empty());
+    CHECK(!str_value.empty());
   }
 
-  BOOST_AUTO_TEST_CASE(NetCDFAttVariantStringConstructor) {
+  TEST_CASE("NetCDFAttVariantStringConstructor") {
     // Test convenience constructor for strings using variant
     std::string test_string{"hello world"};
     muGrid::NetCDFAtt att("test", test_string);
-    BOOST_CHECK_EQUAL(att.get_data_type(), muGrid::MU_NC_CHAR);
-    BOOST_CHECK_EQUAL(att.get_nelems(), test_string.size());
+    CHECK_EQ(att.get_data_type(), muGrid::MU_NC_CHAR);
+    CHECK_EQ(att.get_nelems(), test_string.size());
 
     // String should be stored as char vector
     const std::vector<char> & char_vals = att.get_typed_value_c();
     std::string retrieved(char_vals.begin(), char_vals.end());
-    BOOST_CHECK_EQUAL(retrieved, test_string);
+    CHECK_EQ(retrieved, test_string);
   }
 
-  BOOST_AUTO_TEST_CASE(NetCDFAttVariantEqualValue) {
+  TEST_CASE("NetCDFAttVariantEqualValue") {
     // Test that equal_value() works correctly with variant storage
     std::vector<muGrid::Real> real_values{1.5, 2.5, 3.5};
     muGrid::NetCDFAtt att("test", real_values);
@@ -782,17 +782,17 @@ namespace muGrid {
     void * ptr = same_values.data();
     // equal_value should recognize that the content is the same
     bool is_equal = att.equal_value(ptr);
-    BOOST_CHECK(is_equal);
+    CHECK(is_equal);
 
     // Create non-matching void pointer - different final value
     std::vector<muGrid::Real> diff_values{1.5, 2.5, 4.0};
     void * diff_ptr = diff_values.data();
     // equal_value should recognize that the content is different
     bool is_not_equal = att.equal_value(diff_ptr);
-    BOOST_CHECK(!is_not_equal);
+    CHECK(!is_not_equal);
   }
 
-  BOOST_AUTO_TEST_CASE(NetCDFDimensionStartValueComputation) {
+  TEST_CASE("NetCDFDimensionStartValueComputation") {
     // Test 1.1: Dimension layout helper methods
     const muGrid::FieldCollection::SubPtMap_t & nb_sub_pts{{"one", 1}};
 
@@ -819,36 +819,36 @@ namespace muGrid {
     // Test that get_start_global() successfully computes start values
     // using the extracted helper methods. Verify it returns non-empty vector
     auto starts = var.get_start_global(0);
-    BOOST_CHECK(!starts.empty());
+    CHECK(!starts.empty());
     // Start indices are an unsigned type, so they are non-negative by
     // construction; the frame dimension (first entry) is 0 for frame 0.
-    BOOST_CHECK_EQUAL(starts[0], 0u);
+    CHECK_EQ(starts[0], 0u);
   }
 
-  BOOST_AUTO_TEST_CASE(NetCDFAttributeTypeDetection) {
+  TEST_CASE("NetCDFAttributeTypeDetection") {
     // Test that attribute types are correctly detected from constructors
     // This ensures variant assignment is type-safe
 
     // Implicit type detection
     std::vector<char> c{'x'};
     muGrid::NetCDFAtt att_c("c", c);
-    BOOST_CHECK_EQUAL(att_c.get_data_type(), muGrid::MU_NC_CHAR);
+    CHECK_EQ(att_c.get_data_type(), muGrid::MU_NC_CHAR);
 
     std::vector<muGrid::Int> i{42};
     muGrid::NetCDFAtt att_i("i", i);
-    BOOST_CHECK_EQUAL(att_i.get_data_type(), muGrid::MU_NC_INT);
+    CHECK_EQ(att_i.get_data_type(), muGrid::MU_NC_INT);
 
     std::vector<muGrid::Uint> u{99};
     muGrid::NetCDFAtt att_u("u", u);
-    BOOST_CHECK_EQUAL(att_u.get_data_type(), muGrid::MU_NC_UINT);
+    CHECK_EQ(att_u.get_data_type(), muGrid::MU_NC_UINT);
 
     std::vector<muGrid::Index_t> l{999};
     muGrid::NetCDFAtt att_l("l", l);
-    BOOST_CHECK_EQUAL(att_l.get_data_type(), muGrid::MU_NC_INDEX_T);
+    CHECK_EQ(att_l.get_data_type(), muGrid::MU_NC_INDEX_T);
 
     std::vector<muGrid::Real> d{3.14};
     muGrid::NetCDFAtt att_d("d", d);
-    BOOST_CHECK_EQUAL(att_d.get_data_type(), muGrid::MU_NC_REAL);
+    CHECK_EQ(att_d.get_data_type(), muGrid::MU_NC_REAL);
   }
 
   // An AoS field with row-major pixel strides (the layout of the host staging
@@ -856,7 +856,7 @@ namespace muGrid {
   // i.e. one that a standard col-major AoS field reads back correctly. Both
   // fields are filled by coordinate so the comparison is purely about the
   // on-disk layout, not the in-memory layout.
-  BOOST_AUTO_TEST_CASE(RowMajorPixelCanonical) {
+  TEST_CASE("RowMajorPixelCanonical") {
     auto & comm{MPIContext::get_context().comm};
     const muGrid::FieldCollection::SubPtMap_t nb_sub_pts{{"quad", 2}};
     const DynGridIndex nb_domain_grid_pts{3, 4};
@@ -925,7 +925,7 @@ namespace muGrid {
     }
     auto chk_vec{chk_field.eigen_vec()};
     for (Index_t i{0}; i < col_vec.size(); ++i) {
-      BOOST_CHECK_EQUAL(chk_vec(i), col_vec(i));
+      CHECK_EQ(chk_vec(i), col_vec(i));
     }
   }
 
@@ -935,7 +935,7 @@ namespace muGrid {
   // storage-order-aware buffer offset -- exactly the path a unified-memory
   // (APU) device field takes. Data round-trips AoS -> file -> SoA -> file ->
   // AoS and must be preserved.
-  BOOST_AUTO_TEST_CASE(SoADirectRoundTrip) {
+  TEST_CASE("SoADirectRoundTrip") {
     auto & comm{MPIContext::get_context().comm};
     const muGrid::FieldCollection::SubPtMap_t nb_sub_pts{{"quad", 2}};
     const DynGridIndex nb_domain_grid_pts{3, 4};
@@ -969,8 +969,8 @@ namespace muGrid {
         nb_sub_pts,            muGrid::StorageOrder::StructureOfArrays};
     auto & soa_field{dynamic_cast<muGrid::TypedField<Real> &>(
         soa_fc.register_real_field(field_names[0], nb_components, quad))};
-    BOOST_CHECK(soa_field.is_host_accessible());
-    BOOST_CHECK(!soa_field.is_on_device());
+    CHECK(soa_field.is_host_accessible());
+    CHECK(!soa_field.is_on_device());
     // read the AoS file into the SoA field (SoA index map on read) ...
     {
       muGrid::FileIONetCDF r(file_aos, muGrid::FileIOBase::OpenMode::Read,
@@ -1002,7 +1002,7 @@ namespace muGrid {
     }
     auto chk_vec{chk_field.eigen_vec()};
     for (Index_t i{0}; i < aos_vec.size(); ++i) {
-      BOOST_CHECK_EQUAL(chk_vec(i), aos_vec(i));
+      CHECK_EQ(chk_vec(i), aos_vec(i));
     }
   }
 
@@ -1012,7 +1012,7 @@ namespace muGrid {
   // to the typed nc_get_varm_* calls to match. The untyped nc_get_varm
   // performs no conversion, so dispatching to it instead would make reading a
   // float variable into a double field silently reinterpret the raw bytes.
-  BOOST_AUTO_TEST_CASE(DtypeConversionRead) {
+  TEST_CASE("DtypeConversionRead") {
     auto & comm{MPIContext::get_context().comm};
     const DynGridIndex nb_domain_grid_pts{3, 4};
     const DynGridIndex nb_subdomain_grid_pts{3, 4};
@@ -1051,7 +1051,7 @@ namespace muGrid {
     }
     auto r_vec{r_field.eigen_vec()};
     for (Index_t i{0}; i < w_vec.size(); ++i) {
-      BOOST_CHECK_EQUAL(r_vec(i), static_cast<Real>(w_vec(i)));
+      CHECK_EQ(r_vec(i), static_cast<Real>(w_vec(i)));
     }
   }
 
@@ -1060,7 +1060,7 @@ namespace muGrid {
   // resolve dimensions by name only, without comparing the stored length, so
   // reading a 3x4 file into a 4x5 collection silently transferred a corner
   // hyperslab of the stored variable.
-  BOOST_AUTO_TEST_CASE(GridMismatchThrows) {
+  TEST_CASE("GridMismatchThrows") {
     auto & comm{MPIContext::get_context().comm};
     const DynGridIndex nb_domain_grid_pts{3, 4};
     const DynGridIndex nb_subdomain_grid_pts{3, 4};
@@ -1085,8 +1085,8 @@ namespace muGrid {
     r_fc.register_real_field(field_names[0], 1);
     muGrid::FileIONetCDF r(file_name, muGrid::FileIOBase::OpenMode::Read,
                            comm);
-    BOOST_CHECK_THROW(r.register_field_collection(r_fc, field_names),
-                      muGrid::FileIOError);
+    CHECK_THROWS_AS(r.register_field_collection(r_fc, field_names),
+                    muGrid::FileIOError);
   }
 
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
@@ -1096,7 +1096,7 @@ namespace muGrid {
   // device collection is used so a wrong AoS<->SoA component permutation or a
   // wrong pixel ordering during staging would be detected. Data is filled and
   // checked by coordinate so the comparison is independent of memory layout.
-  BOOST_AUTO_TEST_CASE(DeviceFieldRoundTrip) {
+  TEST_CASE("DeviceFieldRoundTrip") {
     auto & comm{MPIContext::get_context().comm};
     const muGrid::FieldCollection::SubPtMap_t nb_sub_pts{{"quad", 2}};
     const DynGridIndex nb_domain_grid_pts{3, 4};
@@ -1174,7 +1174,7 @@ namespace muGrid {
       for (Index_t ix{0}; ix < 3; ++ix) {
         Index_t p{check_fc.get_index(DynGridIndex{ix, iy})};
         for (Index_t d{0}; d < nb_dof; ++d) {
-          BOOST_CHECK_EQUAL(check_vec(p * nb_dof + d), value(ix, iy, d));
+          CHECK_EQ(check_vec(p * nb_dof + d), value(ix, iy, d));
         }
       }
     }
@@ -1207,12 +1207,13 @@ namespace muGrid {
       for (Index_t ix{0}; ix < 3; ++ix) {
         Index_t p{back_fc.get_index(DynGridIndex{ix, iy})};
         for (Index_t d{0}; d < nb_dof; ++d) {
-          BOOST_CHECK_EQUAL(back_vec(p * nb_dof + d), value(ix, iy, d));
+          CHECK_EQ(back_vec(p * nb_dof + d), value(ix, iy, d));
         }
       }
     }
   }
 #endif  // MUGRID_ENABLE_CUDA || MUGRID_ENABLE_HIP
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace file_io_netcdf
+  TEST_SUITE_END();
 }  // namespace muGrid

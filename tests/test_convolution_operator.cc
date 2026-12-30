@@ -43,7 +43,6 @@
 #include "field/field_typed.hh"
 #include "field/field_map.hh"
 
-#include <boost/mpl/list.hpp>
 
 #include <random>
 #include <cmath>
@@ -222,8 +221,8 @@ namespace muGrid {
     }
   };
 
-  using ConvolutionFixtures = boost::mpl::list<Fixture2D, Fixture3D>;
-  using LargeConvolutionFixtures = boost::mpl::list<FixtureLarge2D, FixtureLarge3D>;
+  using ConvolutionFixtures = std::tuple<Fixture2D, Fixture3D>;
+  using LargeConvolutionFixtures = std::tuple<FixtureLarge2D, FixtureLarge3D>;
 
   /* ---------------------------------------------------------------------- */
   /* Fixture with 2 quad points per pixel for testing weights                */
@@ -264,85 +263,83 @@ namespace muGrid {
   };
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_SUITE(convolution_operator);
+  TEST_SUITE_BEGIN("convolution_operator");
+  namespace convolution_operator {
 
   /* ---------------------------------------------------------------------- */
   /* Basic construction and accessor tests                                   */
   /* ---------------------------------------------------------------------- */
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(constructor_test, Fix, ConvolutionFixtures,
-                                   Fix) {
-    BOOST_CHECK_EQUAL(Fix::op.get_spatial_dim(), Fix::Dim);
-    BOOST_CHECK_EQUAL(Fix::op.get_nb_quad_pts(), Fix::NbQuadPts);
-    BOOST_CHECK_EQUAL(Fix::op.get_nb_input_components(), Fix::NbInputComponents);
-    BOOST_CHECK_EQUAL(Fix::op.get_nb_output_components(), Fix::NbOutputComponents);
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, ConvolutionFixtures, "constructor_test") {
+    CHECK_EQ(Fix::op.get_spatial_dim(), Fix::Dim);
+    CHECK_EQ(Fix::op.get_nb_quad_pts(), Fix::NbQuadPts);
+    CHECK_EQ(Fix::op.get_nb_input_components(), Fix::NbInputComponents);
+    CHECK_EQ(Fix::op.get_nb_output_components(), Fix::NbOutputComponents);
 
     auto & coefficients = Fix::op.get_coefficients();
     const Index_t expected_size = Fix::NbOutputComponents * Fix::NbQuadPts *
                                   Fix::NbInputComponents *
                                   static_cast<Index_t>(std::pow(2, Fix::Dim));
-    BOOST_CHECK_EQUAL(coefficients.size(), expected_size);
+    CHECK_EQ(coefficients.size(), expected_size);
   }
 
   /* ---------------------------------------------------------------------- */
   /* Operators report their ghost requirements                               */
   /* ---------------------------------------------------------------------- */
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(ghost_requirement_test, Fix,
-                                   ConvolutionFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, ConvolutionFixtures, "ghost_requirement_test") {
     // Fixture stencil: offset 0, shape 2 in every direction
     const auto apply_req{Fix::op.get_apply_ghost_requirement()};
     const auto transpose_req{Fix::op.get_transpose_ghost_requirement()};
     const auto union_req{Fix::op.get_ghost_requirement()};
     for (Index_t direction{0}; direction < Fix::Dim; ++direction) {
-      BOOST_CHECK_EQUAL(apply_req.left[direction], 0);
-      BOOST_CHECK_EQUAL(apply_req.right[direction], 1);
+      CHECK_EQ(apply_req.left[direction], 0);
+      CHECK_EQ(apply_req.right[direction], 1);
       // gather-style transpose mirrors the apply requirement
-      BOOST_CHECK_EQUAL(transpose_req.left[direction], 1);
-      BOOST_CHECK_EQUAL(transpose_req.right[direction], 0);
-      BOOST_CHECK_EQUAL(union_req.left[direction], 1);
-      BOOST_CHECK_EQUAL(union_req.right[direction], 1);
+      CHECK_EQ(transpose_req.left[direction], 1);
+      CHECK_EQ(transpose_req.right[direction], 0);
+      CHECK_EQ(union_req.left[direction], 1);
+      CHECK_EQ(union_req.right[direction], 1);
     }
   }
 
-  BOOST_AUTO_TEST_CASE(hardcoded_ghost_requirement_test) {
+  TEST_CASE("hardcoded_ghost_requirement_test") {
     const LaplaceOperator2D laplace{1.0};
     const auto laplace_req{laplace.get_ghost_requirement()};
-    BOOST_CHECK_EQUAL(laplace_req.left[0], 1);
-    BOOST_CHECK_EQUAL(laplace_req.left[1], 1);
-    BOOST_CHECK_EQUAL(laplace_req.right[0], 1);
-    BOOST_CHECK_EQUAL(laplace_req.right[1], 1);
+    CHECK_EQ(laplace_req.left[0], 1);
+    CHECK_EQ(laplace_req.left[1], 1);
+    CHECK_EQ(laplace_req.right[0], 1);
+    CHECK_EQ(laplace_req.right[1], 1);
 
     // The FEM gradient's apply reads one right ghost layer, its gathering
     // transpose one left ghost layer, so the union is two-sided
     const FEMGradientOperator2D fem{{1.0, 1.0}};
     const auto fem_transpose_req{fem.get_transpose_ghost_requirement()};
-    BOOST_CHECK_EQUAL(fem_transpose_req.left[0], 1);
-    BOOST_CHECK_EQUAL(fem_transpose_req.right[0], 0);
+    CHECK_EQ(fem_transpose_req.left[0], 1);
+    CHECK_EQ(fem_transpose_req.right[0], 0);
     const auto fem_req{fem.get_ghost_requirement()};
-    BOOST_CHECK_EQUAL(fem_req.left[0], 1);
-    BOOST_CHECK_EQUAL(fem_req.left[1], 1);
-    BOOST_CHECK_EQUAL(fem_req.right[0], 1);
-    BOOST_CHECK_EQUAL(fem_req.right[1], 1);
+    CHECK_EQ(fem_req.left[0], 1);
+    CHECK_EQ(fem_req.left[1], 1);
+    CHECK_EQ(fem_req.right[0], 1);
+    CHECK_EQ(fem_req.right[1], 1);
 
     // Elementwise maximum combines requirements of several operators
     const auto combined{
         GhostRequirement::max(laplace_req, fem_req)};
-    BOOST_CHECK_EQUAL(combined.left[0], 1);
-    BOOST_CHECK_EQUAL(combined.right[0], 1);
+    CHECK_EQ(combined.left[0], 1);
+    CHECK_EQ(combined.right[0], 1);
 
     // Combining requirements of different dimensions is an error
     const GhostRequirement req_3d{Shape_t{1, 1, 1}, Shape_t{1, 1, 1}};
-    BOOST_CHECK_THROW(GhostRequirement::max(laplace_req, req_3d),
-                      RuntimeError);
+    CHECK_THROWS_AS(GhostRequirement::max(laplace_req, req_3d),
+                    RuntimeError);
   }
 
   /* ---------------------------------------------------------------------- */
   /* Test apply operation correctness                                        */
   /* ---------------------------------------------------------------------- */
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(apply_constant_field, Fix,
-                                   ConvolutionFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, ConvolutionFixtures, "apply_constant_field") {
     // For a constant field, the gradient should be zero
     auto & nodal = dynamic_cast<RealField &>(
         Fix::collection.register_real_field("nodal", 1, PixelTag));
@@ -357,12 +354,11 @@ namespace muGrid {
 
     // Check gradient is zero (within tolerance)
     Real max_error = quad.eigen_vec().cwiseAbs().maxCoeff();
-    BOOST_CHECK_LE(max_error, tol);
+    CHECK_LE(max_error, tol);
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(apply_linear_field, Fix, ConvolutionFixtures,
-                                   Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, ConvolutionFixtures, "apply_linear_field") {
     // For a linear field, the gradient should be constant
     auto & nodal = dynamic_cast<RealField &>(
         Fix::collection.register_real_field("nodal_linear", 1, PixelTag));
@@ -388,8 +384,8 @@ namespace muGrid {
 
     // Debug: check if any non-zero values were written
     Real max_grad = quad.eigen_vec().cwiseAbs().maxCoeff();
-    BOOST_TEST_MESSAGE("Max gradient magnitude: " << max_grad);
-    BOOST_CHECK_GT(max_grad, 0.0);  // Should have non-zero gradient
+    INFO("Max gradient magnitude: ", max_grad);
+    CHECK_GT(max_grad, 0.0);  // Should have non-zero gradient
 
     // Check gradient is [a, b] (or [a, b, c] for 3D) at interior points
     // Use raw data access with proper ghost offset calculation
@@ -420,11 +416,11 @@ namespace muGrid {
 
           Real err_x = std::abs(grad[0] - a);
           Real err_y = std::abs(grad[1] - b);
-          BOOST_CHECK_LE(err_x, tol);
-          BOOST_CHECK_LE(err_y, tol);
+          CHECK_LE(err_x, tol);
+          CHECK_LE(err_y, tol);
           if (Fix::Dim == 3) {
             Real err_z = std::abs(grad[2] - c);
-            BOOST_CHECK_LE(err_z, tol);
+            CHECK_LE(err_z, tol);
           }
         }
       }
@@ -435,8 +431,7 @@ namespace muGrid {
   /* Test transpose operator (adjoint property)                              */
   /* ---------------------------------------------------------------------- */
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(transpose_adjoint_property, Fix,
-                                   ConvolutionFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, ConvolutionFixtures, "transpose_adjoint_property") {
     // Test that <Bu, v> = <u, B^T v> for random u, v
     // NOTE: Ghost pixels must be zero for the adjoint property to hold exactly,
     // because Apply reads from right ghosts while Transpose reads from left ghosts.
@@ -506,15 +501,14 @@ namespace muGrid {
     Real u_dot_BTv = u.eigen_vec().dot(BTv.eigen_vec());
 
     Real error = testGoodies::rel_error(Bu_dot_v, u_dot_BTv);
-    BOOST_CHECK_LE(error, tol);
+    CHECK_LE(error, tol);
   }
 
   /* ---------------------------------------------------------------------- */
   /* Test apply_increment and transpose_increment                            */
   /* ---------------------------------------------------------------------- */
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(apply_increment_test, Fix,
-                                   ConvolutionFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, ConvolutionFixtures, "apply_increment_test") {
     auto & nodal = dynamic_cast<RealField &>(
         Fix::collection.register_real_field("nodal_inc", 1, PixelTag));
     auto & quad = dynamic_cast<RealField &>(
@@ -540,7 +534,7 @@ namespace muGrid {
 
     // Check they match
     Real error = testGoodies::rel_error(quad.eigen_vec(), quad_ref.eigen_vec());
-    BOOST_CHECK_LE(error, tol);
+    CHECK_LE(error, tol);
 
     // Test accumulation: quad += 1.0 * B * nodal
     Fix::op.apply_increment(nodal, 1.0, quad);
@@ -549,12 +543,11 @@ namespace muGrid {
     quad_ref.eigen_vec() *= (3.5 / 2.5);
 
     error = testGoodies::rel_error(quad.eigen_vec(), quad_ref.eigen_vec());
-    BOOST_CHECK_LE(error, tol);
+    CHECK_LE(error, tol);
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(transpose_increment_test, Fix,
-                                   ConvolutionFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, ConvolutionFixtures, "transpose_increment_test") {
     auto & nodal = dynamic_cast<RealField &>(
         Fix::collection.register_real_field("nodal_tinc", 1, PixelTag));
     auto & nodal_ref = dynamic_cast<RealField &>(
@@ -580,15 +573,14 @@ namespace muGrid {
 
     // Check they match
     Real error = testGoodies::rel_error(nodal.eigen_vec(), nodal_ref.eigen_vec());
-    BOOST_CHECK_LE(error, tol);
+    CHECK_LE(error, tol);
   }
 
   /* ---------------------------------------------------------------------- */
   /* Test sparse operator caching                                            */
   /* ---------------------------------------------------------------------- */
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(cache_consistency, Fix, ConvolutionFixtures,
-                                   Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, ConvolutionFixtures, "cache_consistency") {
     auto & nodal = dynamic_cast<RealField &>(
         Fix::collection.register_real_field("nodal_cache", 1, PixelTag));
     auto & quad1 = dynamic_cast<RealField &>(
@@ -609,7 +601,7 @@ namespace muGrid {
 
     // Results should be identical
     Real error = testGoodies::rel_error(quad1.eigen_vec(), quad2.eigen_vec());
-    BOOST_CHECK_EQUAL(error, 0.0);
+    CHECK_EQ(error, 0.0);
 
     // Clear cache and apply again
     Fix::op.clear_cache();
@@ -617,15 +609,14 @@ namespace muGrid {
 
     // Results should still match
     error = testGoodies::rel_error(quad1.eigen_vec(), quad2.eigen_vec());
-    BOOST_CHECK_EQUAL(error, 0.0);
+    CHECK_EQ(error, 0.0);
   }
 
   /* ---------------------------------------------------------------------- */
   /* Test multi-component fields                                             */
   /* ---------------------------------------------------------------------- */
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(multi_component_field, Fix,
-                                   ConvolutionFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, ConvolutionFixtures, "multi_component_field") {
     // Test adjoint property with multi-component fields
     // NOTE: Ghost pixels must be zero for the adjoint property to hold exactly.
     const Index_t nb_components = 3;
@@ -700,7 +691,7 @@ namespace muGrid {
     Real u_dot_BTv = nodal.eigen_vec().dot(nodal2.eigen_vec());
 
     Real error = testGoodies::rel_error(Bu_dot_v, u_dot_BTv);
-    BOOST_CHECK_LE(error, tol);
+    CHECK_LE(error, tol);
   }
 
   /* ---------------------------------------------------------------------- */
@@ -711,7 +702,7 @@ namespace muGrid {
   //   apply:      quad[p][0] = nodal[p],  quad[p][1] = nodal[p]
   //   transpose:  nodal[p] = w0*quad[p][0] + w1*quad[p][1]
 
-  BOOST_FIXTURE_TEST_CASE(transpose_weights_zero, WeightsFixture2D) {
+  TEST_CASE_FIXTURE(WeightsFixture2D, "transpose_weights_zero") {
     // Zero weights → result must be all zeros
     auto & nodal = dynamic_cast<RealField &>(
         collection.register_real_field("nodal", NbInputComponents, PixelTag));
@@ -722,10 +713,10 @@ namespace muGrid {
     op.transpose(quad, nodal, {0.0, 0.0});
 
     Real max_abs = nodal.eigen_vec().cwiseAbs().maxCoeff();
-    BOOST_CHECK_LE(max_abs, tol);
+    CHECK_LE(max_abs, tol);
   }
 
-  BOOST_FIXTURE_TEST_CASE(transpose_weights_unit, WeightsFixture2D) {
+  TEST_CASE_FIXTURE(WeightsFixture2D, "transpose_weights_unit") {
     // Unit weights {1, 1} must produce the same result as the unweighted call
     auto & nodal_no_w = dynamic_cast<RealField &>(
         collection.register_real_field("nodal_no_w", NbInputComponents, PixelTag));
@@ -739,10 +730,10 @@ namespace muGrid {
     op.transpose(quad, nodal_unit, {1.0, 1.0});
 
     Real error = testGoodies::rel_error(nodal_no_w.eigen_vec(), nodal_unit.eigen_vec());
-    BOOST_CHECK_LE(error, tol);
+    CHECK_LE(error, tol);
   }
 
-  BOOST_FIXTURE_TEST_CASE(transpose_weights_uniform_scale, WeightsFixture2D) {
+  TEST_CASE_FIXTURE(WeightsFixture2D, "transpose_weights_uniform_scale") {
     // Uniform weights {w, w} must scale the unweighted result by w
     const Real w = 3.7;
     auto & nodal_no_w = dynamic_cast<RealField &>(
@@ -758,10 +749,10 @@ namespace muGrid {
 
     Eigen::VectorXd expected = w * nodal_no_w.eigen_vec();
     Real error = testGoodies::rel_error(nodal_w.eigen_vec(), expected);
-    BOOST_CHECK_LE(error, tol);
+    CHECK_LE(error, tol);
   }
 
-  BOOST_FIXTURE_TEST_CASE(transpose_weights_linearity, WeightsFixture2D) {
+  TEST_CASE_FIXTURE(WeightsFixture2D, "transpose_weights_linearity") {
     // By linearity: B^T_{w0,w1} q  ==  w0 * B^T_{1,0} q  +  w1 * B^T_{0,1} q
     // This verifies that w0 and w1 are applied to the correct quad sub-points.
     const Real w0 = 2.0, w1 = 5.0;
@@ -783,37 +774,36 @@ namespace muGrid {
     // Expected: w0 * nodal_q0 + w1 * nodal_q1
     Eigen::VectorXd expected = w0 * nodal_q0.eigen_vec() + w1 * nodal_q1.eigen_vec();
     Real error = testGoodies::rel_error(nodal_w.eigen_vec(), expected);
-    BOOST_CHECK_LE(error, tol);
+    CHECK_LE(error, tol);
   }
 
   /* ---------------------------------------------------------------------- */
   /* Tests for SparseOperatorSoA structure                                   */
   /* ---------------------------------------------------------------------- */
 
-  BOOST_AUTO_TEST_CASE(sparse_operator_soa_construction) {
+  TEST_CASE("sparse_operator_soa_construction") {
     const Index_t size = 100;
     SparseOperatorSoA<HostSpace> sparse_op(size);
 
-    BOOST_CHECK_EQUAL(sparse_op.size, size);
-    BOOST_CHECK_EQUAL(sparse_op.quad_indices.size(), static_cast<size_t>(size));
-    BOOST_CHECK_EQUAL(sparse_op.nodal_indices.size(), static_cast<size_t>(size));
-    BOOST_CHECK_EQUAL(sparse_op.values.size(), static_cast<size_t>(size));
-    BOOST_CHECK(!sparse_op.empty());
+    CHECK_EQ(sparse_op.size, size);
+    CHECK_EQ(sparse_op.quad_indices.size(), static_cast<size_t>(size));
+    CHECK_EQ(sparse_op.nodal_indices.size(), static_cast<size_t>(size));
+    CHECK_EQ(sparse_op.values.size(), static_cast<size_t>(size));
+    CHECK(!sparse_op.empty());
   }
 
-  BOOST_AUTO_TEST_CASE(sparse_operator_soa_empty) {
+  TEST_CASE("sparse_operator_soa_empty") {
     SparseOperatorSoA<HostSpace> sparse_op;
 
-    BOOST_CHECK_EQUAL(sparse_op.size, 0);
-    BOOST_CHECK(sparse_op.empty());
+    CHECK_EQ(sparse_op.size, 0);
+    CHECK(sparse_op.empty());
   }
 
   /* ---------------------------------------------------------------------- */
   /* Tests for GridTraversalParams                                           */
   /* ---------------------------------------------------------------------- */
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(grid_traversal_params, Fix,
-                                   ConvolutionFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, ConvolutionFixtures, "grid_traversal_params") {
     auto & nodal = dynamic_cast<RealField &>(
         Fix::collection.register_real_field("nodal_params", 1, PixelTag));
     auto & quad = dynamic_cast<RealField &>(
@@ -824,14 +814,14 @@ namespace muGrid {
     Fix::op.apply(nodal, quad);
 
     // No crash = success for this basic test
-    BOOST_CHECK(true);
+    CHECK(true);
   }
 
   /* ---------------------------------------------------------------------- */
   /* Tests for deep_copy_sparse_operator                                     */
   /* ---------------------------------------------------------------------- */
 
-  BOOST_AUTO_TEST_CASE(sparse_operator_deep_copy) {
+  TEST_CASE("sparse_operator_deep_copy") {
     const Index_t size = 50;
     SparseOperatorSoA<HostSpace> src(size);
 
@@ -845,13 +835,13 @@ namespace muGrid {
     // Deep copy (same space - should still work)
     auto dst = deep_copy_sparse_operator<HostSpace, HostSpace>(src);
 
-    BOOST_CHECK_EQUAL(dst.size, size);
+    CHECK_EQ(dst.size, size);
 
     // Verify data was copied correctly
     for (Index_t i = 0; i < size; ++i) {
-      BOOST_CHECK_EQUAL(dst.quad_indices[i], src.quad_indices[i]);
-      BOOST_CHECK_EQUAL(dst.nodal_indices[i], src.nodal_indices[i]);
-      BOOST_CHECK_EQUAL(dst.values[i], src.values[i]);
+      CHECK_EQ(dst.quad_indices[i], src.quad_indices[i]);
+      CHECK_EQ(dst.nodal_indices[i], src.nodal_indices[i]);
+      CHECK_EQ(dst.values[i], src.values[i]);
     }
   }
 
@@ -859,43 +849,42 @@ namespace muGrid {
   /* Tests for pad_shape_to_3d helper                                        */
   /* ---------------------------------------------------------------------- */
 
-  BOOST_AUTO_TEST_CASE(pad_shape_to_3d_test) {
+  TEST_CASE("pad_shape_to_3d_test") {
     // 1D shape
     Shape_t shape1d{5};
     auto padded1d = pad_shape_to_3d(shape1d);
-    BOOST_CHECK_EQUAL(padded1d.size(), 3u);
-    BOOST_CHECK_EQUAL(padded1d[0], 5);
-    BOOST_CHECK_EQUAL(padded1d[1], 1);
-    BOOST_CHECK_EQUAL(padded1d[2], 1);
+    CHECK_EQ(padded1d.size(), 3u);
+    CHECK_EQ(padded1d[0], 5);
+    CHECK_EQ(padded1d[1], 1);
+    CHECK_EQ(padded1d[2], 1);
 
     // 2D shape
     Shape_t shape2d{5, 7};
     auto padded2d = pad_shape_to_3d(shape2d);
-    BOOST_CHECK_EQUAL(padded2d.size(), 3u);
-    BOOST_CHECK_EQUAL(padded2d[0], 5);
-    BOOST_CHECK_EQUAL(padded2d[1], 7);
-    BOOST_CHECK_EQUAL(padded2d[2], 1);
+    CHECK_EQ(padded2d.size(), 3u);
+    CHECK_EQ(padded2d[0], 5);
+    CHECK_EQ(padded2d[1], 7);
+    CHECK_EQ(padded2d[2], 1);
 
     // 3D shape (no padding needed)
     Shape_t shape3d{5, 7, 9};
     auto padded3d = pad_shape_to_3d(shape3d);
-    BOOST_CHECK_EQUAL(padded3d.size(), 3u);
-    BOOST_CHECK_EQUAL(padded3d[0], 5);
-    BOOST_CHECK_EQUAL(padded3d[1], 7);
-    BOOST_CHECK_EQUAL(padded3d[2], 9);
+    CHECK_EQ(padded3d.size(), 3u);
+    CHECK_EQ(padded3d[0], 5);
+    CHECK_EQ(padded3d[1], 7);
+    CHECK_EQ(padded3d[2], 9);
 
     // Custom fill value
     auto padded_custom = pad_shape_to_3d(shape1d, 42);
-    BOOST_CHECK_EQUAL(padded_custom[1], 42);
-    BOOST_CHECK_EQUAL(padded_custom[2], 42);
+    CHECK_EQ(padded_custom[1], 42);
+    CHECK_EQ(padded_custom[2], 42);
   }
 
   /* ---------------------------------------------------------------------- */
   /* Performance/stress tests with larger grids                              */
   /* ---------------------------------------------------------------------- */
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(large_grid_apply, Fix, LargeConvolutionFixtures,
-                                   Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, LargeConvolutionFixtures, "large_grid_apply") {
     auto & nodal = dynamic_cast<RealField &>(
         Fix::collection.register_real_field("nodal_large", 1, PixelTag));
     auto & quad = dynamic_cast<RealField &>(
@@ -915,11 +904,10 @@ namespace muGrid {
 
     // Basic sanity check - gradient shouldn't be all zeros for random input
     Real norm = quad.eigen_vec().norm();
-    BOOST_CHECK_GT(norm, 0.0);
+    CHECK_GT(norm, 0.0);
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(large_grid_transpose, Fix,
-                                   LargeConvolutionFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, LargeConvolutionFixtures, "large_grid_transpose") {
     auto & nodal = dynamic_cast<RealField &>(
         Fix::collection.register_real_field("nodal_large_t", 1, PixelTag));
     auto & quad = dynamic_cast<RealField &>(
@@ -939,7 +927,7 @@ namespace muGrid {
 
     // Basic sanity check
     Real norm = nodal.eigen_vec().norm();
-    BOOST_CHECK_GT(norm, 0.0);
+    CHECK_GT(norm, 0.0);
   }
 
   /* ---------------------------------------------------------------------- */
@@ -948,7 +936,7 @@ namespace muGrid {
 
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
 
-  BOOST_AUTO_TEST_CASE(device_sparse_operator_copy) {
+  TEST_CASE("device_sparse_operator_copy") {
     // Create host sparse operator
     const Index_t size = 100;
     SparseOperatorSoA<HostSpace> host_op(size);
@@ -964,21 +952,21 @@ namespace muGrid {
     // Copy to device
     auto device_op = deep_copy_sparse_operator<DefaultDeviceSpace, HostSpace>(host_op);
 
-    BOOST_CHECK_EQUAL(device_op.size, size);
+    CHECK_EQ(device_op.size, size);
 
     // Copy back to host for verification
     auto host_copy = deep_copy_sparse_operator<HostSpace, DefaultDeviceSpace>(device_op);
 
     // Verify all arrays round-tripped correctly (including quad_pt_indices)
     for (Index_t i = 0; i < size; ++i) {
-      BOOST_CHECK_EQUAL(host_copy.quad_indices[i], host_op.quad_indices[i]);
-      BOOST_CHECK_EQUAL(host_copy.nodal_indices[i], host_op.nodal_indices[i]);
-      BOOST_CHECK_EQUAL(host_copy.values[i], host_op.values[i]);
-      BOOST_CHECK_EQUAL(host_copy.quad_pt_indices[i], host_op.quad_pt_indices[i]);
+      CHECK_EQ(host_copy.quad_indices[i], host_op.quad_indices[i]);
+      CHECK_EQ(host_copy.nodal_indices[i], host_op.nodal_indices[i]);
+      CHECK_EQ(host_copy.values[i], host_op.values[i]);
+      CHECK_EQ(host_copy.quad_pt_indices[i], host_op.quad_pt_indices[i]);
     }
   }
 
-  BOOST_FIXTURE_TEST_CASE(device_transpose_weights_linearity, WeightsFixture2D) {
+  TEST_CASE_FIXTURE(WeightsFixture2D, "device_transpose_weights_linearity") {
     // Mirror of transpose_weights_linearity for GPU-enabled builds.
     // These tests use HostSpace fields; they verify correctness when compiled
     // with GPU support (the CPU kernel path is exercised).  Full device-field
@@ -1001,11 +989,10 @@ namespace muGrid {
 
     Eigen::VectorXd expected = w0 * nodal_q0.eigen_vec() + w1 * nodal_q1.eigen_vec();
     Real error = testGoodies::rel_error(nodal_w.eigen_vec(), expected);
-    BOOST_CHECK_LE(error, tol);
+    CHECK_LE(error, tol);
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(device_apply_consistency, Fix,
-                                   ConvolutionFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, ConvolutionFixtures, "device_apply_consistency") {
     // This test verifies that CPU apply produces consistent results
     // (GPU kernel tests would require access to private methods)
     auto & nodal = dynamic_cast<RealField &>(
@@ -1028,11 +1015,10 @@ namespace muGrid {
 
     // Results should be identical
     Real error = testGoodies::rel_error(quad1.eigen_vec(), quad2.eigen_vec());
-    BOOST_CHECK_EQUAL(error, 0.0);
+    CHECK_EQ(error, 0.0);
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(device_transpose_consistency, Fix,
-                                   ConvolutionFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, ConvolutionFixtures, "device_transpose_consistency") {
     // Verify transpose produces consistent results
     auto & nodal1 = dynamic_cast<RealField &>(
         Fix::collection.register_real_field("nodal_gpu_t1", 1, PixelTag));
@@ -1054,7 +1040,7 @@ namespace muGrid {
 
     // Results should be identical
     Real error = testGoodies::rel_error(nodal1.eigen_vec(), nodal2.eigen_vec());
-    BOOST_CHECK_EQUAL(error, 0.0);
+    CHECK_EQ(error, 0.0);
   }
 
 #endif  // MUGRID_ENABLE_CUDA || MUGRID_ENABLE_HIP
@@ -1063,7 +1049,7 @@ namespace muGrid {
   /* Test that verifies memory spaces are configured correctly               */
   /* ---------------------------------------------------------------------- */
 
-  BOOST_AUTO_TEST_CASE(memory_space_configuration_test) {
+  TEST_CASE("memory_space_configuration_test") {
     // Print memory space configuration for debugging
     std::cout << "muGrid memory space configuration:" << std::endl;
     std::cout << "  HostSpace: " << typeid(HostSpace).name() << std::endl;
@@ -1072,44 +1058,42 @@ namespace muGrid {
 
 #if defined(MUGRID_ENABLE_CUDA)
     std::cout << "  CUDA backend enabled" << std::endl;
-    BOOST_CHECK(true);
+    CHECK(true);
 #elif defined(MUGRID_ENABLE_HIP)
     std::cout << "  HIP backend enabled" << std::endl;
-    BOOST_CHECK(true);
+    CHECK(true);
 #else
     std::cout << "  CPU-only (no GPU backend)" << std::endl;
-    BOOST_CHECK(true);
+    CHECK(true);
 #endif
 
     // Verify HostSpace is correctly identified
-    BOOST_CHECK(is_host_space_v<HostSpace>);
-    BOOST_CHECK(!is_device_space_v<HostSpace>);
+    CHECK(is_host_space_v<HostSpace>);
+    CHECK(!is_device_space_v<HostSpace>);
   }
 
   /* ---------------------------------------------------------------------- */
   /* Test fourier method                                                     */
   /* ---------------------------------------------------------------------- */
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(fourier_zero_phase, Fix, ConvolutionFixtures,
-                                   Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, ConvolutionFixtures, "fourier_zero_phase") {
     // These fixtures are gradients, with one output per direction: their
     // symbol is a vector, not a number. fourier() used to sum its components
     // (here zero only because every component vanishes at zero phase); it now
     // refuses operators that are not scalar (audit O7). The scalar case is
     // covered by the 1D tests below.
     Eigen::VectorXd phase = Eigen::VectorXd::Zero(Fix::Dim);
-    BOOST_CHECK_THROW(Fix::op.fourier(phase), RuntimeError);
+    CHECK_THROWS_AS(Fix::op.fourier(phase), RuntimeError);
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(fourier_dimension_validation, Fix,
-                                   ConvolutionFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, ConvolutionFixtures, "fourier_dimension_validation") {
     // Test that fourier() validates phase dimension
     Eigen::VectorXd wrong_phase = Eigen::VectorXd::Zero(Fix::Dim + 1);
 
-    BOOST_CHECK_THROW(Fix::op.fourier(wrong_phase), RuntimeError);
+    CHECK_THROWS_AS(Fix::op.fourier(wrong_phase), RuntimeError);
   }
 
-  BOOST_AUTO_TEST_CASE(fourier_1d_central_difference) {
+  TEST_CASE("fourier_1d_central_difference") {
     // Create a 1D central difference operator: [-1/2, 0, 1/2]
     // Stencil at positions -1, 0, 1 (centered)
     // This should give Fourier representation: i*sin(2π*q)
@@ -1133,11 +1117,11 @@ namespace muGrid {
       // Expected: i*sin(2π*q)
       Complex expected(0.0, std::sin(2.0 * pi_val * q));
 
-      BOOST_CHECK_SMALL(std::abs(result - expected), tol);
+      CHECK_LT(std::abs(result - expected), tol);
     }
   }
 
-  BOOST_AUTO_TEST_CASE(fourier_1d_upwind_difference) {
+  TEST_CASE("fourier_1d_upwind_difference") {
     // Create a 1D backward (upwind) difference operator: [-1, 1, 0]
     // Stencil at positions -1, 0, 1
     // This should give Fourier representation: 1 - exp(-2πiq)
@@ -1161,11 +1145,11 @@ namespace muGrid {
       Complex expected = Complex(1.0, 0.0) -
                         std::exp(Complex(0.0, -2.0 * pi_val * q));
 
-      BOOST_CHECK_SMALL(std::abs(result - expected), tol);
+      CHECK_LT(std::abs(result - expected), tol);
     }
   }
 
-  BOOST_AUTO_TEST_CASE(fourier_1d_second_derivative) {
+  TEST_CASE("fourier_1d_second_derivative") {
     // Create a 1D second derivative operator: [1, -2, 1]
     // Stencil at positions -1, 0, 1 (centered)
     // This should give Fourier representation: -4*sin²(π*q)
@@ -1189,11 +1173,11 @@ namespace muGrid {
       Real sin_term = std::sin(pi_val * q);
       Complex expected(-4.0 * sin_term * sin_term, 0.0);
 
-      BOOST_CHECK_SMALL(std::abs(result - expected), tol);
+      CHECK_LT(std::abs(result - expected), tol);
     }
   }
 
-  BOOST_AUTO_TEST_CASE(fourier_2d_x_derivative) {
+  TEST_CASE("fourier_2d_x_derivative") {
     // Create a 2D x-derivative operator using central differences
     // Stencil at x positions -1, 0, 1; y position 0
     // This should give Fourier representation: i*sin(2π*qx)
@@ -1219,11 +1203,11 @@ namespace muGrid {
       // Expected: i*sin(2π*qx) (independent of qy since no y variation)
       Complex expected(0.0, std::sin(2.0 * pi_val * qx));
 
-      BOOST_CHECK_SMALL(std::abs(result - expected), tol);
+      CHECK_LT(std::abs(result - expected), tol);
     }
   }
 
-  BOOST_AUTO_TEST_CASE(fourier_2d_y_derivative) {
+  TEST_CASE("fourier_2d_y_derivative") {
     // Create a 2D y-derivative operator using central differences
     // Stencil at x position 0; y positions -1, 0, 1
 
@@ -1247,11 +1231,11 @@ namespace muGrid {
       // Expected: i*sin(2π*qy) (independent of qx since no x variation)
       Complex expected(0.0, std::sin(2.0 * pi_val * qy));
 
-      BOOST_CHECK_SMALL(std::abs(result - expected), tol);
+      CHECK_LT(std::abs(result - expected), tol);
     }
   }
 
-  BOOST_AUTO_TEST_CASE(fourier_2d_laplacian) {
+  TEST_CASE("fourier_2d_laplacian") {
     // Create a 2D 5-point Laplacian stencil
     // Pattern:     0  1  0
     //              1 -4  1
@@ -1286,10 +1270,11 @@ namespace muGrid {
       Real sin_y = std::sin(pi_val * qy);
       Complex expected(-4.0 * (sin_x * sin_x + sin_y * sin_y), 0.0);
 
-      BOOST_CHECK_SMALL(std::abs(result - expected), 1e-10);
+      CHECK_LT(std::abs(result - expected), 1e-10);
     }
   }
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace convolution_operator
+  TEST_SUITE_END();
 
 }  // namespace muGrid

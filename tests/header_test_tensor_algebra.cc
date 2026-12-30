@@ -45,13 +45,14 @@
 
 namespace muGrid {
 
-  BOOST_AUTO_TEST_SUITE(tensor_algebra)
+  TEST_SUITE_BEGIN("tensor_algebra");
+  namespace tensor_algebra {
   auto TerrNorm = [](auto && t) {
     return Eigen::Tensor<Real, 0>(t.abs().sum())();
   };
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(tensor_outer_product_test) {
+  TEST_CASE("tensor_outer_product_test") {
     constexpr Dim_t dim{2};
     Eigen::TensorFixedSize<Real, Eigen::Sizes<dim, dim>> A, B;
     // use prime numbers so that every multiple is uniquely identifiable
@@ -74,10 +75,10 @@ namespace muGrid {
     }
 
     Real error = TerrNorm(Res1 - Tensors::outer<dim>(A, B));
-    BOOST_CHECK_LT(error, tol);
+    CHECK_LT(error, tol);
 
     error = TerrNorm(Res2 - Tensors::outer_under<dim>(A, B));
-    BOOST_CHECK_LT(error, tol);
+    CHECK_LT(error, tol);
 
     error = TerrNorm(Res3 - Tensors::outer_over<dim>(A, B));
     if (error > tol) {
@@ -100,14 +101,13 @@ namespace muGrid {
         }
       }
     }
-    BOOST_CHECK_LT(error, tol);
+    CHECK_LT(error, tol);
 
     error = TerrNorm(Res3 - Tensors::outer<dim>(A, B));
-    BOOST_CHECK_GT(error, tol);
+    CHECK_GT(error, tol);
   };
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(outer_products, Fix, testGoodies::dimlist,
-                                   Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, testGoodies::dimlist, "outer_products") {
     constexpr auto dim{Fix::dim};
     using T2 = Tensors::Tens2_t<dim>;
     using M2 = Matrices::Tens2_t<dim>;
@@ -133,20 +133,20 @@ namespace muGrid {
     // Check outer product
     RT = Tensors::outer<dim>(A, B);
     RM = Matrices::outer(C, D);
-    BOOST_CHECK_LT(error(RT, RM), tol);
+    CHECK_LT(error(RT, RM), tol);
 
     // Check outer_under product
     RT = Tensors::outer_under<dim>(A, B);
     RM = Matrices::outer_under(C, D);
-    BOOST_CHECK_LT(error(RT, RM), tol);
+    CHECK_LT(error(RT, RM), tol);
 
     // Check outer_over product
     RT = Tensors::outer_over<dim>(A, B);
     RM = Matrices::outer_over(C, D);
-    BOOST_CHECK_LT(error(RT, RM), tol);
+    CHECK_LT(error(RT, RM), tol);
   }
 
-  BOOST_AUTO_TEST_CASE(tensor_multiplication) {
+  TEST_CASE("tensor_multiplication") {
     constexpr Dim_t dim{2};
     using Strain_t = Eigen::TensorFixedSize<Real, Eigen::Sizes<dim, dim>>;
     Strain_t A, B;
@@ -188,7 +188,7 @@ namespace muGrid {
       std::cout << "FF1 =" << std::endl << FF1 << std::endl;
       std::cout << "ref =" << std::endl << ref << std::endl;
     }
-    BOOST_CHECK_GT(error, tol);
+    CHECK_GT(error, tol);
 
     error = TerrNorm(FF2 - ref);
     if (error > tol) {
@@ -197,7 +197,7 @@ namespace muGrid {
       std::cout << "FF2 =" << std::endl << FF2 << std::endl;
       std::cout << "ref =" << std::endl << ref << std::endl;
     }
-    BOOST_CHECK_LT(error, tol);
+    CHECK_LT(error, tol);
 
     error = TerrNorm(FF3 - ref);
     if (error > tol) {
@@ -206,11 +206,10 @@ namespace muGrid {
       std::cout << "FF3 =" << std::endl << FF3 << std::endl;
       std::cout << "ref =" << std::endl << ref << std::endl;
     }
-    BOOST_CHECK_LT(error, tol);
+    CHECK_LT(error, tol);
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(test_tensmult, Fix, testGoodies::dimlist,
-                                   Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, testGoodies::dimlist, "test_tensmult") {
     using Matrices::Tens2_t;
     using Matrices::Tens4_t;
     using Matrices::tensmult;
@@ -227,11 +226,10 @@ namespace muGrid {
     T2 R = tensmult(C, E);
 
     auto error = (Eigen::Map<const V2>(R.data()) - C * Ev).norm();
-    BOOST_CHECK_LT(error, tol);
+    CHECK_LT(error, tol);
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(test_tracer, Fix, testGoodies::dimlist,
-                                   Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, testGoodies::dimlist, "test_tracer") {
     using Matrices::Tens2_t;
     using Matrices::Tens4_t;
     using Matrices::tensmult;
@@ -243,11 +241,10 @@ namespace muGrid {
     F.setRandom();
     auto Ftrac = tensmult(tracer, F);
     auto error = (Ftrac - F.trace() * F.Identity()).norm();
-    BOOST_CHECK_LT(error, tol);
+    CHECK_LT(error, tol);
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(test_identity, Fix, testGoodies::dimlist,
-                                   Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, testGoodies::dimlist, "test_identity") {
     using Matrices::Tens2_t;
     using Matrices::Tens4_t;
     using Matrices::tensmult;
@@ -259,11 +256,10 @@ namespace muGrid {
     F.setRandom();
     auto Fiden = tensmult(ident, F);
     auto error = (Fiden - F).norm();
-    BOOST_CHECK_LT(error, tol);
+    CHECK_LT(error, tol);
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(test_transposer, Fix, testGoodies::dimlist,
-                                   Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, testGoodies::dimlist, "test_transposer") {
     using Matrices::Tens2_t;
     using Matrices::Tens4_t;
     using Matrices::tensmult;
@@ -275,11 +271,10 @@ namespace muGrid {
     F.setRandom();
     auto Ftrns = tensmult(trnst, F);
     auto error = (Ftrns - F.transpose()).norm();
-    BOOST_CHECK_LT(error, tol);
+    CHECK_LT(error, tol);
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(test_symmetriser, Fix, testGoodies::dimlist,
-                                   Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, testGoodies::dimlist, "test_symmetriser") {
     using Matrices::Tens2_t;
     using Matrices::Tens4_t;
     using Matrices::tensmult;
@@ -291,7 +286,7 @@ namespace muGrid {
     F.setRandom();
     auto Fsymm = tensmult(symmt, F);
     auto error = (Fsymm - .5 * (F + F.transpose())).norm();
-    BOOST_CHECK_LT(error, tol);
+    CHECK_LT(error, tol);
   }
 
   /* ---------------------------------------------------------------------- */
@@ -312,10 +307,9 @@ namespace muGrid {
   };
 
   using matrices =
-      boost::mpl::list<MatricesFixture<twoD>, MatricesFixture<threeD>>;
+      std::tuple<MatricesFixture<twoD>, MatricesFixture<threeD>>;
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(test_axis_transformation, Fix, matrices,
-                                   Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, matrices, "test_axis_transformation") {
     namespace Transform = Matrices::AxisTransform;
 
 
@@ -328,33 +322,33 @@ namespace muGrid {
     auto && m4_back{Transform::pull_back(m4_forwarded, Fix::F)};
 
     auto && err_1{testGoodies::rel_error(Fix::m1, m1_back)};
-    BOOST_CHECK_LT(err_1, Fix::tol);
+    CHECK_LT(err_1, Fix::tol);
 
     auto && err_2{testGoodies::rel_error(Fix::m2, m2_back)};
-    BOOST_CHECK_LT(err_2, Fix::tol);
+    CHECK_LT(err_2, Fix::tol);
 
     auto && err_4{testGoodies::rel_error(Fix::m4, m4_back)};
-    BOOST_CHECK_LT(err_4, Fix::tol);
+    CHECK_LT(err_4, Fix::tol);
   }
   /* ---------------------------------------------------------------------- */
   //! Iasymm is the deviatoric projector: it removes tr/dim, so it annihilates
   //! the identity and is idempotent in every dimension (it removed tr/3, wrong
   //! in 2D; audit L9).
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(test_deviatoric_projector, Fix,
-                                   testGoodies::dimlist, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, testGoodies::dimlist, "test_deviatoric_projector") {
     using Matrices::Tens2_t;
     using Matrices::tensmult;
     constexpr Dim_t dim{Fix::dim};
     using T2 = Tens2_t<dim>;
     const auto dev = Matrices::Iasymm<dim>();
-    BOOST_CHECK_LT(tensmult(dev, T2::Identity().eval()).norm(), tol);
+    CHECK_LT(tensmult(dev, T2::Identity().eval()).norm(), tol);
     T2 F;
     F.setRandom();
     const T2 dF = tensmult(dev, F);
-    BOOST_CHECK_LT(std::abs(dF.trace()), tol);
-    BOOST_CHECK_LT((tensmult(dev, dF) - dF).norm(), tol);
+    CHECK_LT(std::abs(dF.trace()), tol);
+    CHECK_LT((tensmult(dev, dF) - dF).norm(), tol);
   }
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace tensor_algebra
+  TEST_SUITE_END();
 
 }  // namespace muGrid

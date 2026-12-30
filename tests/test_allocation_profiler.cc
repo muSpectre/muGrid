@@ -41,21 +41,22 @@
 
 namespace muGrid {
 
-    BOOST_AUTO_TEST_SUITE(allocation_profiler_test);
+    TEST_SUITE_BEGIN("allocation_profiler_test");
+    namespace allocation_profiler_test {
 
     /* ---------------------------------------------------------------------- */
-    BOOST_AUTO_TEST_CASE(host_is_host_accessible) {
+    TEST_CASE("host_is_host_accessible") {
         // Host memory is trivially dereferenceable by the host CPU.
-        BOOST_CHECK(Device::cpu().is_host_accessible());
+        CHECK(Device::cpu().is_host_accessible());
     }
 
     /* ---------------------------------------------------------------------- */
-    BOOST_AUTO_TEST_CASE(host_capacity_is_queryable) {
+    TEST_CASE("host_capacity_is_queryable") {
         // Best-effort, but Linux and macOS (the CI/dev platforms) report it.
 #if defined(__linux__) || defined(__APPLE__)
         const auto cap{host_memory_capacity()};
-        BOOST_CHECK(cap.valid);
-        BOOST_CHECK_GT(cap.total, 0u);
+        CHECK(cap.valid);
+        CHECK_GT(cap.total, 0u);
 #endif
     }
 
@@ -74,7 +75,7 @@ namespace muGrid {
     }
 
     /* ---------------------------------------------------------------------- */
-    BOOST_AUTO_TEST_CASE(named_host_field_is_profiled) {
+    TEST_CASE("named_host_field_is_profiled") {
         auto & prof{AllocationProfiler::instance()};
         prof.reset();
         prof.enable();
@@ -91,23 +92,23 @@ namespace muGrid {
         const auto rep{prof.report()};
 
         // The format helper must always be callable without throwing.
-        BOOST_CHECK_NO_THROW((void)prof.format_report());
+        CHECK_NOTHROW((void)prof.format_report());
 
         const auto * scalar{find_buffer(rep, "profiled-scalar")};
         const auto * vector{find_buffer(rep, "profiled-vector")};
-        BOOST_REQUIRE(scalar != nullptr);
-        BOOST_REQUIRE(vector != nullptr);
+        REQUIRE(scalar != nullptr);
+        REQUIRE(vector != nullptr);
 
         const std::size_t nb_pixels{len * len};
         const std::size_t scalar_bytes{nb_pixels * 1 * sizeof(Real)};
         const std::size_t vector_bytes{nb_pixels * SDim * sizeof(Real)};
-        BOOST_CHECK_EQUAL(scalar->peak_bytes, scalar_bytes);
-        BOOST_CHECK_EQUAL(vector->peak_bytes, vector_bytes);
+        CHECK_EQ(scalar->peak_bytes, scalar_bytes);
+        CHECK_EQ(vector->peak_bytes, vector_bytes);
 
         // Both host buffers live in one pool whose peak is at least their
         // combined footprint.
-        BOOST_REQUIRE_EQUAL(rep.pools.size(), 1u);
-        BOOST_CHECK_GE(rep.pools.front().peak, scalar_bytes + vector_bytes);
+        REQUIRE_EQ(rep.pools.size(), 1u);
+        CHECK_GE(rep.pools.front().peak, scalar_bytes + vector_bytes);
         // Whether that pool is flagged "unified" is a property of the hardware,
         // not the fields: on a unified-memory architecture (an APU such as the
         // MI300A) host and device share one physical pool, so a host field is
@@ -117,14 +118,14 @@ namespace muGrid {
         // rather than baking in the discrete-GPU case.
         const Device dev0{Device::gpu(0)};
         const bool expect_unified{dev0.is_device() && dev0.is_host_accessible()};
-        BOOST_CHECK_EQUAL(rep.pools.front().unified, expect_unified);
+        CHECK_EQ(rep.pools.front().unified, expect_unified);
 
         prof.disable();
         prof.reset();
     }
 
     /* ---------------------------------------------------------------------- */
-    BOOST_AUTO_TEST_CASE(freed_buffers_drop_live_but_keep_peak) {
+    TEST_CASE("freed_buffers_drop_live_but_keep_peak") {
         auto & prof{AllocationProfiler::instance()};
         prof.reset();
         prof.enable();
@@ -137,18 +138,19 @@ namespace muGrid {
             fc.initialise(CcoordOps::get_cube<SDim>(len),
                           CcoordOps::get_cube<SDim>(len), {});
             const auto live{prof.report()};
-            BOOST_REQUIRE_EQUAL(live.pools.size(), 1u);
-            BOOST_CHECK_GT(live.pools.front().current, 0u);
+            REQUIRE_EQ(live.pools.size(), 1u);
+            CHECK_GT(live.pools.front().current, 0u);
         }
         // Collection destroyed: live drops to zero, peak is retained.
         const auto after{prof.report()};
-        BOOST_REQUIRE_EQUAL(after.pools.size(), 1u);
-        BOOST_CHECK_EQUAL(after.pools.front().current, 0u);
-        BOOST_CHECK_GT(after.pools.front().peak, 0u);
+        REQUIRE_EQ(after.pools.size(), 1u);
+        CHECK_EQ(after.pools.front().current, 0u);
+        CHECK_GT(after.pools.front().peak, 0u);
         prof.disable();
         prof.reset();
     }
 
-    BOOST_AUTO_TEST_SUITE_END();
+    }  // namespace allocation_profiler_test
+    TEST_SUITE_END();
 
 }  // namespace muGrid

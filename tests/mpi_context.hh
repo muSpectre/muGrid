@@ -36,7 +36,7 @@
 #ifndef TESTS_LIBMUGRID_MPI_CONTEXT_HH_
 #define TESTS_LIBMUGRID_MPI_CONTEXT_HH_
 
-#include <boost/test/unit_test.hpp>
+#include "tests.hh"
 
 #include "mpi/communicator.hh"
 
@@ -56,8 +56,7 @@ namespace muGrid {
    private:
     MPIContext() : comm() {
       // MPI_Init must be called before creating a Communicator with MPI_COMM_WORLD
-      MPI_Init(&boost::unit_test::framework::master_test_suite().argc,
-               &boost::unit_test::framework::master_test_suite().argv);
+      MPI_Init(nullptr, nullptr);
       comm = Communicator(MPI_COMM_WORLD);
     }
     ~MPIContext() {

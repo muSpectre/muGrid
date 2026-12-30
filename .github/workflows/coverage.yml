@@ -62,7 +62,6 @@ jobs:
             sudo apt-get install -y \
               cmake \
               ninja-build \
-              libboost-test-dev \
               openmpi-bin \
               libopenmpi-dev \
               libpnetcdf-dev \
@@ -72,7 +71,6 @@ jobs:
             sudo apt-get install -y \
               cmake \
               ninja-build \
-              libboost-test-dev \
               libnetcdf-dev
           fi
 
@@ -210,7 +208,6 @@ jobs:
           sudo apt-get install -y \
             cmake \
             ninja-build \
-            libboost-test-dev \
             openmpi-bin \
             libopenmpi-dev
 

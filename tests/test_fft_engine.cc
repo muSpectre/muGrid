@@ -33,7 +33,7 @@
  *
  */
 
-#include <boost/test/unit_test.hpp>
+#include "tests.hh"
 
 #include "fft/fft_engine.hh"
 #include "fft/fft_utils.hh"
@@ -49,96 +49,97 @@ namespace muGrid {
 // Use HostSpace FFTEngine for all tests
 using FFTEngineHost = FFTEngine<HostSpace>;
 
-BOOST_AUTO_TEST_SUITE(fft_engine_tests)
+TEST_SUITE_BEGIN("fft_engine_tests");
+namespace fft_engine_tests {
 
-BOOST_AUTO_TEST_CASE(test_fft_freqind_even) {
+TEST_CASE("test_fft_freqind_even") {
   // Test fft_freqind for even size
   auto freqs = fft_freqind(8);
-  BOOST_CHECK_EQUAL(freqs.size(), 8);
-  BOOST_CHECK_EQUAL(freqs[0], 0);
-  BOOST_CHECK_EQUAL(freqs[1], 1);
-  BOOST_CHECK_EQUAL(freqs[2], 2);
-  BOOST_CHECK_EQUAL(freqs[3], 3);
-  BOOST_CHECK_EQUAL(freqs[4], -4);
-  BOOST_CHECK_EQUAL(freqs[5], -3);
-  BOOST_CHECK_EQUAL(freqs[6], -2);
-  BOOST_CHECK_EQUAL(freqs[7], -1);
+  CHECK_EQ(freqs.size(), 8);
+  CHECK_EQ(freqs[0], 0);
+  CHECK_EQ(freqs[1], 1);
+  CHECK_EQ(freqs[2], 2);
+  CHECK_EQ(freqs[3], 3);
+  CHECK_EQ(freqs[4], -4);
+  CHECK_EQ(freqs[5], -3);
+  CHECK_EQ(freqs[6], -2);
+  CHECK_EQ(freqs[7], -1);
 }
 
-BOOST_AUTO_TEST_CASE(test_fft_freqind_odd) {
+TEST_CASE("test_fft_freqind_odd") {
   // Test fft_freqind for odd size
   auto freqs = fft_freqind(7);
-  BOOST_CHECK_EQUAL(freqs.size(), 7);
-  BOOST_CHECK_EQUAL(freqs[0], 0);
-  BOOST_CHECK_EQUAL(freqs[1], 1);
-  BOOST_CHECK_EQUAL(freqs[2], 2);
-  BOOST_CHECK_EQUAL(freqs[3], 3);
-  BOOST_CHECK_EQUAL(freqs[4], -3);
-  BOOST_CHECK_EQUAL(freqs[5], -2);
-  BOOST_CHECK_EQUAL(freqs[6], -1);
+  CHECK_EQ(freqs.size(), 7);
+  CHECK_EQ(freqs[0], 0);
+  CHECK_EQ(freqs[1], 1);
+  CHECK_EQ(freqs[2], 2);
+  CHECK_EQ(freqs[3], 3);
+  CHECK_EQ(freqs[4], -3);
+  CHECK_EQ(freqs[5], -2);
+  CHECK_EQ(freqs[6], -1);
 }
 
-BOOST_AUTO_TEST_CASE(test_rfft_freqind) {
+TEST_CASE("test_rfft_freqind") {
   // Test rfft_freqind (half-complex)
   auto freqs = rfft_freqind(8);
-  BOOST_CHECK_EQUAL(freqs.size(), 5);  // 8/2 + 1
-  BOOST_CHECK_EQUAL(freqs[0], 0);
-  BOOST_CHECK_EQUAL(freqs[1], 1);
-  BOOST_CHECK_EQUAL(freqs[2], 2);
-  BOOST_CHECK_EQUAL(freqs[3], 3);
-  BOOST_CHECK_EQUAL(freqs[4], 4);
+  CHECK_EQ(freqs.size(), 5);  // 8/2 + 1
+  CHECK_EQ(freqs[0], 0);
+  CHECK_EQ(freqs[1], 1);
+  CHECK_EQ(freqs[2], 2);
+  CHECK_EQ(freqs[3], 3);
+  CHECK_EQ(freqs[4], 4);
 }
 
-BOOST_AUTO_TEST_CASE(test_fft_freq) {
+TEST_CASE("test_fft_freq") {
   auto freqs = fft_freq(8, 2.0);
   // freq = k / (N * dx) where k is frequency index
-  BOOST_CHECK_CLOSE(freqs[3], 3.0 / (8 * 2.0), 1e-10);
+  CHECK_EQ(freqs[3], RelApprox(3.0 / (8 * 2.0), 1e-12));
 }
 
-BOOST_AUTO_TEST_CASE(test_hermitian_grid_pts) {
+TEST_CASE("test_hermitian_grid_pts") {
   DynGridIndex grid_2d{8, 10};
   DynGridIndex fourier_2d = get_hermitian_grid_pts(grid_2d);
-  BOOST_CHECK_EQUAL(fourier_2d[0], 5);  // 8/2 + 1
-  BOOST_CHECK_EQUAL(fourier_2d[1], 10);
+  CHECK_EQ(fourier_2d[0], 5);  // 8/2 + 1
+  CHECK_EQ(fourier_2d[1], 10);
 
   DynGridIndex grid_3d{8, 10, 12};
   DynGridIndex fourier_3d = get_hermitian_grid_pts(grid_3d);
-  BOOST_CHECK_EQUAL(fourier_3d[0], 5);  // 8/2 + 1
-  BOOST_CHECK_EQUAL(fourier_3d[1], 10);
-  BOOST_CHECK_EQUAL(fourier_3d[2], 12);
+  CHECK_EQ(fourier_3d[0], 5);  // 8/2 + 1
+  CHECK_EQ(fourier_3d[1], 10);
+  CHECK_EQ(fourier_3d[2], 12);
 }
 
-BOOST_AUTO_TEST_CASE(test_fft_engine_2d_creation) {
+TEST_CASE("test_fft_engine_2d_creation") {
   DynGridIndex nb_grid_pts{8, 10};
 
   FFTEngineHost engine(nb_grid_pts);
 
-  BOOST_CHECK_EQUAL(engine.get_nb_domain_grid_pts()[0], 8);
-  BOOST_CHECK_EQUAL(engine.get_nb_domain_grid_pts()[1], 10);
+  CHECK_EQ(engine.get_nb_domain_grid_pts()[0], 8);
+  CHECK_EQ(engine.get_nb_domain_grid_pts()[1], 10);
 
-  BOOST_CHECK_EQUAL(engine.get_nb_fourier_grid_pts()[0], 5);
-  BOOST_CHECK_EQUAL(engine.get_nb_fourier_grid_pts()[1], 10);
+  CHECK_EQ(engine.get_nb_fourier_grid_pts()[0], 5);
+  CHECK_EQ(engine.get_nb_fourier_grid_pts()[1], 10);
 
-  BOOST_CHECK_CLOSE(engine.normalisation(), 1.0 / (8 * 10), 1e-10);
+  CHECK_EQ(engine.normalisation(), RelApprox(1.0 / (8 * 10), 1e-12));
 }
 
-BOOST_AUTO_TEST_CASE(test_fft_engine_3d_creation) {
+TEST_CASE("test_fft_engine_3d_creation") {
   DynGridIndex nb_grid_pts{8, 10, 12};
 
   FFTEngineHost engine(nb_grid_pts);
 
-  BOOST_CHECK_EQUAL(engine.get_nb_domain_grid_pts()[0], 8);
-  BOOST_CHECK_EQUAL(engine.get_nb_domain_grid_pts()[1], 10);
-  BOOST_CHECK_EQUAL(engine.get_nb_domain_grid_pts()[2], 12);
+  CHECK_EQ(engine.get_nb_domain_grid_pts()[0], 8);
+  CHECK_EQ(engine.get_nb_domain_grid_pts()[1], 10);
+  CHECK_EQ(engine.get_nb_domain_grid_pts()[2], 12);
 
-  BOOST_CHECK_EQUAL(engine.get_nb_fourier_grid_pts()[0], 5);
-  BOOST_CHECK_EQUAL(engine.get_nb_fourier_grid_pts()[1], 10);
-  BOOST_CHECK_EQUAL(engine.get_nb_fourier_grid_pts()[2], 12);
+  CHECK_EQ(engine.get_nb_fourier_grid_pts()[0], 5);
+  CHECK_EQ(engine.get_nb_fourier_grid_pts()[1], 10);
+  CHECK_EQ(engine.get_nb_fourier_grid_pts()[2], 12);
 
-  BOOST_CHECK_CLOSE(engine.normalisation(), 1.0 / (8 * 10 * 12), 1e-10);
+  CHECK_EQ(engine.normalisation(), RelApprox(1.0 / (8 * 10 * 12), 1e-12));
 }
 
-BOOST_AUTO_TEST_CASE(test_fft_engine_2d_small_roundtrip) {
+TEST_CASE("test_fft_engine_2d_small_roundtrip") {
   // Small grid test to catch edge cases
   DynGridIndex nb_grid_pts{4, 5};
   FFTEngineHost engine(nb_grid_pts);
@@ -170,14 +171,14 @@ BOOST_AUTO_TEST_CASE(test_fft_engine_2d_small_roundtrip) {
     Real result = real_data[j] * norm;
     Real expected = original[j];
     if (std::abs(expected) < 1e-14) {
-      BOOST_CHECK_SMALL(result, 1e-10);
+      CHECK_LT(std::abs(result), 1e-10);
     } else {
-      BOOST_CHECK_CLOSE(result, expected, 1e-8);
+      CHECK_EQ(result, RelApprox(expected, 1e-10));
     }
   }
 }
 
-BOOST_AUTO_TEST_CASE(test_fft_engine_2d_roundtrip) {
+TEST_CASE("test_fft_engine_2d_roundtrip") {
   DynGridIndex nb_grid_pts{16, 20};
 
   FFTEngineHost engine(nb_grid_pts);
@@ -218,14 +219,14 @@ BOOST_AUTO_TEST_CASE(test_fft_engine_2d_roundtrip) {
     Real expected = original[j];
     if (std::abs(expected) < 1e-14) {
       // For values near zero, use absolute tolerance
-      BOOST_CHECK_SMALL(result, 1e-10);
+      CHECK_LT(std::abs(result), 1e-10);
     } else {
-      BOOST_CHECK_CLOSE(result, expected, 1e-8);
+      CHECK_EQ(result, RelApprox(expected, 1e-10));
     }
   }
 }
 
-BOOST_AUTO_TEST_CASE(test_fft_engine_3d_roundtrip) {
+TEST_CASE("test_fft_engine_3d_roundtrip") {
   DynGridIndex nb_grid_pts{8, 10, 12};
 
   FFTEngineHost engine(nb_grid_pts);
@@ -266,9 +267,9 @@ BOOST_AUTO_TEST_CASE(test_fft_engine_3d_roundtrip) {
     Real result = real_data[j] * norm;
     Real expected = original[j];
     if (std::abs(expected) < 1e-14) {
-      BOOST_CHECK_SMALL(result, 1e-10);
+      CHECK_LT(std::abs(result), 1e-10);
     } else {
-      BOOST_CHECK_CLOSE(result, expected, 1e-8);
+      CHECK_EQ(result, RelApprox(expected, 1e-10));
     }
   }
 }
@@ -278,7 +279,7 @@ BOOST_AUTO_TEST_CASE(test_fft_engine_3d_roundtrip) {
 // further investigation. The basic non-ghost tests pass correctly.
 // TODO: Fix ghost buffer handling in FFT and re-enable this test.
 /*
-BOOST_AUTO_TEST_CASE(test_fft_engine_2d_with_ghosts) {
+TEST_CASE("test_fft_engine_2d_with_ghosts") {
   DynGridIndex nb_grid_pts{16, 20};
   DynGridIndex nb_ghosts_left{1, 2};
   DynGridIndex nb_ghosts_right{1, 2};
@@ -317,9 +318,9 @@ BOOST_AUTO_TEST_CASE(test_fft_engine_2d_with_ghosts) {
     Real result = val(0) * norm;
     Real expected = original_core[i];
     if (std::abs(expected) < 1e-14) {
-      BOOST_CHECK_SMALL(result, 1e-10);
+      CHECK_LT(std::abs(result), 1e-10);
     } else {
-      BOOST_CHECK_CLOSE(result, expected, 1e-8);
+      CHECK_EQ(result, RelApprox(expected, 1e-10));
     }
     ++i;
   }
@@ -332,7 +333,7 @@ BOOST_AUTO_TEST_CASE(test_fft_engine_2d_with_ghosts) {
 // during the FFT operation (batch FFT over components).
 // This test is commented out pending multi-component support.
 /*
-BOOST_AUTO_TEST_CASE(test_fft_engine_vector_field) {
+TEST_CASE("test_fft_engine_vector_field") {
   DynGridIndex nb_grid_pts{8, 10};
 
   FFTEngineHost engine(nb_grid_pts);
@@ -371,42 +372,43 @@ BOOST_AUTO_TEST_CASE(test_fft_engine_vector_field) {
     Real result = real_data[j] * norm;
     Real expected = original[j];
     if (std::abs(expected) < 1e-14) {
-      BOOST_CHECK_SMALL(result, 1e-10);
+      CHECK_LT(std::abs(result), 1e-10);
     } else {
-      BOOST_CHECK_CLOSE(result, expected, 1e-8);
+      CHECK_EQ(result, RelApprox(expected, 1e-10));
     }
   }
 }
 */
 
-BOOST_AUTO_TEST_CASE(test_fft_engine_backend_name) {
+TEST_CASE("test_fft_engine_backend_name") {
   DynGridIndex nb_grid_pts{8, 10};
   FFTEngineHost engine(nb_grid_pts);
 
   const char * name = engine.get_backend_name();
-  BOOST_CHECK(name != nullptr);
+  CHECK(name != nullptr);
   // MUGRID_FFT_NO_ND=1 (coverage runs) swaps in the axis-by-axis variant
   const char * no_nd{std::getenv("MUGRID_FFT_NO_ND")};
   const bool axis{no_nd != nullptr && no_nd[0] == '1'};
-  BOOST_CHECK(std::string(name) ==
-              (axis ? "PocketFFT (axis-by-axis)" : "PocketFFT"));
+  CHECK(std::string(name) ==
+        (axis ? "PocketFFT (axis-by-axis)" : "PocketFFT"));
 }
 
   //! The pencil grid must give every rank data in real and Fourier space
   //! when some factorization allows it: 16 ranks on (16, 16, 3) used to pick
   //! P1 = 4 > Nz = 3 and leave four ranks empty (audit F4).
-  BOOST_AUTO_TEST_CASE(process_grid_leaves_no_rank_empty) {
+  TEST_CASE("process_grid_leaves_no_rank_empty") {
     int p1{0}, p2{0};
     select_process_grid(16, DynGridIndex{16, 16, 3}, p1, p2);
-    BOOST_CHECK_EQUAL(p1 * p2, 16);
-    BOOST_CHECK_LE(p1, 3);    // Z planes (real space)
-    BOOST_CHECK_LE(p2, 9);    // half-complex X (Fourier space)
+    CHECK_EQ(p1 * p2, 16);
+    CHECK_LE(p1, 3);    // Z planes (real space)
+    CHECK_LE(p2, 9);    // half-complex X (Fourier space)
     // slab still preferred whenever it fits
     select_process_grid(4, DynGridIndex{16, 16, 8}, p1, p2);
-    BOOST_CHECK_EQUAL(p1, 4);
-    BOOST_CHECK_EQUAL(p2, 1);
+    CHECK_EQ(p1, 4);
+    CHECK_EQ(p2, 1);
   }
 
-BOOST_AUTO_TEST_SUITE_END()
+}  // namespace fft_engine_tests
+TEST_SUITE_END();
 
 }  // namespace muGrid

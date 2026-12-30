@@ -8,10 +8,11 @@
 #include "mpi/cartesian_decomposition.hh"
 
 namespace muGrid {
-  BOOST_AUTO_TEST_SUITE(mpi_decomposition_test);
+  TEST_SUITE_BEGIN("mpi_decomposition_test");
+  namespace mpi_decomposition_test {
 
   // ----------------------------------------------------------------------
-  BOOST_AUTO_TEST_CASE(domain_decomposition_test) {
+  TEST_CASE("domain_decomposition_test") {
     auto & comm{MPIContext::get_context().comm};
 
     // A large enough domain
@@ -31,11 +32,11 @@ namespace muGrid {
     auto res{comm.template sum<Index_t>(nb_subdomain_grid_pts[dim] -
                                         nb_ghosts_left[dim] -
                                         nb_ghosts_right[dim])};
-    BOOST_CHECK_EQUAL(res, nb_domain_grid_pts[dim]);
+    CHECK_EQ(res, nb_domain_grid_pts[dim]);
   }
 
   // ----------------------------------------------------------------------
-  BOOST_AUTO_TEST_CASE(inter_subdomain_communicate_test) {
+  TEST_CASE("inter_subdomain_communicate_test") {
     auto & comm{MPIContext::get_context().comm};
 
     // Decide the number of subdivisions according to number of processes.
@@ -122,14 +123,14 @@ namespace muGrid {
       auto && local_coords{std::get<1>(pixel_id_coords)};
       auto && global_coords{(subdomain_locations + local_coords) %
                             nb_domain_grid_pts};
-      BOOST_CHECK_EQUAL(field_map[id].coeffRef(0, 0),
-                        get_ref_value(global_coords));
+      CHECK_EQ(field_map[id].coeffRef(0, 0),
+               get_ref_value(global_coords));
     }
   }
 
   // ----------------------------------------------------------------------
   // Test for multi-step ghost communication when halo > subdomain_size
-  BOOST_AUTO_TEST_CASE(multi_step_ghost_communication_test) {
+  TEST_CASE("multi_step_ghost_communication_test") {
     auto & comm{MPIContext::get_context().comm};
 
     // This test is designed to exercise the multi-step communication feature.
@@ -238,7 +239,7 @@ namespace muGrid {
       auto expected_value{get_ref_value(global_coords)};
       auto actual_value{field_map[id].coeffRef(0, 0)};
 
-      BOOST_CHECK_EQUAL(actual_value, expected_value);
+      CHECK_EQ(actual_value, expected_value);
     }
 
     // Now the transpose: reduce_ghosts with a halo wider than the interior
@@ -296,13 +297,13 @@ namespace muGrid {
                         ? 0.0
                         : static_cast<Real>(
                               nb_aliases[global_index(global_coords)])};
-      BOOST_CHECK_EQUAL(field_map[id].coeffRef(0, 0), expected);
+      CHECK_EQ(field_map[id].coeffRef(0, 0), expected);
     }
   }
 
   // ----------------------------------------------------------------------
   // Test for edge case: zero grid points with ghost buffers
-  BOOST_AUTO_TEST_CASE(zero_grid_points_with_ghosts_test) {
+  TEST_CASE("zero_grid_points_with_ghosts_test") {
     auto & comm{MPIContext::get_context().comm};
 
     // This test handles the edge case where an MPI process has zero grid points
@@ -399,10 +400,11 @@ namespace muGrid {
       auto && local_coords{std::get<1>(pixel_id_coords)};
       auto && global_coords{(subdomain_locations + local_coords) %
                             nb_domain_grid_pts};
-      BOOST_CHECK_EQUAL(field_map[id].coeffRef(0, 0),
-                        get_ref_value(global_coords));
+      CHECK_EQ(field_map[id].coeffRef(0, 0),
+               get_ref_value(global_coords));
     }
   }
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace mpi_decomposition_test
+  TEST_SUITE_END();
 }  // namespace muGrid

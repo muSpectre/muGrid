@@ -41,7 +41,8 @@
 
 namespace muGrid {
 
-  BOOST_AUTO_TEST_SUITE(field_test);
+  TEST_SUITE_BEGIN("field_test");
+  namespace field_test {
 
   struct LocalFieldBasicFixture {
     LocalFieldCollection fc{Unknown};
@@ -49,7 +50,7 @@ namespace muGrid {
   };
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(simple_creation) {
+  TEST_CASE("simple_creation") {
     constexpr Index_t SDim{twoD};
     constexpr Index_t MDim{twoD};
     using FC_t = GlobalFieldCollection;
@@ -63,23 +64,23 @@ namespace muGrid {
     fc.initialise(CcoordOps::get_cube<SDim>(len),
                   CcoordOps::get_cube<SDim>(len), {});
     // check that returned size is correct
-    BOOST_CHECK_EQUAL(field.get_nb_entries(), ipow(len, SDim));
+    CHECK_EQ(field.get_nb_entries(), ipow(len, SDim));
     // check the shape returned by the field
     auto shape{field.get_shape(IterUnit::Pixel)};
-    BOOST_CHECK_EQUAL(shape.size(), 3);
-    BOOST_CHECK_EQUAL(shape[0], MDim * MDim);
-    BOOST_CHECK_EQUAL(shape[1], len);
-    BOOST_CHECK_EQUAL(shape[2], len);
+    CHECK_EQ(shape.size(), 3);
+    CHECK_EQ(shape[0], MDim * MDim);
+    CHECK_EQ(shape[1], len);
+    CHECK_EQ(shape[2], len);
     // check the strides returned by the field
     auto strides{field.get_strides(IterUnit::Pixel)};
-    BOOST_CHECK_EQUAL(strides.size(), 3);
-    BOOST_CHECK_EQUAL(strides[0], 1);
-    BOOST_CHECK_EQUAL(strides[1], MDim * MDim);
-    BOOST_CHECK_EQUAL(strides[2], MDim * MDim * len);
+    CHECK_EQ(strides.size(), 3);
+    CHECK_EQ(strides[0], 1);
+    CHECK_EQ(strides[1], MDim * MDim);
+    CHECK_EQ(strides[2], MDim * MDim * len);
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(clone) {
+  TEST_CASE("clone") {
     constexpr Index_t SDim{twoD};
     constexpr Index_t MDim{twoD};
     using FC_t = GlobalFieldCollection;
@@ -97,17 +98,17 @@ namespace muGrid {
     auto & clone{field.clone("clone")};
     auto && error{
         testGoodies::rel_error(field.eigen_pixel(), clone.eigen_pixel())};
-    BOOST_CHECK_EQUAL(error, 0);
+    CHECK_EQ(error, 0);
 
     // check that overwriting throws an error
-    BOOST_CHECK_THROW(field.clone("clone"), FieldError);
-    BOOST_CHECK_NO_THROW(field.clone("clone_other_name"));
+    CHECK_THROWS_AS(field.clone("clone"), FieldError);
+    CHECK_NOTHROW(field.clone("clone_other_name"));
 
-    BOOST_CHECK_NO_THROW(field.clone("clone", true));
+    CHECK_NOTHROW(field.clone("clone", true));
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(pop) {
+  TEST_CASE("pop") {
     constexpr Index_t SDim{twoD};
     constexpr Index_t MDim{twoD};
     constexpr Index_t Len{3};
@@ -133,23 +134,23 @@ namespace muGrid {
     copy = field;
     dynamic_cast<RealField &>(*detached) = field;
 
-    BOOST_TEST_CHECKPOINT("after copies");
-    BOOST_CHECK(fc.field_exists(field_name));
+    INFO("after copies");
+    CHECK(fc.field_exists(field_name));
     std::unique_ptr<Field, FieldDestructor<Field>> field_ptr(
         fc.pop_field(field_name));
-    BOOST_CHECK(not fc.field_exists(field_name));
-    BOOST_TEST_CHECKPOINT("after existence checks");
+    CHECK(not fc.field_exists(field_name));
+    INFO("after existence checks");
     auto & free_field{dynamic_cast<RealField &>(*field_ptr)};
     auto && error{
         testGoodies::rel_error(free_field.eigen_vec(), copy.eigen_vec())};
-    BOOST_CHECK_EQUAL(error, 0.);
+    CHECK_EQ(error, 0.);
     error = testGoodies::rel_error(
         dynamic_cast<RealField &>(*detached).eigen_vec(), copy.eigen_vec());
-    BOOST_CHECK_EQUAL(error, 0.);
+    CHECK_EQ(error, 0.);
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(sub_divisions_with_known) {
+  TEST_CASE("sub_divisions_with_known") {
     static const std::string quad{"quad"};
     static const std::string nodal{"nodal"};
     constexpr Index_t SDim{twoD};
@@ -171,95 +172,95 @@ namespace muGrid {
     fc.initialise(CcoordOps::get_cube<SDim>(len),
                   CcoordOps::get_cube<SDim>(len), {});
 
-    BOOST_CHECK_EQUAL(pixel_field.get_nb_entries(), nb_pix);
-    BOOST_CHECK_EQUAL(nodal_field.get_nb_entries(), nb_pix * NbNode);
-    BOOST_CHECK_EQUAL(quad_field.get_nb_entries(), nb_pix * NbQuad);
+    CHECK_EQ(pixel_field.get_nb_entries(), nb_pix);
+    CHECK_EQ(nodal_field.get_nb_entries(), nb_pix * NbNode);
+    CHECK_EQ(quad_field.get_nb_entries(), nb_pix * NbQuad);
 
     // check the shape returned by the field, Pixel iterator
     auto shape{pixel_field.get_shape(IterUnit::Pixel)};
-    BOOST_CHECK_EQUAL(shape.size(), 3);
-    BOOST_CHECK_EQUAL(shape[0], NbComponent);
-    BOOST_CHECK_EQUAL(shape[1], len);
-    BOOST_CHECK_EQUAL(shape[2], len);
+    CHECK_EQ(shape.size(), 3);
+    CHECK_EQ(shape[0], NbComponent);
+    CHECK_EQ(shape[1], len);
+    CHECK_EQ(shape[2], len);
     shape = nodal_field.get_shape(IterUnit::Pixel);
-    BOOST_CHECK_EQUAL(shape.size(), 3);
-    BOOST_CHECK_EQUAL(shape[0], NbComponent * NbNode);
-    BOOST_CHECK_EQUAL(shape[1], len);
-    BOOST_CHECK_EQUAL(shape[2], len);
+    CHECK_EQ(shape.size(), 3);
+    CHECK_EQ(shape[0], NbComponent * NbNode);
+    CHECK_EQ(shape[1], len);
+    CHECK_EQ(shape[2], len);
     shape = quad_field.get_shape(IterUnit::Pixel);
-    BOOST_CHECK_EQUAL(shape.size(), 3);
-    BOOST_CHECK_EQUAL(shape[0], NbComponent * NbQuad);
-    BOOST_CHECK_EQUAL(shape[1], len);
-    BOOST_CHECK_EQUAL(shape[2], len);
+    CHECK_EQ(shape.size(), 3);
+    CHECK_EQ(shape[0], NbComponent * NbQuad);
+    CHECK_EQ(shape[1], len);
+    CHECK_EQ(shape[2], len);
 
     // check the strides returned by the field, Pixel iterator
     auto strides{pixel_field.get_strides(IterUnit::Pixel)};
-    BOOST_CHECK_EQUAL(strides.size(), 3);
-    BOOST_CHECK_EQUAL(strides[0], 1);
-    BOOST_CHECK_EQUAL(strides[1], NbComponent);
-    BOOST_CHECK_EQUAL(strides[2], NbComponent * len);
+    CHECK_EQ(strides.size(), 3);
+    CHECK_EQ(strides[0], 1);
+    CHECK_EQ(strides[1], NbComponent);
+    CHECK_EQ(strides[2], NbComponent * len);
     strides = nodal_field.get_strides(IterUnit::Pixel);
-    BOOST_CHECK_EQUAL(strides.size(), 3);
-    BOOST_CHECK_EQUAL(strides[0], 1);
-    BOOST_CHECK_EQUAL(strides[1], NbComponent * NbNode);
-    BOOST_CHECK_EQUAL(strides[2], NbComponent * NbNode * len);
+    CHECK_EQ(strides.size(), 3);
+    CHECK_EQ(strides[0], 1);
+    CHECK_EQ(strides[1], NbComponent * NbNode);
+    CHECK_EQ(strides[2], NbComponent * NbNode * len);
     strides = quad_field.get_strides(IterUnit::Pixel);
-    BOOST_CHECK_EQUAL(strides.size(), 3);
-    BOOST_CHECK_EQUAL(strides[0], 1);
-    BOOST_CHECK_EQUAL(strides[1], NbComponent * NbQuad);
-    BOOST_CHECK_EQUAL(strides[2], NbComponent * NbQuad * len);
+    CHECK_EQ(strides.size(), 3);
+    CHECK_EQ(strides[0], 1);
+    CHECK_EQ(strides[1], NbComponent * NbQuad);
+    CHECK_EQ(strides[2], NbComponent * NbQuad * len);
 
     // check the shape returned by the field, SubPt iterator
     shape = pixel_field.get_shape(IterUnit::SubPt);
-    BOOST_CHECK_EQUAL(shape.size(), 4);
-    BOOST_CHECK_EQUAL(shape[0], NbComponent);
-    BOOST_CHECK_EQUAL(shape[1], 1);
-    BOOST_CHECK_EQUAL(shape[2], len);
-    BOOST_CHECK_EQUAL(shape[3], len);
+    CHECK_EQ(shape.size(), 4);
+    CHECK_EQ(shape[0], NbComponent);
+    CHECK_EQ(shape[1], 1);
+    CHECK_EQ(shape[2], len);
+    CHECK_EQ(shape[3], len);
     shape = nodal_field.get_shape(IterUnit::SubPt);
-    BOOST_CHECK_EQUAL(shape.size(), 4);
-    BOOST_CHECK_EQUAL(shape[0], NbComponent);
-    BOOST_CHECK_EQUAL(shape[1], NbNode);
-    BOOST_CHECK_EQUAL(shape[2], len);
-    BOOST_CHECK_EQUAL(shape[3], len);
+    CHECK_EQ(shape.size(), 4);
+    CHECK_EQ(shape[0], NbComponent);
+    CHECK_EQ(shape[1], NbNode);
+    CHECK_EQ(shape[2], len);
+    CHECK_EQ(shape[3], len);
     shape = quad_field.get_shape(IterUnit::SubPt);
-    BOOST_CHECK_EQUAL(shape.size(), 4);
-    BOOST_CHECK_EQUAL(shape[0], NbComponent);
-    BOOST_CHECK_EQUAL(shape[1], NbQuad);
-    BOOST_CHECK_EQUAL(shape[2], len);
-    BOOST_CHECK_EQUAL(shape[3], len);
+    CHECK_EQ(shape.size(), 4);
+    CHECK_EQ(shape[0], NbComponent);
+    CHECK_EQ(shape[1], NbQuad);
+    CHECK_EQ(shape[2], len);
+    CHECK_EQ(shape[3], len);
 
     // check the strides returned by the field, SubPt iterator
     strides = pixel_field.get_strides(IterUnit::SubPt);
-    BOOST_CHECK_EQUAL(strides.size(), 4);
-    BOOST_CHECK_EQUAL(strides[0], 1);
-    BOOST_CHECK_EQUAL(strides[1], NbComponent);
-    BOOST_CHECK_EQUAL(strides[2], NbComponent);
-    BOOST_CHECK_EQUAL(strides[3], NbComponent * len);
+    CHECK_EQ(strides.size(), 4);
+    CHECK_EQ(strides[0], 1);
+    CHECK_EQ(strides[1], NbComponent);
+    CHECK_EQ(strides[2], NbComponent);
+    CHECK_EQ(strides[3], NbComponent * len);
     strides = nodal_field.get_strides(IterUnit::SubPt);
-    BOOST_CHECK_EQUAL(strides.size(), 4);
-    BOOST_CHECK_EQUAL(strides[0], 1);
-    BOOST_CHECK_EQUAL(strides[1], NbComponent);
-    BOOST_CHECK_EQUAL(strides[2], NbComponent * NbNode);
-    BOOST_CHECK_EQUAL(strides[3], NbComponent * NbNode * len);
+    CHECK_EQ(strides.size(), 4);
+    CHECK_EQ(strides[0], 1);
+    CHECK_EQ(strides[1], NbComponent);
+    CHECK_EQ(strides[2], NbComponent * NbNode);
+    CHECK_EQ(strides[3], NbComponent * NbNode * len);
     strides = quad_field.get_strides(IterUnit::SubPt);
-    BOOST_CHECK_EQUAL(strides.size(), 4);
-    BOOST_CHECK_EQUAL(strides[0], 1);
-    BOOST_CHECK_EQUAL(strides[1], NbComponent);
-    BOOST_CHECK_EQUAL(strides[2], NbComponent * NbQuad);
-    BOOST_CHECK_EQUAL(strides[3], NbComponent * NbQuad * len);
+    CHECK_EQ(strides.size(), 4);
+    CHECK_EQ(strides[0], 1);
+    CHECK_EQ(strides[1], NbComponent);
+    CHECK_EQ(strides[2], NbComponent * NbQuad);
+    CHECK_EQ(strides[3], NbComponent * NbQuad * len);
 
     // check element size option
     constexpr size_t elsize{5};
     strides = quad_field.get_strides(IterUnit::SubPt, elsize);
-    BOOST_CHECK_EQUAL(strides.size(), 4);
-    BOOST_CHECK_EQUAL(strides[0], elsize);
-    BOOST_CHECK_EQUAL(strides[1], NbComponent * elsize);
-    BOOST_CHECK_EQUAL(strides[2], NbComponent * NbQuad * elsize);
-    BOOST_CHECK_EQUAL(strides[3], NbComponent * NbQuad * len * elsize);
+    CHECK_EQ(strides.size(), 4);
+    CHECK_EQ(strides[0], elsize);
+    CHECK_EQ(strides[1], NbComponent * elsize);
+    CHECK_EQ(strides[2], NbComponent * NbQuad * elsize);
+    CHECK_EQ(strides[3], NbComponent * NbQuad * len * elsize);
   }
 
-  BOOST_AUTO_TEST_CASE(TypedField_local_filling) {
+  TEST_CASE("TypedField_local_filling") {
     static const std::string pixel{"pixel"};
     static const std::string quad{"quad"};
     static const std::string nodal{"nodal"};
@@ -271,35 +272,35 @@ namespace muGrid {
         fc.register_field<Real>("vector_field", NbComponents, quad))};
     const bool is_same_type{scalar_field.get_type_descriptor() ==
                              type_to_descriptor<Real>()};
-    BOOST_CHECK(is_same_type);
+    CHECK(is_same_type);
 
-    BOOST_CHECK_THROW(scalar_field.push_back(Real{3}), FieldError);
+    CHECK_THROWS_AS(scalar_field.push_back(Real{3}), FieldError);
     Eigen::Matrix<Real, 1, 1> scalar_mat{};
     scalar_mat.setZero();
-    BOOST_CHECK_THROW(scalar_field.push_back(scalar_mat.array()), FieldError);
+    CHECK_THROWS_AS(scalar_field.push_back(scalar_mat.array()), FieldError);
 
     fc.set_nb_sub_pts(quad, NbQuadPts);
     scalar_field.push_back(Real{3});
     scalar_field.push_back(scalar_mat.array());
 
-    BOOST_CHECK_THROW(vector_field.push_back(Real{3}), FieldError);
+    CHECK_THROWS_AS(vector_field.push_back(Real{3}), FieldError);
 
     Eigen::Matrix<Real, NbComponents, 1> vector_mat{};
     vector_mat.setZero();
     vector_field.push_back(vector_mat.array());
     vector_field.push_back(vector_mat.Ones().array());
 
-    BOOST_CHECK_THROW(fc.initialise(), FieldCollectionError);
-    BOOST_CHECK_EQUAL(vector_field.get_nb_entries(),
-                      scalar_field.get_nb_entries());
-    BOOST_CHECK_THROW(fc.initialise(), FieldCollectionError);
+    CHECK_THROWS_AS(fc.initialise(), FieldCollectionError);
+    CHECK_EQ(vector_field.get_nb_entries(),
+             scalar_field.get_nb_entries());
+    CHECK_THROWS_AS(fc.initialise(), FieldCollectionError);
     fc.add_pixel(0);
-    BOOST_CHECK_THROW(fc.initialise(), FieldCollectionError);
+    CHECK_THROWS_AS(fc.initialise(), FieldCollectionError);
     fc.add_pixel(1);
-    BOOST_CHECK_NO_THROW(fc.initialise());
+    CHECK_NOTHROW(fc.initialise());
   }
 
-  BOOST_AUTO_TEST_CASE(TypedField_globel_not_filling) {
+  TEST_CASE("TypedField_globel_not_filling") {
     GlobalFieldCollection fc{twoD};
     const std::string quad{"quad"};
     constexpr Dim_t NbComponents{3};
@@ -308,13 +309,13 @@ namespace muGrid {
     auto & vector_field{dynamic_cast<TypedField<Real> &>(
         fc.register_field<Real>("vector_field", NbComponents, quad))};
 
-    BOOST_CHECK_THROW(scalar_field.push_back(3.7), FieldError);
+    CHECK_THROWS_AS(scalar_field.push_back(3.7), FieldError);
     Eigen::Matrix<Real, NbComponents, 1> vector_mat{};
     vector_mat.setZero();
-    BOOST_CHECK_THROW(vector_field.push_back(vector_mat.array()), FieldError);
+    CHECK_THROWS_AS(vector_field.push_back(vector_mat.array()), FieldError);
   }
 
-  BOOST_FIXTURE_TEST_CASE(set_zero, LocalFieldBasicFixture) {
+  TEST_CASE_FIXTURE(LocalFieldBasicFixture, "set_zero") {
     constexpr Dim_t NbSubPts{3}, NbComponents{4};
     fc.set_nb_sub_pts(SubDivision(), NbSubPts);
     auto & scalar_field{dynamic_cast<TypedField<Real> &>(
@@ -339,22 +340,22 @@ namespace muGrid {
     }};
 
     Real error{scalar_copy_before.mean() - 1.};
-    BOOST_CHECK_EQUAL(error, 0.);
+    CHECK_EQ(error, 0.);
     error = std(scalar_copy_before);
-    BOOST_CHECK_EQUAL(error, 0.);
+    CHECK_EQ(error, 0.);
 
     error = vector_copy_before.mean() - 1.;
-    BOOST_CHECK_EQUAL(error, 0.);
+    CHECK_EQ(error, 0.);
     error = std(vector_copy_before);
-    BOOST_CHECK_EQUAL(error, 0.);
+    CHECK_EQ(error, 0.);
 
     error = scalar_copy_after.norm();
-    BOOST_CHECK_EQUAL(error, 0.);
+    CHECK_EQ(error, 0.);
     error = vector_copy_after.norm();
-    BOOST_CHECK_EQUAL(error, 0.);
+    CHECK_EQ(error, 0.);
   }
 
-  BOOST_FIXTURE_TEST_CASE(eigen_maps, LocalFieldBasicFixture) {
+  TEST_CASE_FIXTURE(LocalFieldBasicFixture, "eigen_maps") {
     constexpr Dim_t NbSubPts{2}, NbComponents{3};
     fc.set_nb_sub_pts(SubDivision(), NbSubPts);
     auto & vector_field{dynamic_cast<TypedField<Real> &>(
@@ -372,33 +373,33 @@ namespace muGrid {
     using VecCMap_t = TypedFieldBase<Real>::EigenVec_cmap;
     VecMap_t vector{vector_field.eigen_vec()};
     VecCMap_t cvector{cvector_field.eigen_vec()};
-    BOOST_CHECK_EQUAL(vector.size(),
-                      vector_field.get_nb_entries() * NbComponents);
+    CHECK_EQ(vector.size(),
+             vector_field.get_nb_entries() * NbComponents);
     for (int i{0}; i < vector.size(); ++i) {
       vector(i) = i;
-      BOOST_CHECK_EQUAL(vector(i), cvector(i));
+      CHECK_EQ(vector(i), cvector(i));
     }
 
     Map_t quad_map{vector_field.eigen_sub_pt()};
     CMap_t quad_cmap{cvector_field.eigen_sub_pt()};
-    BOOST_CHECK_EQUAL(quad_cmap.cols(), vector_field.get_nb_entries());
-    BOOST_CHECK_EQUAL(quad_cmap.rows(), NbComponents);
+    CHECK_EQ(quad_cmap.cols(), vector_field.get_nb_entries());
+    CHECK_EQ(quad_cmap.rows(), NbComponents);
     for (int i{0}; i < quad_cmap.rows(); ++i) {
       for (int j{0}; j < quad_cmap.cols(); ++j) {
-        BOOST_CHECK_EQUAL(quad_map(i, j), quad_cmap(i, j));
-        BOOST_CHECK_EQUAL(quad_map(i, j), i + NbComponents * j);
+        CHECK_EQ(quad_map(i, j), quad_cmap(i, j));
+        CHECK_EQ(quad_map(i, j), i + NbComponents * j);
       }
     }
 
     Map_t pixel_map{vector_field.eigen_pixel()};
     CMap_t pixel_cmap{cvector_field.eigen_pixel()};
-    BOOST_CHECK_EQUAL(pixel_cmap.cols(),
-                      cvector_field.get_nb_entries() / NbSubPts);
-    BOOST_CHECK_EQUAL(pixel_cmap.rows(), NbComponents * NbSubPts);
+    CHECK_EQ(pixel_cmap.cols(),
+             cvector_field.get_nb_entries() / NbSubPts);
+    CHECK_EQ(pixel_cmap.rows(), NbComponents * NbSubPts);
     for (int i{0}; i < pixel_cmap.rows(); ++i) {
       for (int j{0}; j < pixel_cmap.cols(); ++j) {
-        BOOST_CHECK_EQUAL(pixel_map(i, j), pixel_cmap(i, j));
-        BOOST_CHECK_EQUAL(pixel_map(i, j), i + NbComponents * NbSubPts * j);
+        CHECK_EQ(pixel_map(i, j), pixel_cmap(i, j));
+        CHECK_EQ(pixel_map(i, j), i + NbComponents * NbSubPts * j);
       }
     }
   }
@@ -407,25 +408,26 @@ namespace muGrid {
   //! Per-pixel Eigen maps are column-major matrices with one pixel per
   //! column: the array-of-structures layout. On structure-of-arrays storage
   //! they used to read entries of different pixels silently (audit L7).
-  BOOST_AUTO_TEST_CASE(eigen_pixel_map_refuses_soa_storage) {
+  TEST_CASE("eigen_pixel_map_refuses_soa_storage") {
     const DynGridIndex nb_grid_pts{3, 2};
     GlobalFieldCollection soa{nb_grid_pts, nb_grid_pts, DynGridIndex{0, 0},
                               FieldCollection::SubPtMap_t{{"quad", 2}},
                               StorageOrder::StructureOfArrays};
     auto & field{dynamic_cast<TypedField<Real> &>(
         soa.register_real_field("v", 3, "quad"))};
-    BOOST_CHECK_THROW(field.eigen_pixel(), FieldError);
-    BOOST_CHECK_THROW(field.eigen_sub_pt(), FieldError);
-    BOOST_CHECK_NO_THROW(field.eigen_vec());  // flat, layout-independent
+    CHECK_THROWS_AS(field.eigen_pixel(), FieldError);
+    CHECK_THROWS_AS(field.eigen_sub_pt(), FieldError);
+    CHECK_NOTHROW(field.eigen_vec());  // flat, layout-independent
 
     GlobalFieldCollection aos{nb_grid_pts, nb_grid_pts, DynGridIndex{0, 0},
                               FieldCollection::SubPtMap_t{{"quad", 2}},
                               StorageOrder::ArrayOfStructures};
     auto & aos_field{dynamic_cast<TypedField<Real> &>(
         aos.register_real_field("v", 3, "quad"))};
-    BOOST_CHECK_NO_THROW(aos_field.eigen_pixel());
+    CHECK_NOTHROW(aos_field.eigen_pixel());
   }
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace field_test
+  TEST_SUITE_END();
 
 }  // namespace muGrid

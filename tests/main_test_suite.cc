@@ -33,11 +33,5 @@
  * Program grant you additional permission to convey the resulting work.
  *
  */
-#define BOOST_TEST_MODULE base_test test
-
-// Meson defines this properly, CMake does not
-#ifndef BOOST_TEST_DYN_LINK
-#define BOOST_TEST_DYN_LINK
-#endif
-
-#include <boost/test/unit_test.hpp>
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <doctest/doctest.h>

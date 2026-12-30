@@ -42,53 +42,54 @@
 
 namespace muGrid {
 
-  BOOST_AUTO_TEST_SUITE(field_gpu_test);
+  TEST_SUITE_BEGIN("field_gpu_test");
+  namespace field_gpu_test {
 
   /* ---------------------------------------------------------------------- */
   /* Test device type traits */
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(device_type_traits) {
+  TEST_CASE("device_type_traits") {
     // Test is_host_space trait
-    BOOST_CHECK(is_host_space_v<HostSpace>);
-    BOOST_CHECK(!is_device_space_v<HostSpace>);
+    CHECK(is_host_space_v<HostSpace>);
+    CHECK(!is_device_space_v<HostSpace>);
 
     // Test DLPack device type for host
-    BOOST_CHECK_EQUAL(dlpack_device_type_v<HostSpace>, DLPackDeviceType::CPU);
+    CHECK_EQ(dlpack_device_type_v<HostSpace>, DLPackDeviceType::CPU);
 
 #if defined(MUGRID_ENABLE_CUDA)
     // Test is_device_space trait for CUDA
-    BOOST_CHECK(!is_host_space_v<CUDASpace>);
-    BOOST_CHECK(is_device_space_v<CUDASpace>);
+    CHECK(!is_host_space_v<CUDASpace>);
+    CHECK(is_device_space_v<CUDASpace>);
 
     // Test DLPack device type for CUDA
-    BOOST_CHECK_EQUAL(dlpack_device_type_v<CUDASpace>, DLPackDeviceType::CUDA);
+    CHECK_EQ(dlpack_device_type_v<CUDASpace>, DLPackDeviceType::CUDA);
 #endif
 
 #if defined(MUGRID_ENABLE_HIP)
     // Test is_device_space trait for ROCm
-    BOOST_CHECK(!is_host_space_v<ROCmSpace>);
-    BOOST_CHECK(is_device_space_v<ROCmSpace>);
+    CHECK(!is_host_space_v<ROCmSpace>);
+    CHECK(is_device_space_v<ROCmSpace>);
 
     // Test DLPack device type for ROCm
-    BOOST_CHECK_EQUAL(dlpack_device_type_v<ROCmSpace>, DLPackDeviceType::ROCm);
+    CHECK_EQ(dlpack_device_type_v<ROCmSpace>, DLPackDeviceType::ROCm);
 #endif
 
     // Test device_name function
-    BOOST_CHECK_EQUAL(std::string(device_name<HostSpace>()), "cpu");
+    CHECK_EQ(std::string(device_name<HostSpace>()), "cpu");
 
 #if defined(MUGRID_ENABLE_CUDA)
-    BOOST_CHECK_EQUAL(std::string(device_name<CUDASpace>()), "cuda");
+    CHECK_EQ(std::string(device_name<CUDASpace>()), "cuda");
 #endif
 
 #if defined(MUGRID_ENABLE_HIP)
-    BOOST_CHECK_EQUAL(std::string(device_name<ROCmSpace>()), "rocm");
+    CHECK_EQ(std::string(device_name<ROCmSpace>()), "rocm");
 #endif
   }
 
   /* ---------------------------------------------------------------------- */
   /* Test host field device introspection */
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(host_field_device_info) {
+  TEST_CASE("host_field_device_info") {
     constexpr Index_t SDim{twoD};
     constexpr Index_t len{4};
 
@@ -99,23 +100,23 @@ namespace muGrid {
     auto & field{fc.register_real_field("test_field", 3)};
 
     // Host field should report as NOT on device
-    BOOST_CHECK(!field.is_on_device());
+    CHECK(!field.is_on_device());
 
     // Host field should report CPU device type
-    BOOST_CHECK_EQUAL(field.get_dlpack_device_type(), DLPackDeviceType::CPU);
+    CHECK_EQ(field.get_dlpack_device_type(), DLPackDeviceType::CPU);
 
     // Host field should have device ID 0
-    BOOST_CHECK_EQUAL(field.get_device_id(), 0);
+    CHECK_EQ(field.get_device_id(), 0);
 
     // Host field should report "cpu" device string
-    BOOST_CHECK_EQUAL(field.get_device_string(), "cpu");
+    CHECK_EQ(field.get_device_string(), "cpu");
   }
 
   /* ---------------------------------------------------------------------- */
   /* Test device field creation (only when GPU backend is enabled) */
   /* ---------------------------------------------------------------------- */
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
-  BOOST_AUTO_TEST_CASE(device_field_creation) {
+  TEST_CASE("device_field_creation") {
     constexpr Index_t SDim{twoD};
     constexpr Index_t len{4};
 
@@ -130,35 +131,35 @@ namespace muGrid {
                   CcoordOps::get_cube<SDim>(len), {});
 
     // Collection should report as on device
-    BOOST_CHECK(fc.is_on_device());
+    CHECK(fc.is_on_device());
 
     // Create a field on the device collection - it should be a device field
     auto & device_field{fc.register_real_field("device_test", 3)};
 
     // Device field should report as on device
-    BOOST_CHECK(device_field.is_on_device());
+    CHECK(device_field.is_on_device());
 
     // Device field should have correct device ID
-    BOOST_CHECK_EQUAL(device_field.get_device_id(), 0);
+    CHECK_EQ(device_field.get_device_id(), 0);
 
     // Check correct DLPack device type
 #if defined(MUGRID_ENABLE_CUDA)
-    BOOST_CHECK_EQUAL(device_field.get_dlpack_device_type(),
-                      DLPackDeviceType::CUDA);
-    BOOST_CHECK_EQUAL(device_field.get_device_string(), "cuda:0");
+    CHECK_EQ(device_field.get_dlpack_device_type(),
+             DLPackDeviceType::CUDA);
+    CHECK_EQ(device_field.get_device_string(), "cuda:0");
 #elif defined(MUGRID_ENABLE_HIP)
-    BOOST_CHECK_EQUAL(device_field.get_dlpack_device_type(),
-                      DLPackDeviceType::ROCm);
-    BOOST_CHECK_EQUAL(device_field.get_device_string(), "rocm:0");
+    CHECK_EQ(device_field.get_dlpack_device_type(),
+             DLPackDeviceType::ROCm);
+    CHECK_EQ(device_field.get_device_string(), "rocm:0");
 #endif
 
     // Check field has correct size
-    BOOST_CHECK_EQUAL(device_field.get_nb_entries(), ipow(len, SDim));
-    BOOST_CHECK_EQUAL(device_field.get_nb_components(), 3);
+    CHECK_EQ(device_field.get_nb_entries(), ipow(len, SDim));
+    CHECK_EQ(device_field.get_nb_components(), 3);
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(device_field_set_zero) {
+  TEST_CASE("device_field_set_zero") {
     constexpr Index_t SDim{twoD};
     constexpr Index_t len{4};
 
@@ -174,11 +175,11 @@ namespace muGrid {
     auto & device_field{fc.register_real_field("device_zero_test", 2)};
 
     // set_zero should work on device fields
-    BOOST_CHECK_NO_THROW(device_field.set_zero());
+    CHECK_NOTHROW(device_field.set_zero());
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(host_device_deep_copy) {
+  TEST_CASE("host_device_deep_copy") {
     constexpr Index_t SDim{twoD};
     constexpr Index_t len{4};
 
@@ -227,11 +228,11 @@ namespace muGrid {
         break;
       }
     }
-    BOOST_CHECK(all_match);
+    CHECK(all_match);
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(device_field_complex) {
+  TEST_CASE("device_field_complex") {
     constexpr Index_t SDim{twoD};
     constexpr Index_t len{4};
 
@@ -246,13 +247,13 @@ namespace muGrid {
 
     auto & complex_device{fc.register_complex_field("complex_device", 2)};
 
-    BOOST_CHECK(complex_device.is_on_device());
-    BOOST_CHECK_EQUAL(complex_device.get_nb_components(), 2);
-    BOOST_CHECK_NO_THROW(complex_device.set_zero());
+    CHECK(complex_device.is_on_device());
+    CHECK_EQ(complex_device.get_nb_components(), 2);
+    CHECK_NOTHROW(complex_device.set_zero());
   }
 
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(device_field_integer_types) {
+  TEST_CASE("device_field_integer_types") {
     constexpr Index_t SDim{twoD};
     constexpr Index_t len{4};
 
@@ -268,32 +269,33 @@ namespace muGrid {
     auto & int_device{fc.register_int_field("int_device", 1)};
     auto & uint_device{fc.register_uint_field("uint_device", 1)};
 
-    BOOST_CHECK(int_device.is_on_device());
-    BOOST_CHECK(uint_device.is_on_device());
-    BOOST_CHECK_NO_THROW(int_device.set_zero());
-    BOOST_CHECK_NO_THROW(uint_device.set_zero());
+    CHECK(int_device.is_on_device());
+    CHECK(uint_device.is_on_device());
+    CHECK_NOTHROW(int_device.set_zero());
+    CHECK_NOTHROW(uint_device.set_zero());
   }
 #endif  // MUGRID_ENABLE_CUDA || MUGRID_ENABLE_HIP
 
   /* ---------------------------------------------------------------------- */
   /* Test that DefaultDeviceSpace resolves correctly */
   /* ---------------------------------------------------------------------- */
-  BOOST_AUTO_TEST_CASE(default_device_space_resolution) {
+  TEST_CASE("default_device_space_resolution") {
 #if defined(MUGRID_ENABLE_CUDA)
     // When CUDA is enabled, DefaultDeviceSpace should be CUDASpace
     bool is_cuda = std::is_same_v<DefaultDeviceSpace, CUDASpace>;
-    BOOST_CHECK(is_cuda);
+    CHECK(is_cuda);
 #elif defined(MUGRID_ENABLE_HIP)
     // When HIP is enabled, DefaultDeviceSpace should be ROCmSpace
     bool is_rocm = std::is_same_v<DefaultDeviceSpace, ROCmSpace>;
-    BOOST_CHECK(is_rocm);
+    CHECK(is_rocm);
 #else
     // Without GPU backend, DefaultDeviceSpace is HostSpace
     bool is_host = std::is_same_v<DefaultDeviceSpace, HostSpace>;
-    BOOST_CHECK(is_host);
+    CHECK(is_host);
 #endif
   }
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace field_gpu_test
+  TEST_SUITE_END();
 
 }  // namespace muGrid

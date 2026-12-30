@@ -46,7 +46,8 @@
 
 namespace muGrid {
 
-  BOOST_AUTO_TEST_SUITE(field_collection_test);
+  TEST_SUITE_BEGIN("field_collection_test");
+  namespace field_collection_test {
 
   template <Dim_t DimS>
   struct GlobalFCFixture {
@@ -56,7 +57,7 @@ namespace muGrid {
   };
 
   using GlobalFCFixtures =
-      boost::mpl::list<GlobalFCFixture<twoD>, GlobalFCFixture<threeD>>;
+      std::tuple<GlobalFCFixture<twoD>, GlobalFCFixture<threeD>>;
 
   struct LocalFCFixture {
     static std::string sub_division_tag() { return "tag"; }
@@ -101,71 +102,69 @@ namespace muGrid {
   constexpr Dim_t FC_multi_fixture<DimS, Domain, NbSubPts_>::NbSubPts;
 
   /* ---------------------------------------------------------------------- */
-  using mult_collections = boost::mpl::list<
+  using mult_collections = std::tuple<
       FC_multi_fixture<twoD, FieldCollection::ValidityDomain::Global,
                        OneQuadPt>,
       FC_multi_fixture<threeD, FieldCollection::ValidityDomain::Global,
                        OneQuadPt>,
       FC_multi_fixture<twoD, FieldCollection::ValidityDomain::Local,
                        OneQuadPt>>;
-  using mult_collections_global = boost::mpl::list<
+  using mult_collections_global = std::tuple<
       FC_multi_fixture<twoD, FieldCollection::ValidityDomain::Global,
                        OneQuadPt>,
       FC_multi_fixture<threeD, FieldCollection::ValidityDomain::Global,
                        OneQuadPt>>;
 
-  using mult_collections_local = boost::mpl::list<FC_multi_fixture<
+  using mult_collections_local = std::tuple<FC_multi_fixture<
       twoD, FieldCollection::ValidityDomain::Local, OneQuadPt>>;
 
-  BOOST_AUTO_TEST_CASE(FieldCollection_construction) {
-    BOOST_CHECK_NO_THROW(LocalFieldCollection{Unknown});
+  TEST_CASE("FieldCollection_construction") {
+    CHECK_NOTHROW(LocalFieldCollection{Unknown});
     using GlobalFieldCollection2d = GlobalFieldCollection;
-    BOOST_CHECK_NO_THROW(GlobalFieldCollection2d{twoD});
+    CHECK_NOTHROW(GlobalFieldCollection2d{twoD});
   }
 
   // the following test only tests members of the FieldCollection base class,
   // so it is not necessary to test it on both LocalFieldCollection
   // GlobalFieldCollection
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(registration_test, Fix, GlobalFCFixtures,
-                                   Fix) {
-    BOOST_CHECK(Fix::fc.get_domain() ==
-                FieldCollection::ValidityDomain::Global);
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, GlobalFCFixtures, "registration_test") {
+    CHECK(Fix::fc.get_domain() ==
+          FieldCollection::ValidityDomain::Global);
     const std::string right_name{"right name"}, wrong_name{"wrong name"};
     auto & field{Fix::fc.register_real_field(right_name, OneQuadPt,
                                              this->sub_division_tag())};
     const bool should_be_true{Fix::fc.field_exists(right_name)};
     const bool should_be_false{Fix::fc.field_exists(wrong_name)};
-    BOOST_CHECK_EQUAL(true, should_be_true);
-    BOOST_CHECK_EQUAL(false, should_be_false);
-    BOOST_CHECK_EQUAL(Unknown, field.get_nb_entries());
-    BOOST_CHECK_THROW(
-        Fix::fc.register_real_field(right_name, 24, this->sub_division_tag()),
-        FieldCollectionError);
+    CHECK_EQ(true, should_be_true);
+    CHECK_EQ(false, should_be_false);
+    CHECK_EQ(Unknown, field.get_nb_entries());
+    CHECK_THROWS_AS(
+      Fix::fc.register_real_field(right_name, 24, this->sub_division_tag()),
+      FieldCollectionError);
     Fix::fc.real_field(right_name, 1, this->sub_division_tag());
-    BOOST_CHECK_THROW(
-        Fix::fc.real_field(right_name, 25, this->sub_division_tag()),
-        FieldCollectionError);
+    CHECK_THROWS_AS(
+      Fix::fc.real_field(right_name, 25, this->sub_division_tag()),
+      FieldCollectionError);
   }
 
   // the following test only tests members of the FieldCollection base class,
   // so it is not necessary to test it on both LocalFieldCollection
   // GlobalFieldCollection
-  BOOST_AUTO_TEST_CASE(local_registration_test) {
+  TEST_CASE("local_registration_test") {
     LocalFieldCollection fc{Unknown};
     const std::string field_tag{"field_tag"};
-    BOOST_CHECK(fc.get_domain() == FieldCollection::ValidityDomain::Local);
+    CHECK(fc.get_domain() == FieldCollection::ValidityDomain::Local);
     const std::string right_name{"right name"}, wrong_name{"wrong name"};
     auto & field{
         fc.template register_field<Real>(right_name, OneQuadPt, field_tag)};
     const bool should_be_true{fc.field_exists(right_name)};
     const bool should_be_false{fc.field_exists(wrong_name)};
-    BOOST_CHECK_EQUAL(true, should_be_true);
-    BOOST_CHECK_EQUAL(false, should_be_false);
-    BOOST_CHECK_EQUAL(Unknown, field.get_nb_entries());
+    CHECK_EQ(true, should_be_true);
+    CHECK_EQ(false, should_be_false);
+    CHECK_EQ(Unknown, field.get_nb_entries());
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(initialisation_test_global, Fix,
-                                   GlobalFCFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, GlobalFCFixtures, "initialisation_test_global") {
     GridIndex<Fix::spatial_dimension()> nb_domain_grid_pts{};
     GridIndex<Fix::spatial_dimension()> nb_subdomain_grid_pts{};
     for (int i{0}; i < Fix::spatial_dimension(); ++i) {
@@ -174,49 +173,48 @@ namespace muGrid {
       nb_subdomain_grid_pts[i] = nb_grid;
     }
     CcoordOps::Pixels pixels{nb_subdomain_grid_pts};
-    BOOST_CHECK(not Fix::fc.is_initialised());
-    BOOST_CHECK_NO_THROW(
-        Fix::fc.initialise(nb_domain_grid_pts, nb_subdomain_grid_pts));
-    BOOST_CHECK(Fix::fc.is_initialised());
+    CHECK(not Fix::fc.is_initialised());
+    CHECK_NOTHROW(
+ Fix::fc.initialise(nb_domain_grid_pts, nb_subdomain_grid_pts));
+    CHECK(Fix::fc.is_initialised());
 
     //! double initialisation is forbidden
-    BOOST_CHECK_THROW(
-        Fix::fc.initialise(nb_domain_grid_pts, nb_subdomain_grid_pts),
-        FieldCollectionError);
+    CHECK_THROWS_AS(
+      Fix::fc.initialise(nb_domain_grid_pts, nb_subdomain_grid_pts),
+      FieldCollectionError);
 
     // Compare stored pixel coordinates with reference
     auto & fc_pixels = Fix::fc.get_pixels_with_ghosts();
     for (auto && [idx, ref_coord] : pixels.enumerate()) {
       auto stored_coord = fc_pixels.get_coord(idx);
       for (int i{0}; i < Fix::spatial_dimension(); ++i) {
-        BOOST_CHECK_EQUAL(stored_coord[i], ref_coord[i]);
+        CHECK_EQ(stored_coord[i], ref_coord[i]);
       }
     }
   }
 
-  BOOST_FIXTURE_TEST_CASE(initialisation_test_local, LocalFCFixture) {
+  TEST_CASE_FIXTURE(LocalFCFixture, "initialisation_test_local") {
     constexpr Dim_t NbPixels{6};
     constexpr Dim_t NbQuad{3};
     std::array<Dim_t, NbPixels> indices{0, 12, 46, 548, 6877, 54862};
-    BOOST_CHECK_EQUAL(fc.has_nb_sub_pts(sub_division_tag()), false);
+    CHECK_EQ(fc.has_nb_sub_pts(sub_division_tag()), false);
     for (const auto & index : indices) {
       fc.add_pixel(index);
     }
     fc.set_nb_sub_pts(sub_division_tag(), NbQuad);
     auto & field = fc.register_int_field("intfield", 1, sub_division_tag());
-    BOOST_CHECK_EQUAL(fc.has_nb_sub_pts(sub_division_tag()), true);
-    BOOST_CHECK_NO_THROW(fc.initialise());
-    BOOST_CHECK_THROW(fc.initialise(), FieldCollectionError);
-    BOOST_CHECK_EQUAL(NbPixels * NbQuad, field.get_nb_entries());
+    CHECK_EQ(fc.has_nb_sub_pts(sub_division_tag()), true);
+    CHECK_NOTHROW(fc.initialise());
+    CHECK_THROWS_AS(fc.initialise(), FieldCollectionError);
+    CHECK_EQ(NbPixels * NbQuad, field.get_nb_entries());
     for (auto && tup : akantu::zip(fc.get_pixel_indices(), indices)) {
       auto && stored_id{std::get<0>(tup)};
       auto && ref_id{std::get<1>(tup)};
-      BOOST_CHECK_EQUAL(stored_id, ref_id);
+      CHECK_EQ(stored_id, ref_id);
     }
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(iteration_test_global, Fix, GlobalFCFixtures,
-                                   Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, GlobalFCFixtures, "iteration_test_global") {
     GridIndex<Fix::spatial_dimension()> nb_domain_grid_pts{};
     GridIndex<Fix::spatial_dimension()> nb_subdomain_grid_pts{};
     constexpr Dim_t NbQuad{3};
@@ -231,17 +229,17 @@ namespace muGrid {
     for (auto && tup : akantu::enumerate(Fix::fc.get_pixel_indices())) {
       auto && counter{std::get<0>(tup)};
       auto && pixel_index{std::get<1>(tup)};
-      BOOST_CHECK_EQUAL(counter, pixel_index);
+      CHECK_EQ(counter, pixel_index);
     }
     for (auto && tup : akantu::enumerate(
              Fix::fc.get_sub_pt_indices(this->sub_division_tag()))) {
       auto && counter{std::get<0>(tup)};
       auto && quad_pt_index{std::get<1>(tup)};
-      BOOST_CHECK_EQUAL(counter, quad_pt_index);
+      CHECK_EQ(counter, quad_pt_index);
     }
   }
 
-  BOOST_FIXTURE_TEST_CASE(iteration_test_local, LocalFCFixture) {
+  TEST_CASE_FIXTURE(LocalFCFixture, "iteration_test_local") {
     constexpr Dim_t NbPixels{2};
     constexpr Dim_t NbQuad{3};
     std::array<Dim_t, NbPixels> pixel_indices{0, 12};
@@ -260,18 +258,18 @@ namespace muGrid {
     for (auto && tup : akantu::zip(fc.get_pixel_indices(), pixel_indices)) {
       auto && stored_id{std::get<0>(tup)};
       auto && ref_id{std::get<1>(tup)};
-      BOOST_CHECK_EQUAL(stored_id, ref_id);
+      CHECK_EQ(stored_id, ref_id);
     }
 
     for (auto && tup : akantu::zip(fc.get_sub_pt_indices(sub_division_tag()),
                                    quad_pt_indices)) {
       auto && stored_id{std::get<0>(tup)};
       auto && ref_id{std::get<1>(tup)};
-      BOOST_CHECK_EQUAL(stored_id, ref_id);
+      CHECK_EQ(stored_id, ref_id);
     }
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(global_clone, Fix, GlobalFCFixtures, Fix) {
+  TEST_CASE_FIXTURE_TEMPLATE(Fix, GlobalFCFixtures, "global_clone") {
     GridIndex<Fix::spatial_dimension()> nb_domain_grid_pts{};
     GridIndex<Fix::spatial_dimension()> nb_subdomain_grid_pts{};
     constexpr Dim_t NbQuad{3};
@@ -284,13 +282,13 @@ namespace muGrid {
     Fix::fc.initialise(nb_domain_grid_pts, nb_subdomain_grid_pts);
 
     auto fc2{Fix::fc.get_empty_clone()};
-    BOOST_CHECK_EQUAL(fc2.get_nb_sub_pts(this->sub_division_tag()),
-                      Fix::fc.get_nb_sub_pts(this->sub_division_tag()));
-    BOOST_CHECK_EQUAL(fc2.get_spatial_dim(), Fix::fc.get_spatial_dim());
-    BOOST_CHECK_EQUAL(fc2.get_nb_pixels(), Fix::fc.get_nb_pixels());
+    CHECK_EQ(fc2.get_nb_sub_pts(this->sub_division_tag()),
+             Fix::fc.get_nb_sub_pts(this->sub_division_tag()));
+    CHECK_EQ(fc2.get_spatial_dim(), Fix::fc.get_spatial_dim());
+    CHECK_EQ(fc2.get_nb_pixels(), Fix::fc.get_nb_pixels());
   }
 
-  BOOST_FIXTURE_TEST_CASE(local_clone, LocalFCFixture) {
+  TEST_CASE_FIXTURE(LocalFCFixture, "local_clone") {
     constexpr Dim_t NbPixels{2};
     constexpr Dim_t NbQuad{3};
     std::array<Dim_t, NbPixels> pixel_indices{0, 12};
@@ -301,13 +299,13 @@ namespace muGrid {
     fc.set_nb_sub_pts(sub_division_tag(), NbQuad);
 
     auto fc2{fc.get_empty_clone()};
-    BOOST_CHECK_EQUAL(fc2.get_nb_sub_pts(sub_division_tag()),
-                      fc.get_nb_sub_pts(sub_division_tag()));
-    BOOST_CHECK_EQUAL(fc2.get_nb_pixels(), fc.get_nb_pixels());
-    BOOST_CHECK_EQUAL(fc2.get_spatial_dim(), fc.get_spatial_dim());
+    CHECK_EQ(fc2.get_nb_sub_pts(sub_division_tag()),
+             fc.get_nb_sub_pts(sub_division_tag()));
+    CHECK_EQ(fc2.get_nb_pixels(), fc.get_nb_pixels());
+    CHECK_EQ(fc2.get_spatial_dim(), fc.get_spatial_dim());
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(multi_field_test, F, mult_collections, F) {
+  TEST_CASE_FIXTURE_TEMPLATE(F, mult_collections, "multi_field_test") {
     // possible maptypes for Real T4 fields
 
     using T_TFM1_t =
@@ -329,19 +327,18 @@ namespace muGrid {
     const std::string T_name{"Tensorfield real o4"};
     const std::string T_name_w{"TensorField Real o4 wrongname"};
 
-    BOOST_CHECK_THROW(T_SFM_t(F::fc.get_field(T_name)), FieldMapError);
-    BOOST_CHECK_NO_THROW(T_TFM1_t(F::fc.get_field(T_name)));
-    BOOST_CHECK_NO_THROW(T_TFM2_t(F::fc.get_field(T_name)));
-    BOOST_CHECK_NO_THROW(T4_Map_t(F::fc.get_field(T_name)));
-    BOOST_CHECK_THROW(T4_Map_t(F::fc.get_field(T_name_w)),
-                      FieldCollectionError);
-    BOOST_CHECK_THROW(T_MFM_t(F::fc.get_field(T_name)), FieldMapError);
-    BOOST_CHECK_THROW(T_MFMw1_t(F::fc.get_field(T_name)), FieldError);
-    BOOST_CHECK_THROW(T_SFM_t(F::fc.get_field(T_name_w)), FieldCollectionError);
+    CHECK_THROWS_AS(T_SFM_t(F::fc.get_field(T_name)), FieldMapError);
+    CHECK_NOTHROW(T_TFM1_t(F::fc.get_field(T_name)));
+    CHECK_NOTHROW(T_TFM2_t(F::fc.get_field(T_name)));
+    CHECK_NOTHROW(T4_Map_t(F::fc.get_field(T_name)));
+    CHECK_THROWS_AS(T4_Map_t(F::fc.get_field(T_name_w)),
+                    FieldCollectionError);
+    CHECK_THROWS_AS(T_MFM_t(F::fc.get_field(T_name)), FieldMapError);
+    CHECK_THROWS_AS(T_MFMw1_t(F::fc.get_field(T_name)), FieldError);
+    CHECK_THROWS_AS(T_SFM_t(F::fc.get_field(T_name_w)), FieldCollectionError);
   }
 
-  BOOST_FIXTURE_TEST_CASE_TEMPLATE(init_test_loca_with_push_back, F,
-                                   mult_collections_local, F) {
+  TEST_CASE_FIXTURE_TEMPLATE(F, mult_collections_local, "init_test_loca_with_push_back") {
     constexpr int nb_pix{7};
     using stype = Eigen::Array<Real, ipow(F::SpatialDimension, 4), 1>;
     auto & field{RealField::safe_cast(F::fc.get_field("Tensorfield real o4"),
@@ -354,15 +351,16 @@ namespace muGrid {
     }
 
     // adding the same global index a second time must be rejected
-    BOOST_CHECK_THROW(F::fc.add_pixel(size_t{0}), FieldCollectionError);
+    CHECK_THROWS_AS(F::fc.add_pixel(size_t{0}), FieldCollectionError);
 
-    BOOST_CHECK_THROW(F::fc.initialise(), FieldCollectionError);
+    CHECK_THROWS_AS(F::fc.initialise(), FieldCollectionError);
     for (int i = 0; i < nb_pix - 1; ++i) {
       field.push_back(stype());
     }
-    BOOST_CHECK_NO_THROW(F::fc.initialise());
+    CHECK_NOTHROW(F::fc.initialise());
   }
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace field_collection_test
+  TEST_SUITE_END();
 
 }  // namespace muGrid

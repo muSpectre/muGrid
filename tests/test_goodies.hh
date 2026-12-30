@@ -38,7 +38,6 @@
 
 #include "core/types.hh"
 #include "util/tensor_algebra.hh"
-#include <boost/mpl/list.hpp>
 
 #include <random>
 #include <type_traits>
@@ -52,9 +51,9 @@ namespace muGrid {
       constexpr static Index_t dim{Dim};
     };
 
-    using dimlist = boost::mpl::list<dimFixture<oneD>, dimFixture<twoD>,
+    using dimlist = std::tuple<dimFixture<oneD>, dimFixture<twoD>,
                                      dimFixture<threeD>>;
-    using multidimlist = boost::mpl::list<dimFixture<twoD>, dimFixture<threeD>>;
+    using multidimlist = std::tuple<dimFixture<twoD>, dimFixture<threeD>>;
 
     /* ---------------------------------------------------------------------- */
     template <typename T>

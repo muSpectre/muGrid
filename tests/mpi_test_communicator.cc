@@ -44,10 +44,11 @@
 #include "mpi/cartesian_decomposition.hh"
 
 namespace muGrid {
-  BOOST_AUTO_TEST_SUITE(mpi_communicator_test);
+  TEST_SUITE_BEGIN("mpi_communicator_test");
+  namespace mpi_communicator_test {
 
   // ----------------------------------------------------------------------
-  BOOST_AUTO_TEST_CASE(sum_test) {
+  TEST_CASE("sum_test") {
     auto & comm{MPIContext::get_context().comm};
     auto nb_cores{comm.size()};
     Eigen::Matrix<Real, Eigen::Dynamic, Eigen::Dynamic> send_mat(2, 3);
@@ -62,13 +63,13 @@ namespace muGrid {
     const auto nb_rows{send_mat.rows()};
     for (int row{0}; row < nb_rows; row++) {
       for (int col{0}; col < nb_cols; col++) {
-        BOOST_CHECK_EQUAL(res(row, col), (row * nb_cols + col + 1) * nb_cores);
+        CHECK_EQ(res(row, col), (row * nb_cols + col + 1) * nb_cores);
       }
     }
   }
 
   // ----------------------------------------------------------------------
-  BOOST_AUTO_TEST_CASE(cumulative_sum_test) {
+  TEST_CASE("cumulative_sum_test") {
     auto & comm{MPIContext::get_context().comm};
     auto rank{comm.rank()};
 
@@ -76,23 +77,23 @@ namespace muGrid {
     Int send_val_int{rank + 1};
     Int res_int{comm.template cumulative_sum<Int>(send_val_int)};
     // 1 + 2 + 3 + ... + n = n*(n+1)/2
-    BOOST_CHECK_EQUAL(res_int, rank * (rank + 1) / 2 + rank + 1);
+    CHECK_EQ(res_int, rank * (rank + 1) / 2 + rank + 1);
 
     // Index_t values
     Index_t send_val_ind{rank + 1};
     Index_t res_ind{comm.template cumulative_sum<Index_t>(send_val_ind)};
     // 1 + 2 + 3 + ... + n = n*(n+1)/2
-    BOOST_CHECK_EQUAL(res_ind, rank * (rank + 1) / 2 + rank + 1);
+    CHECK_EQ(res_ind, rank * (rank + 1) / 2 + rank + 1);
 
     // Real values
     Real send_val_real{static_cast<Real>(rank + 1)};
     Real res_real{comm.template cumulative_sum<Real>(send_val_real)};
     // 1 + 2 + 3 + ... + n = n*(n+1)/2
-    BOOST_CHECK_EQUAL(res_real, rank * (rank + 1) / 2 + rank + 1);
+    CHECK_EQ(res_real, rank * (rank + 1) / 2 + rank + 1);
   }
 
   // ----------------------------------------------------------------------
-  BOOST_AUTO_TEST_CASE(bcast_test) {
+  TEST_CASE("bcast_test") {
     auto & comm{MPIContext::get_context().comm};
     auto nb_cores{comm.size()};
     Int arg = comm.rank();
@@ -101,7 +102,7 @@ namespace muGrid {
       arg = 2;
     }
     Int res = comm.template bcast<Int>(arg, 0);
-    BOOST_CHECK_EQUAL(res, 2);
+    CHECK_EQ(res, 2);
 
     // Check bcast from rank = size - 1
     if (nb_cores > 1) {
@@ -109,12 +110,12 @@ namespace muGrid {
         arg = 8;
       }
       Int res = comm.template bcast<Int>(arg, nb_cores - 1);
-      BOOST_CHECK_EQUAL(res, 8);
+      CHECK_EQ(res, 8);
     }
   }
 
   // ----------------------------------------------------------------------
-  BOOST_AUTO_TEST_CASE(allgatherv_test) {
+  TEST_CASE("allgatherv_test") {
     auto & comm{MPIContext::get_context().comm};
     auto rank{comm.rank()};
     const int columns_offset_from_rank{2};
@@ -137,8 +138,8 @@ namespace muGrid {
     counter = 0;
     for (int lrank{0}; lrank < comm.size(); ++lrank) {
       for (int col{0}; col < lrank + columns_offset_from_rank; ++col) {
-        BOOST_CHECK_EQUAL(res(0, counter), lrank + col);
-        BOOST_CHECK_EQUAL(res(1, counter), lrank + col);
+        CHECK_EQ(res(0, counter), lrank + col);
+        CHECK_EQ(res(1, counter), lrank + col);
         counter++;
       }
     }
@@ -161,20 +162,20 @@ namespace muGrid {
     auto res_lr{comm.template allgatherv<Real>(send_mat_lr)};
     // check size of gathered matrix
     auto nb_cols_of_res{res_lr.cols()};
-    BOOST_CHECK_EQUAL(nb_cols_of_res, comm.size() > 1
-                                          ? comm.sum(nb_cols) - comm.size() -
-                                                columns_offset_from_rank + 1
-                                          : comm.sum(nb_cols));
+    CHECK_EQ(nb_cols_of_res, comm.size() > 1
+                                 ? comm.sum(nb_cols) - comm.size() -
+                                       columns_offset_from_rank + 1
+                                 : comm.sum(nb_cols));
     auto nb_rows_of_res{res_lr.rows()};
-    BOOST_CHECK_EQUAL(nb_rows_of_res, nb_rows);
+    CHECK_EQ(nb_rows_of_res, nb_rows);
 
     // check values of gathered matrix
     counter = 0;
     for (int lrank{0}; lrank < comm.size(); ++lrank) {
       for (int col{0}; col < lrank + columns_offset_from_rank; ++col) {
         if (lrank != comm.size() - 1 or comm.size() == 1) {
-          BOOST_CHECK_EQUAL(res_lr(0, counter), lrank + col);
-          BOOST_CHECK_EQUAL(res_lr(1, counter), lrank + col);
+          CHECK_EQ(res_lr(0, counter), lrank + col);
+          CHECK_EQ(res_lr(1, counter), lrank + col);
           counter++;
         } else {
           // there should be no more entry in res_lr
@@ -206,17 +207,17 @@ namespace muGrid {
         comm.size() > 1 ? comm.sum(nb_cols) - std::floor(comm.size() / 2) -
                               columns_offset_from_rank
                         : comm.sum(nb_cols)};
-    BOOST_CHECK_EQUAL(nb_cols_of_res_em, nb_cols_of_res_em_expected);
+    CHECK_EQ(nb_cols_of_res_em, nb_cols_of_res_em_expected);
     auto nb_rows_of_res_em{res_em.rows()};
-    BOOST_CHECK_EQUAL(nb_rows_of_res_em, nb_rows);
+    CHECK_EQ(nb_rows_of_res_em, nb_rows);
 
     // check values of gathered matrix
     counter = 0;
     for (int lrank{0}; lrank < comm.size(); ++lrank) {
       for (int col{0}; col < lrank + columns_offset_from_rank; ++col) {
         if (lrank != std::floor(comm.size() / 2) or comm.size() == 1) {
-          BOOST_CHECK_EQUAL(res_em(0, counter), lrank + col);
-          BOOST_CHECK_EQUAL(res_em(1, counter), lrank + col);
+          CHECK_EQ(res_em(0, counter), lrank + col);
+          CHECK_EQ(res_em(1, counter), lrank + col);
           counter++;
         } else {
           // there should be no more entry in res_em
@@ -229,8 +230,8 @@ namespace muGrid {
     Eigen::Matrix<Real, Eigen::Dynamic, Eigen::Dynamic> send_mat_empty(0, 0);
 
     auto res_empty{comm.template allgatherv<Real>(send_mat_empty)};
-    BOOST_CHECK_EQUAL(res_empty.rows(), 0);
-    BOOST_CHECK_EQUAL(res_empty.cols(), 0);
+    CHECK_EQ(res_empty.rows(), 0);
+    CHECK_EQ(res_empty.cols(), 0);
 
     // --- calling on row or column vectors ---
     // gather on row vector (not allowed/possible in current implementation)
@@ -250,7 +251,7 @@ namespace muGrid {
     int offset{0};
     for (int lrank{0}; lrank < comm.size(); ++lrank) {
       for (int col{0}; col < lrank + 2; ++col) {
-        BOOST_CHECK_EQUAL(res_col_vec(col + offset), lrank + col);
+        CHECK_EQ(res_col_vec(col + offset), lrank + col);
         counter++;
       }
       offset += counter;
@@ -259,55 +260,55 @@ namespace muGrid {
   }
 
   // ----------------------------------------------------------------------
-  BOOST_AUTO_TEST_CASE(world_split_dup_compare_test) {
+  TEST_CASE("world_split_dup_compare_test") {
     // MPIContext has initialised MPI itself; world() must find that and
     // not claim it
     auto world{Communicator::world()};
-    BOOST_CHECK(!mpi_initialized_by_mugrid());
+    CHECK(!mpi_initialized_by_mugrid());
     auto & comm{MPIContext::get_context().comm};
-    BOOST_CHECK_EQUAL(world.size(), comm.size());
-    BOOST_CHECK_EQUAL(world.compare(comm), "identical");
-    BOOST_CHECK_EQUAL(world.node_size(), comm.size());
+    CHECK_EQ(world.size(), comm.size());
+    CHECK_EQ(world.compare(comm), "identical");
+    CHECK_EQ(world.node_size(), comm.size());
 
     // The stub has one communicator only, so everything is identical
     const std::string same_group{Communicator::has_mpi() ? "congruent"
                                                           : "identical"};
     auto dup{world.dup()};
-    BOOST_CHECK_EQUAL(world.compare(dup), same_group);
-    BOOST_CHECK_EQUAL(dup.node_rank(), world.node_rank());
+    CHECK_EQ(world.compare(dup), same_group);
+    CHECK_EQ(dup.node_rank(), world.node_rank());
     {
       auto copy{dup};  // shares the owned handle; freed with the last copy
-      BOOST_CHECK_EQUAL(copy.compare(dup), "identical");
+      CHECK_EQ(copy.compare(dup), "identical");
     }
-    BOOST_CHECK_EQUAL(dup.size(), world.size());
+    CHECK_EQ(dup.size(), world.size());
 
     auto half{world.split(world.rank() % 2)};
-    BOOST_CHECK_EQUAL(half.size(),
-                      (world.size() + 1 - world.rank() % 2) / 2);
-    BOOST_CHECK_EQUAL(world.compare(half),
-                      world.size() == 1 ? same_group : "unequal");
+    CHECK_EQ(half.size(),
+             (world.size() + 1 - world.rank() % 2) / 2);
+    CHECK_EQ(world.compare(half),
+             world.size() == 1 ? same_group : "unequal");
 
 #ifdef WITH_MPI
     Communicator serial{MPI_COMM_NULL};
-    BOOST_CHECK_EQUAL(serial.compare(Communicator{MPI_COMM_NULL}),
-                      "identical");
-    BOOST_CHECK_EQUAL(serial.node_size(), 1);
-    BOOST_CHECK_EQUAL(serial.split(0).size(), 1);
+    CHECK_EQ(serial.compare(Communicator{MPI_COMM_NULL}),
+             "identical");
+    CHECK_EQ(serial.node_size(), 1);
+    CHECK_EQ(serial.split(0).size(), 1);
 
     Communicator wrapped{world.get_mpi_comm()};
     if (world.size() > 1) {
       // A single rank knows it is rank 0 of 1 on its node without asking
-      BOOST_CHECK_THROW(wrapped.node_rank(), RuntimeError);
+      CHECK_THROWS_AS(wrapped.node_rank(), RuntimeError);
     }
     wrapped.discover_node();
-    BOOST_CHECK_EQUAL(wrapped.node_rank(), world.node_rank());
+    CHECK_EQ(wrapped.node_rank(), world.node_rank());
 #endif
   }
 
   // ----------------------------------------------------------------------
   // Buffer exchanges on host memory; the device paths share the code and
   // are exercised by the GPU tests
-  BOOST_AUTO_TEST_CASE(buffer_allreduce_test) {
+  TEST_CASE("buffer_allreduce_test") {
     auto & comm{MPIContext::get_context().comm};
     const int nb_ranks{comm.size()};
     const int rank{comm.rank()};
@@ -315,21 +316,21 @@ namespace muGrid {
     std::vector<Real> recv(send.size());
     comm.allreduce(send.data(), recv.data(), 3, TypeDescriptor::Real,
                    ReduceOp::Sum, BufferLocation::Host);
-    BOOST_CHECK_EQUAL(recv[0], nb_ranks * (nb_ranks - 1) / 2);
-    BOOST_CHECK_EQUAL(recv[1], -nb_ranks * (nb_ranks - 1) / 2);
-    BOOST_CHECK_EQUAL(recv[2], nb_ranks);
+    CHECK_EQ(recv[0], nb_ranks * (nb_ranks - 1) / 2);
+    CHECK_EQ(recv[1], -nb_ranks * (nb_ranks - 1) / 2);
+    CHECK_EQ(recv[2], nb_ranks);
     comm.allreduce(send.data(), recv.data(), 3, TypeDescriptor::Real,
                    ReduceOp::Max, BufferLocation::Host);
-    BOOST_CHECK_EQUAL(recv[0], nb_ranks - 1);
-    BOOST_CHECK_EQUAL(recv[1], 0);
+    CHECK_EQ(recv[0], nb_ranks - 1);
+    CHECK_EQ(recv[1], 0);
     comm.allreduce(send.data(), recv.data(), 3, TypeDescriptor::Real,
                    ReduceOp::Min, BufferLocation::Host);
-    BOOST_CHECK_EQUAL(recv[0], 0);
-    BOOST_CHECK_EQUAL(recv[1], -(nb_ranks - 1));
+    CHECK_EQ(recv[0], 0);
+    CHECK_EQ(recv[1], -(nb_ranks - 1));
   }
 
   // ----------------------------------------------------------------------
-  BOOST_AUTO_TEST_CASE(buffer_iallreduce_test) {
+  TEST_CASE("buffer_iallreduce_test") {
     auto & comm{MPIContext::get_context().comm};
     const int nb_ranks{comm.size()};
     const int rank{comm.rank()};
@@ -341,8 +342,8 @@ namespace muGrid {
     // A moved request is still the same reduction
     auto moved{std::move(request)};
     moved.wait();
-    BOOST_CHECK_EQUAL(recv[0], nb_ranks * (nb_ranks - 1) / 2);
-    BOOST_CHECK_EQUAL(recv[1], nb_ranks);
+    CHECK_EQ(recv[0], nb_ranks * (nb_ranks - 1) / 2);
+    CHECK_EQ(recv[1], nb_ranks);
     moved.wait();  // a no-op once complete
     request.wait();  // NOLINT(bugprone-use-after-move): emptied, a no-op
 
@@ -353,11 +354,11 @@ namespace muGrid {
                                    TypeDescriptor::Real, ReduceOp::Max,
                                    BufferLocation::Host)};
     }
-    BOOST_CHECK_EQUAL(recv_max[0], nb_ranks - 1);
+    CHECK_EQ(recv_max[0], nb_ranks - 1);
   }
 
   // ----------------------------------------------------------------------
-  BOOST_AUTO_TEST_CASE(buffer_allgather_test) {
+  TEST_CASE("buffer_allgather_test") {
     auto & comm{MPIContext::get_context().comm};
     const int nb_ranks{comm.size()};
     const int rank{comm.rank()};
@@ -366,13 +367,13 @@ namespace muGrid {
     comm.allgather(send.data(), recv.data(), 2, TypeDescriptor::Complex,
                    BufferLocation::Host);
     for (int p{0}; p < nb_ranks; ++p) {
-      BOOST_CHECK_EQUAL(recv[2 * p], Complex(p, 1));
-      BOOST_CHECK_EQUAL(recv[2 * p + 1], Complex(0, p));
+      CHECK_EQ(recv[2 * p], Complex(p, 1));
+      CHECK_EQ(recv[2 * p + 1], Complex(0, p));
     }
   }
 
   // ----------------------------------------------------------------------
-  BOOST_AUTO_TEST_CASE(buffer_allgatherv_test) {
+  TEST_CASE("buffer_allgatherv_test") {
     // Rank p contributes p + 1 bytes of value p, with a one-byte gap after
     // each block that must be left alone
     auto & comm{MPIContext::get_context().comm};
@@ -391,14 +392,14 @@ namespace muGrid {
                     TypeDescriptor::Uint8, BufferLocation::Host);
     for (int p{0}; p < nb_ranks; ++p) {
       for (int i{0}; i < counts[p]; ++i) {
-        BOOST_CHECK_EQUAL(int(recv[displs[p] + i]), p);
+        CHECK_EQ(int(recv[displs[p] + i]), p);
       }
-      BOOST_CHECK_EQUAL(int(recv[displs[p] + counts[p]]), 255);
+      CHECK_EQ(int(recv[displs[p] + counts[p]]), 255);
     }
   }
 
   // ----------------------------------------------------------------------
-  BOOST_AUTO_TEST_CASE(buffer_bcast_gatherv_test) {
+  TEST_CASE("buffer_bcast_gatherv_test") {
     auto & comm{MPIContext::get_context().comm};
     const int nb_ranks{comm.size()};
     const int rank{comm.rank()};
@@ -406,8 +407,8 @@ namespace muGrid {
     std::vector<Real> values{rank == root ? 1.5 : -1., rank == root ? 2.5 : -1.};
     comm.bcast(values.data(), 2, TypeDescriptor::Real, root,
                BufferLocation::Host);
-    BOOST_CHECK_EQUAL(values[0], 1.5);
-    BOOST_CHECK_EQUAL(values[1], 2.5);
+    CHECK_EQ(values[0], 1.5);
+    CHECK_EQ(values[1], 2.5);
 
     // rank p contributes p + 1 bytes of value p; only the root receives
     std::vector<int> counts, displs;
@@ -427,16 +428,16 @@ namespace muGrid {
     if (rank == root) {
       for (int p{0}; p < nb_ranks; ++p) {
         for (int i{0}; i < counts[p]; ++i) {
-          BOOST_CHECK_EQUAL(int(recv[displs[p] + i]), p);
+          CHECK_EQ(int(recv[displs[p] + i]), p);
         }
       }
     } else {
-      BOOST_CHECK(recv.empty());
+      CHECK(recv.empty());
     }
   }
 
   // ----------------------------------------------------------------------
-  BOOST_AUTO_TEST_CASE(buffer_sendrecv_test) {
+  TEST_CASE("buffer_sendrecv_test") {
     auto & comm{MPIContext::get_context().comm};
     const int nb_ranks{comm.size()};
     const int rank{comm.rank()};
@@ -446,12 +447,12 @@ namespace muGrid {
     std::vector<Int> recv(2, -1);
     comm.sendrecv(send.data(), 2, up, recv.data(), 2, down,
                   TypeDescriptor::Int, BufferLocation::Host, 7);
-    BOOST_CHECK_EQUAL(recv[0], down);
-    BOOST_CHECK_EQUAL(recv[1], 10 * down);
+    CHECK_EQ(recv[0], down);
+    CHECK_EQ(recv[1], 10 * down);
   }
 
   // ----------------------------------------------------------------------
-  BOOST_AUTO_TEST_CASE(buffer_sendrecv_pair_test) {
+  TEST_CASE("buffer_sendrecv_pair_test") {
     // Both neighbours at once: up the ring and down it
     auto & comm{MPIContext::get_context().comm};
     const int nb_ranks{comm.size()};
@@ -464,14 +465,14 @@ namespace muGrid {
     comm.sendrecv_pair(to_up.data(), up, from_down.data(), down,
                        to_down.data(), down, from_up.data(), up, 2,
                        TypeDescriptor::Int, BufferLocation::Host, 3);
-    BOOST_CHECK_EQUAL(from_down[0], down);
-    BOOST_CHECK_EQUAL(from_down[1], 10 * down);
-    BOOST_CHECK_EQUAL(from_up[0], -up);
-    BOOST_CHECK_EQUAL(from_up[1], -10 * up);
+    CHECK_EQ(from_down[0], down);
+    CHECK_EQ(from_down[1], 10 * down);
+    CHECK_EQ(from_up[0], -up);
+    CHECK_EQ(from_up[1], -10 * up);
   }
 
   // ----------------------------------------------------------------------
-  BOOST_AUTO_TEST_CASE(buffer_alltoallv_test) {
+  TEST_CASE("buffer_alltoallv_test") {
     // Rank p sends p + q + 1 values to rank q, each p * 100 + q
     auto & comm{MPIContext::get_context().comm};
     const int nb_ranks{comm.size()};
@@ -498,11 +499,12 @@ namespace muGrid {
                    BufferLocation::Host);
     for (int q{0}; q < nb_ranks; ++q) {
       for (int i{0}; i < recv_counts[q]; ++i) {
-        BOOST_CHECK_EQUAL(recv[recv_displs[q] + i], Real32(q * 100 + rank));
+        CHECK_EQ(recv[recv_displs[q] + i], Real32(q * 100 + rank));
       }
     }
   }
 
-  BOOST_AUTO_TEST_SUITE_END();
+  }  // namespace mpi_communicator_test
+  TEST_SUITE_END();
 
 }  // namespace muGrid
