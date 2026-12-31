@@ -102,6 +102,65 @@ set_tests_properties(mugrid_fft_no_nd_test_suite PROPERTIES
     ENVIRONMENT "MUGRID_FFT_NO_ND=1"
 )
 
+# Start-up and teardown of the runtime in a C++ program (core/runtime.hh).
+# The runtime is one per process and its teardown is final, so each way a
+# process can start and end is a test of its own. Each prints what it saw;
+# the tests match that, since what happens after main cannot change the exit
+# code.
+add_executable(mugrid_lifecycle_cxx lifecycle_cxx.cc)
+target_link_libraries(mugrid_lifecycle_cxx PRIVATE muGrid)
+target_include_directories(mugrid_lifecycle_cxx PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/libmugrid
+    ${CMAKE_SOURCE_DIR}/src
+)
+
+# name, number of ranks, what the output must contain
+function(mugrid_add_lifecycle_test MODE NP EXPECT)
+    set(_launcher "")
+    if(MUGRID_ENABLE_MPI)
+        find_program(MPIEXEC_EXECUTABLE mpiexec)
+        if(NOT MPIEXEC_EXECUTABLE)
+            return()
+        endif()
+        set(_launcher ${MPIEXEC_EXECUTABLE} -n ${NP} --oversubscribe)
+    endif()
+    add_test(NAME mugrid_lifecycle_cxx-${MODE}-np_${NP}
+        COMMAND ${_launcher} $<TARGET_FILE:mugrid_lifecycle_cxx> ${MODE})
+    set_tests_properties(mugrid_lifecycle_cxx-${MODE}-np_${NP} PROPERTIES
+        PASS_REGULAR_EXPRESSION "${EXPECT}"
+        FAIL_REGULAR_EXPRESSION "lifecycle: FAILED;after MPI_FINALIZE;MPI_ABORT;Segmentation"
+        TIMEOUT 120)
+endfunction()
+
+mugrid_add_lifecycle_test(callbacks 1 "lifecycle: callbacks checked, failed=0")
+mugrid_add_lifecycle_test(cancel_in_teardown 1
+    "lifecycle: cancel_in_teardown checked, failed=0")
+# The end of main releases; MPI was never started
+mugrid_add_lifecycle_test(serial 1
+    "serial checked, failed=0.*released resource mpi_usable=0.*at exit state=torn down trigger=atexit released=resource mpi_initialized=0")
+if(MUGRID_ENABLE_MPI)
+    foreach(NP 1 2)
+        # MPI_Finalize by the application releases, while MPI still works
+        mugrid_add_lifecycle_test(application_owns_mpi ${NP}
+            "released resource mpi_usable=1.*application_owns_mpi checked, failed=0.*at exit state=torn down trigger=MPI_Finalize released=resource mpi_initialized=1 mpi_finalized=1")
+        # The end of main releases, then finalises the MPI muGrid started
+        mugrid_add_lifecycle_test(mugrid_owns_mpi ${NP}
+            "mugrid_owns_mpi checked, failed=0.*released resource mpi_usable=1.*at exit state=torn down trigger=atexit released=resource mpi_initialized=1 mpi_finalized=1")
+        mugrid_add_lifecycle_test(explicit_finalize ${NP}
+            "released resource mpi_usable=1.*explicit_finalize checked, failed=0")
+        # The end of main comes first and releases, while MPI still works;
+        # the static destructor that finalises MPI finds it done
+        mugrid_add_lifecycle_test(finalize_in_static_destructor ${NP}
+            "finalize_in_static_destructor checked, failed=0.*released resource mpi_usable=1.*static destructor state=torn down trigger=atexit released=resource")
+    endforeach()
+    mugrid_add_lifecycle_test(finalize_leaves_foreign_mpi 1
+        "finalize_leaves_foreign_mpi checked, failed=0")
+    mugrid_add_lifecycle_test(thread_level_too_low 1
+        "thread_level_too_low checked, failed=0")
+    mugrid_add_lifecycle_test(thread_level_raised_too_late 1
+        "thread_level_raised_too_late checked, failed=0")
+endif()
+
 # gpu_runtime.hh must refuse a per-thread default stream (#error): the
 # communicator's device exchanges rely on stream 0 being the legacy one.
 # The target is not part of the build; the test builds it and expects

@@ -1703,6 +1703,10 @@ namespace muGrid {
      */
     void close() final;
 
+    //! Whether the file is open: not after close(), and not after the
+    //! Runtime's teardown, which closes the files that are open then
+    bool is_open() const { return this->netcdf_id != -1; }
+
     /**
      * @brief Reads the specified fields from the file.
      *
@@ -2075,6 +2079,9 @@ namespace muGrid {
     void netcdf_file_changes();
 
     int netcdf_id{-1};  // the netcdf ID, -1 is an invalid value
+    //! Registration with the Runtime, which closes the file at teardown
+    //! if it is still open then (0: not registered)
+    std::size_t teardown_token{0};
     NetCDFMode netcdf_mode{
         NetCDFMode::UndefinedMode};   // save the modus of the NetCDF file e.g.
                                       // after ncmu_create it is in define_mode,

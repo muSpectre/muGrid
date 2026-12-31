@@ -35,6 +35,7 @@
 
 #include "fft_engine_base.hh"
 #include "core/exception.hh"
+#include "mpi/mpi_environment.hh"
 
 #ifdef WITH_MPI
 #include <mpi.h>
@@ -46,10 +47,7 @@ FFTEngineBase::~FFTEngineBase() {
 #ifdef WITH_MPI
   // Free the MPI_Comm_split-created subcommunicators (unless MPI has
   // already been shut down, in which case the handles are gone anyway).
-  int initialized{0}, finalized{0};
-  MPI_Initialized(&initialized);
-  MPI_Finalized(&finalized);
-  if (initialized && !finalized) {
+  if (mpi_usable()) {
     for (MPI_Comm * handle :
          {&this->row_mpi_comm_handle, &this->col_mpi_comm_handle}) {
       if (*handle != MPI_COMM_NULL) {

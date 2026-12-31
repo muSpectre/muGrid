@@ -35,6 +35,7 @@
  */
 
 #include "core/exception.hh"
+#include "core/runtime.hh"
 #include "core/version.hh"
 #include "grid/iterators.hh"
 #include "core/units.hh"
@@ -198,8 +199,12 @@ namespace muGrid {
   FileIONetCDF::~FileIONetCDF() {
     if (this->netcdf_id != -1) {
       // A parallel file is closed through MPI; once MPI has been finalised
-      // (at interpreter exit, say, where objects outlive the atexit hooks)
-      // that would abort, so the handle is left to the OS instead.
+      // that would abort, so the handle is left to the OS instead. This is
+      // the exception: a file that is open when MPI is about to go is
+      // closed by the Runtime's teardown (see open()), and is then no
+      // longer open here.
+      Runtime::get().cancel(this->teardown_token);
+      this->teardown_token = 0;
       if (mpi_finalized()) {
         return;
       }
@@ -572,6 +577,19 @@ namespace muGrid {
     // reliance upon this feature.
     nc_set_fill(this->netcdf_id, NC_NOFILL, nullptr);
 #endif  // not WITH_MPI
+
+    // A file that is still open when MPI is finalised, or when the process
+    // ends with this object alive (Python does not destroy every object at
+    // exit), would lose what the NetCDF library has not written yet: the
+    // header with the number of frames, and with PnetCDF buffered data. The
+    // Runtime closes it then.
+    this->teardown_token = Runtime::get().on_teardown(
+        "NetCDF file '" + this->file_name + "'", [this]() {
+          this->teardown_token = 0;
+          if (this->netcdf_id != -1) {
+            this->close();
+          }
+        });
   }
 
   /* ---------------------------------------------------------------------- */
@@ -597,6 +615,13 @@ namespace muGrid {
 
   /* ---------------------------------------------------------------------- */
   void FileIONetCDF::close() {
+    Runtime::get().cancel(this->teardown_token);
+    this->teardown_token = 0;
+    if (this->netcdf_id == -1) {
+      // Closed already, by the caller or by the Runtime's teardown
+      return;
+    }
+
     // write possibly not written global attributes if 'write()' was not called
     // even once
     this->define_global_attributes_save_call();

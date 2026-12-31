@@ -36,6 +36,7 @@
 #include "bind_py_declarations.hh"
 
 #include "array_exchange.hh"
+#include "core/runtime.hh"
 
 #include "memory/gpu_runtime.hh"
 #include "mpi/communicator.hh"
@@ -381,6 +382,11 @@ namespace {
 }  // namespace
 
 void add_communicator(py::module & mod) {
+  // The binding releases the GIL around MPI calls, which may then come from
+  // any Python thread, one at a time (mpi_call_mutex): MPI has to allow that
+  muGrid::Runtime::get().require_thread_level(
+      muGrid::Runtime::ThreadLevel::Serialized);
+
   // Starting and stopping MPI (mpi/mpi_environment.hh). muGrid starts MPI
   // only when Communicator.world() asks for it and stops it at interpreter
   // exit only if it started it; see muGrid/__init__.py.
@@ -397,10 +403,54 @@ void add_communicator(py::module & mod) {
         muGrid::finalize_mpi(force);
       },
       "force"_a = false,
-      "Finalise MPI if muGrid initialised it (with force, whoever did). "
-      "Owned communicators and open parallel files are left to the OS "
-      "afterwards. Registered at interpreter exit unless "
-      "MUGRID_MPI_FINALIZE=0.");
+      "Finalise MPI if muGrid initialised it (with force, whoever did), "
+      "after closing the files that are still open. Owned communicators "
+      "are left to the OS afterwards. Does nothing if it is not going to "
+      "finalise MPI.");
+  // The Runtime (core/runtime.hh): who releases what, in which order, when
+  // MPI or the process ends
+  mod.def(
+      "runtime_state",
+      []() { return muGrid::to_string(muGrid::Runtime::get().get_state()); },
+      "State of muGrid's runtime: 'not started', 'running' or 'torn down'.");
+  mod.def(
+      "runtime_shutdown",
+      [](bool finalize) {
+        py::gil_scoped_release release{};
+        muGrid::Runtime::get().teardown("python");
+        if (finalize) {
+          muGrid::finalize_mpi(false);
+        }
+      },
+      "finalize_mpi"_a = true,
+      "Tear the runtime down (close the files that are still open) and, "
+      "unless finalize_mpi is false, finalise MPI if muGrid started it. "
+      "What the module does at interpreter exit.");
+  mod.def(
+      "runtime_teardown_trigger",
+      []() { return muGrid::Runtime::get().get_teardown_trigger(); },
+      "Who tore the runtime down: 'MPI_Finalize' (whoever called it), "
+      "'python' (interpreter exit), 'finalize_mpi', 'atexit' or "
+      "'explicit'; empty while it is not torn down.");
+  mod.def(
+      "runtime_teardown_errors",
+      []() { return muGrid::Runtime::get().get_teardown_errors(); },
+      "What went wrong while releasing resources at teardown.");
+  mod.def(
+      "runtime_nb_registered",
+      []() { return muGrid::Runtime::get().get_nb_registered(); },
+      "Number of resources the runtime will release at teardown.");
+  mod.def(
+      "runtime_attached_to_mpi",
+      []() { return muGrid::Runtime::get().is_attached_to_mpi(); },
+      "Whether the runtime's teardown is hooked into MPI_Finalize.");
+  mod.def(
+      "runtime_required_thread_level",
+      []() {
+        return muGrid::to_string(
+            muGrid::Runtime::get().get_required_thread_level());
+      },
+      "The MPI thread level muGrid needs.");
   mod.def("mpi_thread_level", &muGrid::mpi_thread_level,
           "The thread level MPI granted: 'single', 'funneled', 'serialized' "
           "or 'multiple'; 'none' while MPI is not running.");
