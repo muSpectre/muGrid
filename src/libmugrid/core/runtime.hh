@@ -99,7 +99,9 @@ namespace muGrid {
                           std::function<void()> release);
 
         //! Forget a callback (its resource was released in the ordinary
-        //! way). Unknown tokens and 0 are ignored.
+        //! way). Unknown tokens and 0 are ignored. If teardown is running
+        //! the callback on another thread, returns when it is through, so
+        //! that what the callback uses can be freed afterwards.
         void cancel(Token token);
 
         //! Number of callbacks waiting for teardown

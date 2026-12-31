@@ -46,6 +46,8 @@
 #include "io/file_io_netcdf.hh"
 #include "mpi/mpi_environment.hh"
 
+#include <mutex>
+
 #include <algorithm>
 #include <cstdint>
 
@@ -197,14 +199,16 @@ namespace muGrid {
 
   /* ---------------------------------------------------------------------- */
   FileIONetCDF::~FileIONetCDF() {
+    // First, and whatever the state: if teardown is closing this file on
+    // another thread right now, this waits until it is through
+    Runtime::get().cancel(this->teardown_token);
+    this->teardown_token = 0;
     if (this->netcdf_id != -1) {
       // A parallel file is closed through MPI; once MPI has been finalised
       // that would abort, so the handle is left to the OS instead. This is
       // the exception: a file that is open when MPI is about to go is
       // closed by the Runtime's teardown (see open()), and is then no
       // longer open here.
-      Runtime::get().cancel(this->teardown_token);
-      this->teardown_token = 0;
       if (mpi_finalized()) {
         return;
       }
@@ -585,7 +589,11 @@ namespace muGrid {
     // Runtime closes it then.
     this->teardown_token = Runtime::get().on_teardown(
         "NetCDF file '" + this->file_name + "'", [this]() {
-          this->teardown_token = 0;
+#ifdef WITH_MPI
+          // PnetCDF calls MPI: one caller at a time, also while another
+          // thread is in a collective
+          std::lock_guard<std::mutex> lock{mpi_call_mutex()};
+#endif
           if (this->netcdf_id != -1) {
             this->close();
           }
@@ -615,8 +623,6 @@ namespace muGrid {
 
   /* ---------------------------------------------------------------------- */
   void FileIONetCDF::close() {
-    Runtime::get().cancel(this->teardown_token);
-    this->teardown_token = 0;
     if (this->netcdf_id == -1) {
       // Closed already, by the caller or by the Runtime's teardown
       return;
@@ -639,6 +645,11 @@ namespace muGrid {
     this->netcdf_id = -1;  // set netcdf_id to invalid value.
     this->netcdf_mode =
         NetCDFMode::UndefinedMode;  // set netcdf_mode to invalid value.
+
+    // Only now: a file that could not be closed stays registered, so that
+    // teardown tries again before MPI goes
+    Runtime::get().cancel(this->teardown_token);
+    this->teardown_token = 0;
   }
 
   /* ---------------------------------------------------------------------- */

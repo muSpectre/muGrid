@@ -44,10 +44,12 @@
 #endif
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdlib>
 #include <exception>
 #include <mutex>
 #include <sstream>
+#include <thread>
 #include <utility>
 
 namespace muGrid {
@@ -69,6 +71,12 @@ namespace muGrid {
         //! Read without the lock on the fast path of attach_mpi()
         std::atomic<bool> attached{false};
         bool exit_handler_registered{false};
+        //! Teardown in progress: who runs it, which callback is running,
+        //! and whether all have run. Other threads wait on `progress`.
+        std::condition_variable progress{};
+        std::thread::id teardown_thread{};
+        Token running{0};
+        bool teardown_done{false};
     };
 
     Runtime & Runtime::get() {
@@ -155,6 +163,9 @@ namespace muGrid {
 
     Runtime::Token Runtime::on_teardown(const std::string & what,
                                         std::function<void()> release) {
+        // A resource registered while somebody else's MPI runs is released
+        // at its MPI_Finalize also if no communicator was ever made
+        this->attach_mpi();
         auto & impl{this->impl()};
         std::lock_guard<std::mutex> lock{impl.mutex};
         if (impl.state == State::TornDown) {
@@ -171,13 +182,25 @@ namespace muGrid {
             return;
         }
         auto & impl{this->impl()};
-        std::lock_guard<std::mutex> lock{impl.mutex};
+        // Destroyed after the lock is released: what the callback captured
+        // may itself cancel a token when it goes
+        Impl::Entry cancelled{};
+        std::unique_lock<std::mutex> lock{impl.mutex};
         for (auto entry{impl.entries.begin()}; entry != impl.entries.end();
              ++entry) {
             if (entry->token == token) {
+                cancelled = std::move(*entry);
                 impl.entries.erase(entry);
                 return;
             }
+        }
+        // Not waiting: teardown took it. If another thread is running it
+        // right now, wait until it is through, so that the caller can free
+        // what the callback uses. (The callback itself may cancel its own
+        // token.)
+        if (impl.teardown_thread != std::this_thread::get_id()) {
+            impl.progress.wait(
+                lock, [&impl, token]() { return impl.running != token; });
         }
     }
 
@@ -189,13 +212,21 @@ namespace muGrid {
     void Runtime::teardown(const std::string & trigger) noexcept {
         auto & impl{this->impl()};
         {
-            std::lock_guard<std::mutex> lock{impl.mutex};
+            std::unique_lock<std::mutex> lock{impl.mutex};
             if (impl.state == State::TornDown) {
+                // A callback that tears down returns at once; another
+                // thread returns when everything is released, since it may
+                // go on to finalise MPI
+                if (impl.teardown_thread != std::this_thread::get_id()) {
+                    impl.progress.wait(
+                        lock, [&impl]() { return impl.teardown_done; });
+                }
                 return;
             }
             // First, so that a callback that registers or tears down finds
             // the runtime gone and does nothing
             impl.state = State::TornDown;
+            impl.teardown_thread = std::this_thread::get_id();
             try {
                 impl.trigger = trigger;
             } catch (...) {  // NOLINT: the trigger is informational
@@ -205,11 +236,16 @@ namespace muGrid {
             Impl::Entry entry{};
             {
                 std::lock_guard<std::mutex> lock{impl.mutex};
+                impl.running = 0;
                 if (impl.entries.empty()) {
+                    impl.teardown_done = true;
+                    impl.progress.notify_all();
                     break;
                 }
                 entry = std::move(impl.entries.back());
                 impl.entries.pop_back();
+                impl.running = entry.token;
+                impl.progress.notify_all();
             }
             // Without the lock: a callback may cancel other tokens
             std::string message{};

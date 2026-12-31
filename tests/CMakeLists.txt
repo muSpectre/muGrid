@@ -108,7 +108,8 @@ set_tests_properties(mugrid_fft_no_nd_test_suite PROPERTIES
 # the tests match that, since what happens after main cannot change the exit
 # code.
 add_executable(mugrid_lifecycle_cxx lifecycle_cxx.cc)
-target_link_libraries(mugrid_lifecycle_cxx PRIVATE muGrid)
+find_package(Threads REQUIRED)
+target_link_libraries(mugrid_lifecycle_cxx PRIVATE muGrid Threads::Threads)
 target_include_directories(mugrid_lifecycle_cxx PRIVATE
     ${CMAKE_SOURCE_DIR}/src/libmugrid
     ${CMAKE_SOURCE_DIR}/src
@@ -135,6 +136,10 @@ endfunction()
 mugrid_add_lifecycle_test(callbacks 1 "lifecycle: callbacks checked, failed=0")
 mugrid_add_lifecycle_test(cancel_in_teardown 1
     "lifecycle: cancel_in_teardown checked, failed=0")
+mugrid_add_lifecycle_test(cancel_destroys_owner 1
+    "lifecycle: cancel_destroys_owner checked, failed=0")
+mugrid_add_lifecycle_test(concurrent_teardown 1
+    "lifecycle: concurrent_teardown checked, failed=0")
 # The end of main releases; MPI was never started
 mugrid_add_lifecycle_test(serial 1
     "serial checked, failed=0.*released resource mpi_usable=0.*at exit state=torn down trigger=atexit released=resource mpi_initialized=0")
@@ -143,6 +148,8 @@ if(MUGRID_ENABLE_MPI)
         # MPI_Finalize by the application releases, while MPI still works
         mugrid_add_lifecycle_test(application_owns_mpi ${NP}
             "released resource mpi_usable=1.*application_owns_mpi checked, failed=0.*at exit state=torn down trigger=MPI_Finalize released=resource mpi_initialized=1 mpi_finalized=1")
+        mugrid_add_lifecycle_test(register_without_communicator ${NP}
+            "released resource mpi_usable=1.*register_without_communicator checked, failed=0.*at exit state=torn down trigger=MPI_Finalize released=resource")
         # The end of main releases, then finalises the MPI muGrid started
         mugrid_add_lifecycle_test(mugrid_owns_mpi ${NP}
             "mugrid_owns_mpi checked, failed=0.*released resource mpi_usable=1.*at exit state=torn down trigger=atexit released=resource mpi_initialized=1 mpi_finalized=1")

@@ -47,10 +47,14 @@
 #include <mpi.h>
 #endif
 
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 using muGrid::Runtime;
@@ -331,17 +335,97 @@ namespace {
 
 }  // namespace
 
+namespace {
+
+    //! Cancels its registration when it goes, as an open file does
+    struct Owner {
+        Runtime::Token token{0};
+        ~Owner() { Runtime::get().cancel(this->token); }
+    };
+
+    /* ------------------------------------------------------------------ */
+    //! Cancelling a callback that holds the last reference to an object
+    //! that cancels in its destructor
+    void cancel_destroys_owner() {
+        auto & runtime{Runtime::get()};
+        Runtime::Token token{0};
+        {
+            auto owner{std::make_shared<Owner>()};
+            owner->token = runtime.on_teardown("other", []() {});
+            token = runtime.on_teardown("owner", [owner]() {});
+        }
+        check(runtime.get_nb_registered() == 2, "two registered");
+        runtime.cancel(token);  // would not return if it deadlocked
+        check(runtime.get_nb_registered() == 0, "both gone");
+    }
+
+    /* ------------------------------------------------------------------ */
+    //! Teardown and cancel on a second thread wait for a callback that is
+    //! running on the first
+    void concurrent_teardown() {
+        auto & runtime{Runtime::get()};
+        std::atomic<bool> started{false}, finished{false};
+        std::atomic<int> nb_run{0};
+        runtime.on_teardown("first registered, runs last",
+                            [&nb_run]() { ++nb_run; });
+        const auto slow{runtime.on_teardown("slow", [&]() {
+            started = true;
+            // From the thread that tears down: returns at once
+            Runtime::get().teardown("nested");
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            ++nb_run;
+            finished = true;
+        })};
+        std::thread first{[]() { Runtime::get().teardown("explicit"); }};
+        while (!started) {
+            std::this_thread::yield();
+        }
+        std::thread canceller{[&]() {
+            Runtime::get().cancel(slow);
+            check(finished, "cancel returned after the callback");
+        }};
+        runtime.teardown("second");
+        check(finished && nb_run == 2,
+              "second teardown returned after all callbacks");
+        check(runtime.get_teardown_trigger() == "explicit", "first trigger");
+        first.join();
+        canceller.join();
+        check(runtime.get_teardown_errors().empty(), "no errors");
+    }
+
+#ifdef WITH_MPI
+    /* ------------------------------------------------------------------ */
+    //! A resource registered under the application's MPI, without any
+    //! muGrid communicator, is released at its MPI_Finalize
+    void register_without_communicator() {
+        std::atexit(&report_at_exit);
+        MPI_Init(nullptr, nullptr);
+        release_named("resource");
+        check(Runtime::get().is_attached_to_mpi(), "attached by registering");
+        MPI_Finalize();
+        check(joined() == "resource", "released at MPI_Finalize");
+    }
+#endif  // WITH_MPI
+
+}  // namespace
+
 int main(int argc, char * argv[]) {
     const std::string mode{argc > 1 ? argv[1] : ""};
     if (mode == "callbacks") {
         callbacks();
     } else if (mode == "cancel_in_teardown") {
         cancel_in_teardown();
+    } else if (mode == "cancel_destroys_owner") {
+        cancel_destroys_owner();
+    } else if (mode == "concurrent_teardown") {
+        concurrent_teardown();
     } else if (mode == "serial") {
         serial();
 #ifdef WITH_MPI
     } else if (mode == "application_owns_mpi") {
         application_owns_mpi();
+    } else if (mode == "register_without_communicator") {
+        register_without_communicator();
     } else if (mode == "mugrid_owns_mpi") {
         mugrid_owns_mpi();
     } else if (mode == "explicit_finalize") {
