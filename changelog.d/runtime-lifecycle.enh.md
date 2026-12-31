@@ -1,5 +1,2 @@
-A `Runtime` (`core/runtime.hh`) owns the order in which process-wide resources are released: at the
-start of `MPI_Finalize`, whoever calls it (through an attribute on `MPI_COMM_SELF`), at interpreter
-exit, or at the end of `main` of a C++ program, whichever comes first. NetCDF files that are still open
-then are closed, also if their objects are still alive (`FileIONetCDF.is_open`, `muGrid.runtime_state()`).
-A C++ program that let µGrid start MPI no longer has to call `finalize_mpi()`
+Open NetCDF files are closed before MPI shuts down, whoever finalizes it and in whichever order Python,
+mpi4py and muGrid exit; C++ programs that let muGrid start MPI need not finalize it themselves
