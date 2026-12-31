@@ -475,6 +475,15 @@ if(MUGRID_EIGEN_FROM_FETCHCONTENT)
     set(MUGRID_BUILD_EIGEN "${MUGRID_EIGEN_FETCH_VERSION}")
 endif()
 
+# What changes the generated code besides compiler and build type. Benchmark
+# results are replayed from a cache only for a build that agrees here, so an
+# instrumented build never passes for a plain one.
+set(MUGRID_BUILD_OPTIONS
+    "CXXFLAGS=${CMAKE_CXX_FLAGS}; coverage=${MUGRID_ENABLE_COVERAGE}")
+# The value becomes a C++ string literal
+string(REPLACE "\\" "\\\\" MUGRID_BUILD_OPTIONS "${MUGRID_BUILD_OPTIONS}")
+string(REPLACE "\"" "\\\"" MUGRID_BUILD_OPTIONS "${MUGRID_BUILD_OPTIONS}")
+
 add_subdirectory(src)
 
 if(MUGRID_ENABLE_PYTHON)

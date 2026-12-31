@@ -5,9 +5,12 @@ before those columns existed stay readable.
 """
 
 import csv
+import errno
 import json
 import multiprocessing
 import os
+import re
+import stat
 import subprocess
 import sys
 import types
@@ -33,7 +36,8 @@ BUILD = {"compiler": "GNU 13.3.0", "build_type": "Release",
          "libraries": "Eigen 5.0.1; NumPy 2.3.0", "nodes": 2}
 PROV = {"timestamp": "2026-12-31T00:00:00", "version": "1.7.2",
         "commit": "abcdef0", "dirty": 0, "cpu": "some CPU (8 logical cores)",
-        "gpu": "none", **BUILD}
+        "gpu": "none", **BUILD,
+        "build_id": "1.7.2 | CXXFLAGS=; coverage=OFF"}
 POINT = {"benchmark": "homogenization", "study": "time_vs_size",
          "label": "cpu1", "device": "cpu", "nranks": 1, "dim": 3, "n": 16,
          "precision": "double", "maxiter": 10}
@@ -45,7 +49,7 @@ POINT = {"benchmark": "homogenization", "study": "time_vs_size",
 def test_build_info_names_the_build():
     info = muGrid.build_info()
     assert set(info) == {"version", "compiler", "build_type", "gpu_runtime",
-                         "eigen", "mpi", "netcdf"}
+                         "eigen", "options", "mpi", "netcdf"}
     assert all(isinstance(value, str) for value in info.values())
     assert info["version"] == muGrid.__version__
     # CMake always knows the compiler: "<identification> <version>"
@@ -73,7 +77,10 @@ def test_build_metadata_is_that_of_this_build(monkeypatch):
     monkeypatch.delenv("SLURM_NNODES", raising=False)
     meta = db.build_metadata()
     info = muGrid.build_info()
-    assert list(meta) == db.BUILD_FIELDS
+    assert list(meta) == db.BUILD_FIELDS + ["build_id"]
+    # What identifies the loaded muGrid to the cache of data points
+    assert meta["build_id"] == f"{info['version']} | {info['options']}"
+    assert info["options"].startswith("CXXFLAGS=")
     assert meta["compiler"] == info["compiler"]
     assert meta["build_type"] == info["build_type"]
     assert meta["mpi"] == (info["mpi"] or "none")
@@ -95,7 +102,8 @@ def test_build_metadata_is_blank_if_mugrid_cannot_be_asked(monkeypatch):
     monkeypatch.delenv("SLURM_JOB_NUM_NODES", raising=False)
     monkeypatch.delenv("SLURM_NNODES", raising=False)
     meta = db.build_metadata()
-    assert meta == {**{key: "" for key in db.BUILD_FIELDS}, "nodes": 1}
+    assert meta == {**{key: "" for key in db.BUILD_FIELDS}, "nodes": 1,
+                    "build_id": ""}
 
 
 def test_unknown_build_is_reported_with_its_reason(monkeypatch, capsys):
@@ -108,7 +116,10 @@ def test_unknown_build_is_reported_with_its_reason(monkeypatch, capsys):
 
 def test_run_provenance_has_every_provenance_field():
     prov = db.run_provenance(timestamp="2026-12-31T00:00:00")
-    assert set(prov) == set(db.PROVENANCE_FIELDS)
+    # ... and the identity of the build, which goes to the cache of data
+    # points and not into a column
+    assert set(prov) == set(db.PROVENANCE_FIELDS) | {"build_id"}
+    assert "build_id" not in db.FIELDS
     assert set(db.PROVENANCE_FIELDS) <= set(db.FIELDS)
 
 
@@ -224,6 +235,86 @@ def _libraries(monkeypatch, tmp_path, providers, versions):
     return db.build_metadata()["libraries"]
 
 
+def test_migration_keeps_the_permissions_of_the_database(tmp_path):
+    """Who may read and write the results does not depend on the umask of
+    the job that happens to migrate them"""
+    if sys.platform == "win32":
+        pytest.skip("no permission bits to keep")
+    path = str(tmp_path / "results.csv")
+    with open(path, "w", newline="") as fh:
+        fh.write("timestamp,benchmark,secs\n2026-01-01T00:00:00,old,1.5\n")
+    os.chmod(path, 0o660)
+    old_umask = os.umask(0o022)
+    try:
+        db.append_rows([{**PROV, **POINT, "secs": 2.5}], path)
+    finally:
+        os.umask(old_umask)
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o660
+    assert [r["secs"] for r in db.load(path)] == [1.5, 2.5]
+    assert sorted(os.listdir(tmp_path)) == ["results.csv", "results.csv.lock"]
+
+
+def _fail_flock(monkeypatch, code):
+    fcntl = pytest.importorskip("fcntl")
+
+    def flock(lock_file, operation):
+        if operation == fcntl.LOCK_EX:
+            raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+
+
+def test_writer_stops_if_the_lock_cannot_be_taken(tmp_path, monkeypatch):
+    """Another writer may hold the lock: writing regardless could migrate the
+    file from a stale copy and lose that writer's rows"""
+    path = str(tmp_path / "results.csv")
+    with open(path, "w", newline="") as fh:
+        fh.write("timestamp,benchmark,secs\n2026-01-01T00:00:00,old,1.5\n")
+    _fail_flock(monkeypatch, errno.ENOLCK)
+    with pytest.raises(OSError) as error:
+        db.append_rows([{**PROV, **POINT, "secs": 2.5}], path)
+    assert error.value.errno == errno.ENOLCK
+    with open(path) as fh:
+        assert fh.read().splitlines() == ["timestamp,benchmark,secs",
+                                          "2026-01-01T00:00:00,old,1.5"]
+
+
+def test_writer_runs_unlocked_where_locks_do_not_exist(tmp_path, monkeypatch):
+    path = str(tmp_path / "results.csv")
+    _fail_flock(monkeypatch, errno.ENOTSUP)
+    db.append_rows([{**PROV, **POINT, "secs": 2.5}], path)
+    assert [r["secs"] for r in db.load(path)] == [2.5]
+
+
+def test_appending_results_does_not_make_the_checkout_dirty(
+        tmp_path, monkeypatch):
+    """The database is tracked and every study appends to it. If that made
+    the checkout dirty, the second study of a job could not use the cache."""
+    def git(*args):
+        subprocess.run(["git", *args], cwd=str(tmp_path), check=True,
+                       capture_output=True, env=dict(os.environ))
+
+    try:
+        git("init", "-q")
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("git is not available")
+    database = tmp_path / "benchmarks" / "results.csv"
+    database.parent.mkdir()
+    database.write_text("timestamp\n")
+    (tmp_path / "source.py").write_text("x = 1\n")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@example.org", "commit",
+        "-q", "-m", "initial")
+    monkeypatch.setattr(db, "REPO_ROOT", str(tmp_path))
+    monkeypatch.setattr(db, "DB_PATH", str(database))
+    assert db.git_dirty() == 0
+    database.write_text("timestamp\n2026-12-31T00:00:00\n")
+    assert db.git_dirty() == 0
+    # ... but an edited source still does
+    (tmp_path / "source.py").write_text("x = 2\n")
+    assert db.git_dirty() == 1
+
+
 @pytest.mark.parametrize("providers, expected", [
     # CuPy's distribution is named after its GPU toolkit
     ({"numpy": ["numpy"], "cupy": ["cupy-cuda12x"]},
@@ -286,6 +377,29 @@ def test_build_is_recorded_if_the_libraries_cannot_be_looked_up(
     assert meta["libraries"] == "Eigen 5.0.1"
 
 
+@subprocess_ok
+def test_libraries_are_found_if_the_import_map_cannot_be_built(
+        monkeypatch, tmp_path):
+    """Building the map of imports reads every installed distribution, and
+    one broken installation fails it. The build is recorded all the same,
+    and the libraries are found in the files of their distributions."""
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "sitecustomize.py").write_text(
+        "from importlib import metadata\n"
+        "def broken():\n"
+        "    raise RuntimeError('unreadable installation')\n"
+        "metadata.packages_distributions = broken\n")
+    inherited = os.environ.get("PYTHONPATH")
+    monkeypatch.setenv("PYTHONPATH", str(stub) + (
+        os.pathsep + inherited if inherited else ""))
+    meta = db.build_metadata()
+    assert meta["compiler"] == muGrid.build_info()["compiler"]
+    assert meta["build_id"]
+    import numpy
+    assert f"NumPy {numpy.__version__}" in meta["libraries"].split("; ")
+
+
 # -- the per-point cache --------------------------------------------------- #
 
 
@@ -316,6 +430,10 @@ def test_cache_keeps_the_build_of_the_measurement(tmp_path):
     {"build_type": "Debug"}, {"compiler": "Clang 19.1.0"},
     {"mpi": "MPICH Version: 4.2.0"}, {"gpu_runtime": "CUDA 12.6.85"},
     {"libraries": "Eigen 5.0.1; NumPy 2.4.0"}, {"nodes": 4},
+    # The same commit is checked out, but the muGrid that is installed was
+    # compiled from another revision, or is instrumented
+    {"build_id": "1.7.1 | CXXFLAGS=; coverage=OFF"},
+    {"build_id": "1.7.2 | CXXFLAGS=; coverage=ON"},
 ])
 def test_another_build_of_the_commit_does_not_replay(tmp_path, changed):
     """The caller writes a replayed result into a row with its own build"""
@@ -361,13 +479,44 @@ def test_cache_record_without_build_is_not_taken_for_this_build(tmp_path):
                                          cache_dir=cache)
     assert result == {"secs": 2.5} and not from_cache
 
-    # A muGrid that cannot say how it was built is the one case they match
-    unknown = {**PROV, **{key: "" for key in db.BUILD_FIELDS}}
+
+def test_cache_is_left_alone_if_the_build_is_unknown(tmp_path):
+    """Without the identity of the loaded muGrid nothing says which code a
+    number belongs to: nothing is replayed, and nothing is stored"""
+    cache = str(tmp_path / "cache")
+    unknown = {**PROV, **{key: "" for key in db.BUILD_FIELDS}, "build_id": ""}
     db.cache_store({"fields": POINT, "commit": PROV["commit"],
                     "result": {"secs": 1.5}}, cache)
-    result, from_cache = db.cached_point(POINT, unknown, lambda: None,
+    result, from_cache = db.cached_point(POINT, unknown,
+                                         lambda: {"secs": 2.5},
                                          cache_dir=cache)
-    assert result == {"secs": 1.5} and from_cache
+    assert result == {"secs": 2.5} and not from_cache
+    assert db.cache_load(POINT, PROV["commit"], cache)["result"] == {
+        "secs": 1.5}
+    assert db.cache_rows("homogenization", ["time_vs_size"], unknown,
+                         cache_dir=cache) == []
+
+
+def test_unconverged_solve_is_recorded_without_a_time(tmp_path):
+    """How long a solve took to hit the iteration limit is not a time to
+    solution: the row says that it did not converge, and carries no time"""
+    capped = {"npts": 4096, "iters": 60, "secs": 1.5, "converged": False,
+              "host_mem_gb": 0.25}
+    assert db.result_columns(capped) == {"status": "unconverged",
+                                         "iters": 60}
+    done = {**capped, "converged": True}
+    assert db.result_columns(done) == {
+        "status": "ok", "npts": 4096, "iters": 60, "secs": 1.5,
+        "host_mem_gb": 0.25}
+    # Results cached before convergence was reported are taken as they were
+    assert db.result_columns({"secs": 1.5})["status"] == "ok"
+
+    cache = str(tmp_path / "cache")
+    db.cached_point(POINT, PROV, lambda: capped, cache_dir=cache)
+    (row,) = db.cache_rows("homogenization", ["time_vs_size"], PROV,
+                           cache_dir=cache)
+    assert row["status"] == "unconverged" and row["iters"] == 60
+    assert "secs" not in row
 
 
 # -- the rendered pages ---------------------------------------------------- #
@@ -387,6 +536,18 @@ def test_page_states_the_build_and_flags_runs_without_it():
     assert "TODO" not in new_block
     for label, _key, _field in db.RUN_METADATA:
         assert f"**{label}:** not recorded <!-- TODO" in old_block
+
+
+def test_page_lists_what_differs_between_the_points_of_a_run():
+    """`--aggregate-only` can collect points of jobs on different numbers of
+    nodes into one run: the page must not state the first row's for all"""
+    rows = [{**PROV, **POINT, "nodes": nodes, "n": n}
+            for nodes, n in ((2, 16), (1, 32), (2.0, 64))]
+    (block,) = db.provenance_markdown(rows).split("\n\n")
+    assert ("**Nodes:** 1, 2 (differs between the points of this run)"
+            in block)
+    assert "**Compiler:** GNU 13.3.0 (Release build)" in block
+    assert block.count("differs between") == 1
 
 
 # -- peak memory ----------------------------------------------------------- #
@@ -497,8 +658,75 @@ def test_example_reports_its_peak_memory(tmp_path, example, arguments):
     assert out.returncode == 0, out.stderr[-2000:]
     with open(out_path) as fh:
         results = json.load(fh)["results"]
-    # At least the interpreter with NumPy, at most this machine
-    assert 20e6 < results["peak_host_memory_bytes"] < 1e12
     assert results["peak_device_memory_bytes"] is None
     metrics = db.memory_metrics(results)
+    if sys.platform == "win32":
+        # No resident set size there: the example says so and writes the rest
+        assert results["peak_host_memory_bytes"] is None
+        assert metrics == {}
+        return
+    # At least the interpreter with NumPy, at most this machine
+    assert 20e6 < results["peak_host_memory_bytes"] < 1e12
     assert set(metrics) == {"host_mem_gb"}
+
+
+@subprocess_ok
+@pytest.mark.parametrize("maxiter, converged", [(2, False), (500, True)])
+def test_example_reports_whether_it_converged(tmp_path, maxiter, converged):
+    pytest.importorskip("muTimer")
+    out_path = str(tmp_path / "result.json")
+    out = subprocess.run(
+        [sys.executable, os.path.join(EXAMPLES, "homogenization.py"),
+         "-n", "8,8,8", "-k", "fused", "-i", str(maxiter), "-d", "cpu",
+         "--json-out", out_path],
+        capture_output=True, text=True, timeout=600, env=dict(os.environ),
+        cwd=str(tmp_path),
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    with open(out_path) as fh:
+        assert json.load(fh)["results"]["converged"] is converged
+
+
+def test_tables_flag_unconverged_solves():
+    pytest.importorskip("matplotlib")
+    pytest.importorskip("muTimer")
+    import benchmark_homogenization_preconditioner as driver
+
+    rows = [
+        {"study": "iterations", "label": P, "n": 16, "precision": "double",
+         **columns}
+        for P, columns in (
+            ("none", db.result_columns({"iters": 20000, "secs": 9.0,
+                                        "converged": False})),
+            ("reference", db.result_columns({"iters": 96, "secs": 0.5,
+                                             "converged": True})))]
+    table = driver.iteration_table([16], driver.iters_from_rows(rows), 3)
+    by_name = {line.split("|")[1].strip(): line.split("|")[2].strip()
+               for line in table.splitlines()[2:]}
+    assert by_name[driver.PRECOND_NAME["none"]] == "n.c."
+    assert by_name[driver.PRECOND_NAME["reference"]] == "96"
+    # No speedup over a solve that has no time
+    assert not any("speedup" in name for name in by_name)
+    assert driver._cell({16: rows[0]}, 16) == "n.c."
+    assert driver._cell({16: rows[1]}, 16) == "0.5"
+
+
+# -- the job scripts ------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("script", ["job_scaling_multigrid_double.sh",
+                                    "job_scaling_multigrid_single.sh"])
+def test_multigrid_jobs_split_every_grid_into_usable_subdomains(script):
+    """The multigrid needs an even number of at least 4 grid points per axis
+    on every rank, for every size the job sweeps"""
+    with open(os.path.join(EXAMPLES, "..", "benchmarks", script)) as fh:
+        text = fh.read()
+    sizes = [int(n) for n in
+             re.search(r'^SIZES="([^"]+)"', text, re.M).group(1).split()]
+    nb_ranks = int(re.search(r"^MPI_CPU_RANKS=(\d+)", text, re.M).group(1))
+    split = muGrid.suggest_subdivisions(3, nb_ranks)
+    assert len(sizes) > 1
+    for n in sizes:
+        for parts in split:
+            assert n % parts == 0, (n, split)
+            assert n // parts >= 4 and (n // parts) % 2 == 0, (n, split)

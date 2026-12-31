@@ -1310,6 +1310,7 @@ if not args.quiet:
     parprint("=" * 60, comm=comm)
 
 total_iterations = 0
+all_converged = True
 
 with timer("total_solve"):
     for case_idx, (i, j) in enumerate(strain_cases):
@@ -1361,6 +1362,7 @@ with timer("total_solve"):
                 raise
 
         total_iterations += iteration_count[0]
+        all_converged = all_converged and converged
 
         if not args.quiet:
             if converged:
@@ -1541,6 +1543,9 @@ if args.json or args.json_out:
         },
         "results": {
             "total_cg_iterations": int(total_iterations),
+            # False if a load case stopped at the iteration limit: the times
+            # below are then not those of a solve
+            "converged": bool(all_converged),
             "stiffness_calls": int(nb_stiffness_calls),
             "total_time_seconds": float(elapsed_time),
             "apply_stiffness_time_seconds": float(apply_stiffness_time),

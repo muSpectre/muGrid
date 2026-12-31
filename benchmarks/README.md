@@ -125,9 +125,11 @@ git add benchmarks/results.csv docs/benchmark*.md docs/benchmark*.png
 
 A page shows the latest run of each study, so the multigrid jobs measure the
 reference preconditioner in the same run: after them, the page compares the
-two. They use 64 MPI ranks on the CPU where the other jobs use 92: the
+two. They use 16 MPI ranks on the CPU where the other jobs use 92: the
 multigrid needs an even number of at least 4 grid points per axis on every
-rank, which the 23 × 2 × 2 split of 92 ranks never gives.
+rank. The 2 × 2 × 23 split of 92 ranks never gives that, and the 2 × 2 × 16
+split of 64 ranks only from 64³ on; the 2 × 2 × 4 split of 16 ranks does for
+every size of the sweep.
 
 The job scripts only collect data (they pass `--collect-only`, `--precision`, and
 `--jobs`; the drivers can also restrict to a single `--studies` value). To

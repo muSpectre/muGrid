@@ -29,12 +29,13 @@
 #    the reference preconditioner runs a forward/inverse FFT pair, so the two
 #    exercise different communication paths.
 #
-# 64 ranks and not the 92 of the other jobs: the multigrid needs an even
-# number of at least 4 grid points per axis on every rank. MPI splits 92
-# ranks into 23 x 2 x 2, which no grid size below satisfies, and 64 into
-# 4 x 4 x 4, which all of them do. Both preconditioners run on the 64, so
-# that their times compare; the reference points of the 92-rank job are
-# therefore not reused.
+# 16 ranks and not the 92 of the other jobs: the multigrid needs an even
+# number of at least 4 grid points per axis on every rank. muGrid splits 92
+# ranks into 2 x 2 x 23, which no grid size below satisfies, and 64 into
+# 2 x 2 x 16, which the sizes below 64 do not; 16 ranks are split into
+# 2 x 2 x 4, which all sizes satisfy (tests/python_benchmark_db_tests.py
+# checks this). Both preconditioners run on the 16, so that their times
+# compare; the reference points of the 92-rank job are therefore not reused.
 #
 # The timed solves run to convergence: their iteration limit of 100 per load
 # case is far above the counts of study 1, where the preconditioned solves
@@ -56,7 +57,7 @@ source "$HOME/Software/muGrid/benchmarks/_env.sh"
 
 SIZES="16 24 32 48 64 96 128 192 256 384 512 768 1024 1536 2048"
 MAX_SIZE=2048        # cap for the MPI-CPU and GPU configs
-MPI_CPU_RANKS=64     # 4 x 4 x 4, see above
+MPI_CPU_RANKS=16     # 2 x 2 x 4, see above
 CPU1_MAX_SIZE=128    # cap for the single CPU core (hopeless beyond this)
 
 echo "=== Multigrid: CG iteration count, fp32 ==="

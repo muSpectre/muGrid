@@ -1021,6 +1021,7 @@ Returns how the library was built, as a dict of strings:
 | `build_type` | CMake build type, e.g. `Release`. |
 | `gpu_runtime` | GPU toolkit and its version, e.g. `CUDA 12.6.85`; empty without GPU support. |
 | `eigen` | Version of Eigen. |
+| `options` | What else changes the generated code: the C++ flags given to CMake and whether the build is instrumented for coverage. |
 | `mpi` | MPI library, e.g. `Open MPI v4.1.6`; empty without MPI. |
 | `netcdf` | NetCDF backend and version; empty without NetCDF. |
 

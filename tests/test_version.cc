@@ -49,9 +49,9 @@ namespace muGrid {
   //! missing would silently leave a column of the database blank.
   TEST_CASE("build_info_keys") {
     const auto info{version::build_info()};
-    CHECK_EQ(info.size(), 4);
+    CHECK_EQ(info.size(), 5);
     for (const char * key :
-         {"compiler", "build_type", "gpu_runtime", "eigen"}) {
+         {"compiler", "build_type", "gpu_runtime", "eigen", "options"}) {
       CAPTURE(key);
       CHECK_EQ(info.count(key), 1);
     }
@@ -65,6 +65,13 @@ namespace muGrid {
     CHECK_GT(space, 0);
     REQUIRE_LT(space + 1, compiler.size());
     CHECK(std::isdigit(static_cast<unsigned char>(compiler[space + 1])));
+  }
+
+  //! The options tell an instrumented build from a plain one
+  TEST_CASE("build_info_options_name_flags_and_coverage") {
+    const std::string options{version::build_info().at("options")};
+    CHECK_EQ(options.rfind("CXXFLAGS=", 0), 0);
+    CHECK_NE(options.find("; coverage="), std::string::npos);
   }
 
   //! A GPU toolkit is named exactly by the builds that use one

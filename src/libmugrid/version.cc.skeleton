@@ -48,6 +48,7 @@ namespace muGrid {
     constexpr char build_type_name[]{MUGRID_BUILD_CONFIG};
     constexpr char build_gpu_runtime[]{"@MUGRID_BUILD_GPU_RUNTIME@"};
     constexpr char build_eigen[]{"@MUGRID_BUILD_EIGEN@"};
+    constexpr char build_options[]{"@MUGRID_BUILD_OPTIONS@"};
 
     //------------------------------------------------------------------------//
     std::string info() {
@@ -76,7 +77,8 @@ namespace muGrid {
       return {{"compiler", build_compiler},
               {"build_type", build_type_name},
               {"gpu_runtime", build_gpu_runtime},
-              {"eigen", build_eigen}};
+              {"eigen", build_eigen},
+              {"options", build_options}};
     }
 
   }  // namespace version

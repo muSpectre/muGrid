@@ -48,13 +48,16 @@ Unused columns for a given row are left blank.
 import contextlib
 import csv
 import datetime
+import errno
 import hashlib
 import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
@@ -72,7 +75,8 @@ FIELDS = [
     # results
     "iters", "secs", "gbps", "E",
     # status: blank/"ok" for a normal point, "oom" for a run that ran out of
-    # memory (recorded so the tables can flag it; left out of the plots)
+    # memory, "unconverged" for a solve that stopped at the iteration limit
+    # (recorded so the tables can flag them; left out of the plots)
     "status",
     # preconditioner setup time (s) and the preconditioner's own precision
     # when it differs from the solver's (blank: the solver's)
@@ -117,7 +121,15 @@ def git_commit():
 
 
 def git_dirty():
-    return 1 if _git("status", "--porcelain") else 0
+    """1 if the checkout differs from its commit, else 0.
+
+    The results database is left out: it is tracked and the benchmarks append
+    to it, so the first study of a job would otherwise make the checkout
+    dirty, and no later one could read or write the cache of data points.
+    """
+    database = os.path.relpath(DB_PATH, REPO_ROOT).replace(os.sep, "/")
+    return 1 if _git("status", "--porcelain", "--", ".",
+                     f":(exclude){database}") else 0
 
 
 def detect_cpu():
@@ -230,7 +242,12 @@ if info.get("eigen"):
 # CuPy's is named after its GPU toolkit (cupy-cuda12x, cupy-rocm-5-0, ...),
 # and other distributions merely start with "cupy" (cupy-xarray). Left out
 # if no distribution provides it, or more than one.
-providers = metadata.packages_distributions()
+try:
+    providers = metadata.packages_distributions()
+except Exception:
+    # One unreadable installation must not cost the record of the build:
+    # the libraries are then looked for in the files of each distribution
+    providers = {}
 
 
 def providers_of(module):
@@ -288,6 +305,7 @@ def build_metadata():
     """
     meta = {key: "" for key in BUILD_FIELDS}
     meta["nodes"] = job_nodes()
+    meta["build_id"] = ""
     try:
         out = subprocess.run([sys.executable, "-c", _BUILD_QUERY],
                              capture_output=True, text=True, timeout=300)
@@ -305,6 +323,8 @@ def build_metadata():
             meta["mpi"] = info.get("mpi") or "none"
             meta["gpu_runtime"] = info.get("gpu_runtime") or "none"
             meta["libraries"] = info.get("libraries", "")
+            if info.get("version") and "options" in info:
+                meta["build_id"] = f"{info['version']} | {info['options']}"
             return meta
     _warn_build_unknown((out.stderr.strip().splitlines() or ["no output"])[-1])
     return meta
@@ -539,14 +559,28 @@ def provenance_markdown(rows, study_titles=None):
         lines.append(f"    - **CPU:** {r0.get('cpu') or 'not recorded'}")
         lines.append(f"    - **GPU:** {r0.get('gpu') or 'not recorded'}")
         for label, key, field in RUN_METADATA:
-            value = r0.get(key)
-            if value in (None, ""):
+            # One run can hold points of several jobs (`--aggregate-only`
+            # collects what the cache has): what differs between them is
+            # listed, not taken from the first row
+            values = []
+            for r in rr:
+                value = r.get(key)
+                if value in (None, ""):
+                    continue
+                if isinstance(value, float) and value.is_integer():
+                    value = int(value)
+                if key == "compiler" and r.get("build_type"):
+                    value = f"{value} ({r['build_type']} build)"
+                if str(value) not in values:
+                    values.append(str(value))
+            if not values:
                 lines.append(f"    - **{label}:** not recorded "
                              f"{todo_metadata(field)}")
-                continue
-            if key == "compiler" and r0.get("build_type"):
-                value = f"{value} ({r0['build_type']} build)"
-            lines.append(f"    - **{label}:** {value}")
+            elif len(values) == 1:
+                lines.append(f"    - **{label}:** {values[0]}")
+            else:
+                lines.append(f"    - **{label}:** {', '.join(sorted(values))} "
+                             f"(differs between the points of this run)")
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 
@@ -580,13 +614,31 @@ def _migrate_header(path):
         if header == FIELDS:
             return
         old_rows = list(csv.DictReader(fh, fieldnames=header))
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=FIELDS, extrasaction="ignore")
-        writer.writeheader()
-        for r in old_rows:
-            writer.writerow({k: r.get(k, "") for k in FIELDS})
-    os.replace(tmp, path)
+    # A private file next to the database, given the database's permissions
+    # before it takes its place: who may read and write the results must not
+    # depend on the umask of whichever job happens to migrate them
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".",
+                               prefix=os.path.basename(path) + ".",
+                               suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=FIELDS,
+                                    extrasaction="ignore")
+            writer.writeheader()
+            for r in old_rows:
+                writer.writerow({k: r.get(k, "") for k in FIELDS})
+        shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+# What flock() reports on a file system without locks
+_NO_LOCKS = {getattr(errno, name)
+             for name in ("ENOSYS", "ENOTSUP", "EOPNOTSUPP")
+             if hasattr(errno, name)}
 
 
 @contextlib.contextmanager
@@ -599,9 +651,11 @@ def _writers_lock(path):
 
     The lock is an advisory one on ``<path>.lock``, a file of its own because
     a migration replaces the CSV. It works across the nodes of a cluster if
-    the file system supports locks. Where locks are not available (Windows,
-    or a file system mounted without them) the writers run unlocked, as they
-    did before the lock existed.
+    the file system supports locks. Where locks do not exist (Windows, or a
+    file system that reports not to support them) the writers run unlocked,
+    as they did before the lock existed. Any other failure to take the lock
+    is raised: another writer may hold it, and writing regardless could lose
+    its rows.
     """
     try:
         import fcntl
@@ -611,7 +665,9 @@ def _writers_lock(path):
     with open(f"{path}.lock", "a") as lock_file:
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX)
-        except OSError:
+        except OSError as error:
+            if error.errno not in _NO_LOCKS:
+                raise
             yield
             return
         try:
@@ -782,6 +838,23 @@ def select_precisions(rows, benchmark, studies, timestamp=None):
 # The OOM outcome is a real, cacheable result: at a fixed commit and machine a
 # point either fits or it does not, so a resubmit should not re-attempt it.
 OOM = "oom"
+UNCONVERGED = "unconverged"
+
+
+def result_columns(result):
+    """Row columns for the measured `result` (a metrics dict) of a point.
+
+    A solve that stopped at the iteration limit (``converged`` is False) gets
+    the status `UNCONVERGED` and the iteration count it stopped at, and no
+    time: how long it took to give up is not a time to solution, and must not
+    sit in a table or a plot next to those of the solves that finished.
+    """
+    if result.get("converged") is False:
+        return {"status": UNCONVERGED, "iters": result.get("iters")}
+    return {"status": "ok",
+            **{key: value for key, value in result.items()
+               if key != "converged"}}
+
 
 # Identity + parameter fields that define a point. Two runs of the SAME commit
 # with identical values here yield the same measurement, so the result is safe
@@ -843,7 +916,10 @@ def cached_point(fields, prov, runner, cache_dir=CACHE_DIR, force=False):
     Debug build must not replay the timings of a Release build of the commit.
     """
     commit = prov["commit"]
-    clean = str(prov.get("dirty", 0)) == "0"
+    # The commit is that of the checkout, i.e. of the benchmark scripts. The
+    # muGrid that is loaded is identified by `build_id`; without it nothing
+    # says which code a number belongs to, and the cache is left alone.
+    clean = str(prov.get("dirty", 0)) == "0" and bool(prov.get("build_id"))
     if clean and not force:
         rec = cache_load(fields, commit, cache_dir)
         if rec is not None and same_build(rec, prov):
@@ -857,6 +933,7 @@ def cached_point(fields, prov, runner, cache_dir=CACHE_DIR, force=False):
             "cpu": prov.get("cpu"),
             "gpu": prov.get("gpu"),
             "build": {key: prov.get(key, "") for key in BUILD_FIELDS},
+            "build_id": prov.get("build_id", ""),
             "measured_at": now_iso(),
             "result": result,
         }, cache_dir)
@@ -866,13 +943,18 @@ def cached_point(fields, prov, runner, cache_dir=CACHE_DIR, force=False):
 def same_build(record, prov, job=True):
     """Whether cache `record` was measured with the build and job of `prov`.
 
-    Compares BUILD_FIELDS; with ``job=False`` all of them but the node count,
-    which belongs to the job and not to the build. A record written before
-    they were stored has none and so matches only a `prov` without them, i.e.
-    when muGrid could not be asked how it was built: its numbers cannot be
-    shown to come from the current build, so they are not replayed as if they
-    did.
+    Compares `build_id`, which is the revision the loaded muGrid was compiled
+    from and its build options, and BUILD_FIELDS; with ``job=False`` all of
+    them but the node count, which belongs to the job and not to the build.
+    The commit of the checkout does not say this: the muGrid that is
+    installed may be older than the checkout, or instrumented. A record
+    without a `build_id`, or a `prov` without one (muGrid could not be asked
+    how it was built), never matches: its numbers cannot be shown to come
+    from the current build, so they are not replayed as if they did.
     """
+    build_id = prov.get("build_id")
+    if not build_id or record.get("build_id") != build_id:
+        return False
     recorded = record.get("build") or {}
     return all(str(recorded.get(key, "")) == str(prov.get(key, ""))
                for key in BUILD_FIELDS if job or key != "nodes")
@@ -888,7 +970,8 @@ def cache_rows(benchmark, studies, prov, cache_dir=CACHE_DIR):
     Points measured with another build of the commit are left out
     (`same_build`): a run is rendered with one provenance, which would then be
     wrong for them. The node count is not compared, so that the points of a
-    batch job can be aggregated from a login node.
+    batch job can be aggregated from a login node; each row keeps the count
+    of the job that measured it, and the page lists them if they differ.
     """
     commit = prov["commit"]
     rows = []
@@ -917,7 +1000,6 @@ def cache_rows(benchmark, studies, prov, cache_dir=CACHE_DIR):
             if res == OOM:
                 row["status"] = "oom"
             elif isinstance(res, dict):
-                row["status"] = "ok"
-                row.update(res)
+                row.update(result_columns(res))
             rows.append(row)
     return rows

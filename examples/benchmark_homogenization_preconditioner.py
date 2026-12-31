@@ -122,7 +122,22 @@ def run(device, precond, n, dim, maxiter, tol, nranks=1, precision="double",
     r, c = d["results"], d["config"]
     return dict(npts=c["nb_grid_pts_total"], iters=r["total_cg_iterations"],
                 secs=r["total_time_seconds"], setup_secs=_setup_seconds(d),
-                **db.memory_metrics(r))
+                converged=r.get("converged", True), **db.memory_metrics(r))
+
+
+def _measured(r):
+    """Row columns of a finished point, and what to say about it on stderr."""
+    if r.get("converged") is False:
+        return (db.result_columns(r),
+                f"NOT CONVERGED after {r['iters']} it")
+    return ({"npts": r["npts"], "status": "ok", "iters": r["iters"],
+             "secs": r["secs"], "setup_secs": r.get("setup_secs"),
+             **db.memory_columns(r)},
+            f"{r['iters']} it, {r['secs']:.3f} s")
+
+
+def _unconverged(row):
+    return row.get("status") == db.UNCONVERGED
 
 
 def _resolve(fields, runner, prov, args):
@@ -164,12 +179,10 @@ def collect_iterations(args, prov):
         if r is None or r == OOM:
             sys.stderr.write(f"  iter {P} {n}^{args.dim}: skipped{tag}\n")
             continue
-        rows.append({**prov, **fields, "npts": r["npts"],
-                     "iters": r["iters"], "secs": r["secs"],
-                     "setup_secs": r.get("setup_secs"),
-                     **db.memory_columns(r)})
+        columns, said = _measured(r)
+        rows.append({**prov, **fields, "npts": r["npts"], **columns})
         sys.stderr.write(f"  iter {P:9s} {n}^{args.dim} ({r['npts']} pts): "
-                         f"{r['iters']:5d} it, {r['secs']:.3f} s{tag}\n")
+                         f"{said}{tag}\n")
     return rows
 
 
@@ -237,13 +250,10 @@ def collect_timing(args, prov):
                     sys.stderr.write(f"  time {label} {P} {n}^{args.dim}: OUT "
                                      f"OF MEMORY{tag}\n")
                     continue
-                rows.append({**base, "npts": r["npts"], "status": "ok",
-                             "iters": r["iters"], "secs": r["secs"],
-                             "setup_secs": r.get("setup_secs"),
-                             **db.memory_columns(r)})
+                columns, said = _measured(r)
+                rows.append({**base, "npts": r["npts"], **columns})
                 sys.stderr.write(f"  time {label} {P} {n}^{args.dim} "
-                                 f"({r['npts']} pts): {r['iters']} it, "
-                                 f"{r['secs']:.3f} s{tag}\n")
+                                 f"({r['npts']} pts): {said}{tag}\n")
     return rows
 
 
@@ -325,12 +335,10 @@ def collect_phase_field(args, prov):
                 rows.append({**base, "status": "oom"})
                 sys.stderr.write(f"  phase {P} {n}^3: OUT OF MEMORY{tag}\n")
                 continue
-            rows.append({**base, "npts": r["npts"], "status": "ok",
-                         "iters": r["iters"], "secs": r["secs"],
-                         "setup_secs": r.get("setup_secs"),
-                         **db.memory_columns(r)})
-            sys.stderr.write(f"  phase {P} {n}^3: {r['iters']} it, "
-                             f"{r['secs']:.3f} s (setup {r.get('setup_secs')}){tag}\n")
+            columns, said = _measured(r)
+            rows.append({**base, "npts": r["npts"], **columns})
+            sys.stderr.write(f"  phase {P} {n}^3: {said} "
+                             f"(setup {r.get('setup_secs')}){tag}\n")
     return rows
 
 
@@ -435,7 +443,9 @@ def iteration_table(sizes, iters, dim):
         suffix = f", {db.PRECISION_LABEL[prec]}" if show_prec else ""
         for P in Ps:
             cells = " | ".join(
-                (str(pi[P][n]["iters"]) if n in pi.get(P, {}) else "—")
+                ("—" if n not in pi.get(P, {})
+                 else "n.c." if _unconverged(pi[P][n])
+                 else str(pi[P][n]["iters"]))
                 for n in cols)
             lines.append(f"| {PRECOND_NAME[P]}{suffix} | {cells} |")
         for P in Ps:
@@ -445,7 +455,9 @@ def iteration_table(sizes, iters, dim):
             for n in cols:
                 a = pi.get("none", {}).get(n)
                 b = pi.get(P, {}).get(n)
-                cells.append(f"{a['secs'] / b['secs']:.0f}×" if a and b
+                timed = all(r and isinstance(r.get("secs"), (int, float))
+                            for r in (a, b))
+                cells.append(f"{a['secs'] / b['secs']:.0f}×" if timed
                              else "—")
             if any(c != "—" for c in cells):
                 lines.append(f"| **CPU-core speedup, {PRECOND_NAME[P]}"
@@ -454,9 +466,12 @@ def iteration_table(sizes, iters, dim):
 
 
 def _cell(res, n, field="secs"):
-    """One table cell: a time, 'OOM' for an out-of-memory point, else '—'."""
+    """One table cell: a time, 'OOM' for an out-of-memory point, 'n.c.' for
+    a solve that stopped at the iteration limit, else '—'."""
     if n not in res:
         return "—"
+    if _unconverged(res[n]):
+        return "n.c."
     secs = res[n].get(field)
     if isinstance(secs, (int, float)):
         return f"{secs:.3g}"
@@ -516,6 +531,8 @@ def phase_field_table(rows):
                 cells.append("—")
             elif r.get("status") == "oom":
                 cells.append("OOM")
+            elif _unconverged(r):
+                cells.append("n.c.")
             else:
                 setup = r.get("setup_secs")
                 setup = (f" + {setup:.3g} s setup"
@@ -539,8 +556,10 @@ def make_iter_plot(iters, dim, path):
     show_prec = len(precisions) > 1
     for prec in precisions:
         for P in preconds_in(iters.get(prec, {})):
+            # A solve that stopped at the limit has no iteration count
             pts = sorted((n, r["iters"])
-                         for n, r in iters.get(prec, {}).get(P, {}).items())
+                         for n, r in iters.get(prec, {}).get(P, {}).items()
+                         if not _unconverged(r))
             if not pts:
                 continue
             xs, ys = zip(*pts)
@@ -658,7 +677,7 @@ result.
 
 (preconditioner rows: CG iterations summed over the {ncases} load cases;
 speedup rows: wall time without preconditioner ÷ wall time with it, one CPU
-core)
+core; `n.c.` = not converged within the iteration limit)
 
 ![Iterations vs. grid size]({iter_plot})
 
@@ -667,7 +686,7 @@ core)
 {timing_table}
 
 (values are **solve time in seconds**, run to convergence; `OOM` = ran out of
-memory)
+memory, `n.c.` = not converged within the iteration limit)
 
 ![Solve time vs. grid size]({timing_plot})
 {setup_section}{phase_field_section}

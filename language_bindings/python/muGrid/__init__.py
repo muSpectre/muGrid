@@ -310,6 +310,9 @@ def build_info():
         support
     ``eigen``
         the version of Eigen
+    ``options``
+        what else changes the generated code: the C++ flags given to CMake
+        and whether the build is instrumented for coverage
     ``mpi``
         the MPI library, e.g. ``Open MPI v4.1.6``; empty without MPI
     ``netcdf``
