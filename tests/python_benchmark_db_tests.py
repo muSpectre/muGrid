@@ -1110,6 +1110,48 @@ def test_poisson_benchmark_records_a_capped_solve_as_aggregation_does(
     assert driver._cell({16: direct}, 16) == "n.c."
 
 
+def test_fixed_work_benchmark_times_the_solves_it_caps(monkeypatch, tmp_path):
+    """benchmark_homogenization.py times a fixed amount of work: at most
+    `maxiter` iterations per load case, which unpreconditioned CG uses up
+    on all but the smallest grids (its page says so). Stopping at the limit
+    is the measurement there. Recorded as `unconverged`, as the benchmarks
+    that run to convergence record it, the page would have no times left."""
+    pytest.importorskip("matplotlib")
+    import benchmark_homogenization as driver
+
+    real_run = subprocess.run
+    seen = {}
+
+    def run(command, **kwargs):
+        if "--json-out" not in command:
+            return real_run(command, **kwargs)
+        # The example says that it stopped at the limit, as it does
+        out_path = command[command.index("--json-out") + 1]
+        seen["maxiter"] = command[command.index("-i") + 1]
+        with open(out_path, "w") as fh:
+            json.dump({"config": {"nb_grid_pts_total": 4096},
+                       "results": {"total_cg_iterations": 600,
+                                   "total_time_seconds": 1.5,
+                                   "memory_throughput_GBps": 2.0,
+                                   "converged": False,
+                                   "peak_host_memory_bytes": 250e6}}, fh)
+        return real_run([sys.executable, "-c", "pass"], capture_output=True,
+                        text=True)
+
+    monkeypatch.setattr(driver.subprocess, "run", run)
+    args = types.SimpleNamespace(
+        sizes=[16], max_size=8, cpu1_max_size=16, maxiter=100, no_gpu=True,
+        mpi_cpu_ranks=2, precision="double", force=False, jobs=1,
+        cache_dir=str(tmp_path / "cache"))
+    (direct,) = driver.collect(args, PROV)
+    (aggregated,) = db.cache_rows(driver.BENCHMARK, ["time_vs_size"], PROV,
+                                  cache_dir=args.cache_dir)
+    assert seen["maxiter"] == "100"
+    for row in (direct, aggregated):
+        assert (row["status"], row["iters"], row["secs"]) == ("ok", 600, 1.5)
+        assert row["host_mem_gb"] == 0.25
+
+
 # -- the job scripts ------------------------------------------------------- #
 
 
