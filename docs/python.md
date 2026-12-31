@@ -224,6 +224,25 @@ ghost layers of any width: when a layer is wider than a neighbouring rank's
 interior (or a rank owns no grid points), data is relayed through intermediate
 ranks, so the ghost width can be chosen from the stencil alone.
 
+### Host memory layout
+
+```python
+muGrid.CartesianDecomposition(..., storage_order="soa")
+```
+
+On the CPU the components of a pixel sit next to each other in memory by
+default (array of structures, `"aos"`); with `storage_order="soa"` each
+component forms a block of its own (structure of arrays), the order device
+memory always has. The pixels are ordered the same way in both, first axis
+fastest. The array views of a field (`.s`, `.p`, `.sg`, `.pg`) have the same
+shape and content either way, and so do the results of the halo exchange, of
+`IsotropicStiffnessOperator2D`/`3D` and of the `linalg` reductions; which
+layout is faster depends on the kernel, the compiler flags and the CPU (see
+`examples/benchmark_host_layout.py`). `field.storage_order` and
+`collection.storage_order` report the layout. The FFT engine lays out its
+fields itself, and `FEMGradientOperator` refuses host fields that are not in
+array-of-structures order.
+
 ### Communicator
 
 ```python

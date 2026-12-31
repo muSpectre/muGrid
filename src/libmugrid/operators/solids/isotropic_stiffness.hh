@@ -220,6 +220,32 @@ namespace muGrid {
     namespace internal {
 
         /**
+         * Strides, in buffer values, of a node field with `nb_dofs` degrees
+         * of freedom per node on a grid of `nx` x `ny` (x ...) nodes with
+         * ghosts: between the degrees of freedom of a node (`d`) and between
+         * neighbouring nodes along each axis (`z` is not used in 2-D, where
+         * `ny` is not needed either).
+         *
+         * In array-of-structures order the degrees of freedom of a node sit
+         * next to each other; in structure-of-arrays order each forms a block
+         * of its own, a whole buffer of nodes apart. The nodes are ordered
+         * the same way in both (first axis fastest), so the kernels, which
+         * take these strides, serve both.
+         */
+        struct NodalStrides {
+            Index_t d, x, y, z;
+        };
+
+        inline NodalStrides nodal_strides(const Field & field, Index_t nb_dofs,
+                                          Index_t nx, Index_t ny) {
+            if (field.get_storage_order() ==
+                StorageOrder::StructureOfArrays) {
+                return {field.get_nb_buffer_pixels(), 1, nx, nx * ny};
+            }
+            return {1, nb_dofs, nb_dofs * nx, nb_dofs * nx * ny};
+        }
+
+        /**
          * @brief Result of validate_stiffness_fields.
          *
          * Holds the two collections (already verified to be global) and the

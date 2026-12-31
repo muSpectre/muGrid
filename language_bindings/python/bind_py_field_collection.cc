@@ -523,6 +523,12 @@ void add_field_collection(py::module & mod) {
         .def("set_nb_sub_pts", &FieldCollection::set_nb_sub_pts, "tag"_a,
              "nb_sub_pts"_a)
         .def_property_readonly("domain", &FieldCollection::get_domain)
+        .def_property_readonly(
+            "storage_order", &FieldCollection::get_storage_order,
+            "Where the components of a pixel sit in the memory of the "
+            "fields: next to each other (ArrayOfStructures) or each "
+            "component as a block of its own (StructureOfArrays, always so "
+            "on a device).")
         .def_property_readonly("is_initialised",
                                &FieldCollection::is_initialised)
         .def("get_field",

@@ -308,10 +308,11 @@ class TestErrors:
         with pytest.raises(RuntimeError):
             linalg.axpby(1.0, x, 1.0, y)
 
-    def test_interior_reduction_rejects_multicomponent_soa(self):
-        """Ghosted interior reductions assume AoS dof interleaving; a host
-        SoA collection with multi-dof fields must be rejected rather than
-        silently miscomputing."""
+    def test_interior_reduction_of_multicomponent_soa(self):
+        """Ghosted interior reductions walk a host SoA collection with
+        multi-dof fields block by block: the ghosts, which hold other
+        values, are left out in every block (tests/python_host_layout_tests
+        compares all reductions between the two layouts)."""
         fc = muGrid.GlobalFieldCollection(
             [4, 4],
             nb_ghosts_left=(1, 1),
@@ -320,10 +321,13 @@ class TestErrors:
         )
         a = fc.real_field("a", (2,))
         b = fc.real_field("b", (2,))
-        with pytest.raises(RuntimeError):
-            linalg.vecdot(a, b)
-        with pytest.raises(RuntimeError):
-            linalg.norm_sq(a)
+        a.sg[...] = 1e6
+        b.sg[...] = -1e6
+        a.s[0], a.s[1] = 1.0, 2.0
+        b.s[0], b.s[1] = 3.0, 5.0
+        assert linalg.vecdot(a, b) == pytest.approx(16 * (3.0 + 10.0))
+        assert linalg.norm_sq(a) == pytest.approx(16 * (1.0 + 4.0))
+        assert linalg.norm_inf(b) == pytest.approx(5.0)
 
     def test_interior_reduction_allows_scalar_soa(self):
         """Scalar fields have identical AoS/SoA layouts, so ghosted
