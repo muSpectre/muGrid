@@ -24,7 +24,7 @@ the file. Columns:
 | group | columns | meaning |
 |---|---|---|
 | provenance | `timestamp`, `version`, `commit`, `dirty`, `cpu`, `gpu` | when/what/where — identical across all rows of one run |
-| build and job | `compiler`, `build_type`, `mpi`, `gpu_runtime`, `libraries`, `nodes` | how muGrid was built and what it ran with — identical across all rows of one run; blank in runs that predate the columns |
+| build and job | `compiler`, `build_type`, `mpi`, `gpu_runtime`, `libraries`, `nodes`, `library_version`, `build_options` | how muGrid was built and what it ran with — identical across all rows of one run; blank in runs that predate the columns |
 | identity | `benchmark`, `study`, `label` | which plot/series the point belongs to |
 | parameters | `device`, `nranks`, `dim`, `n`, `npts`, `precond`, `precision`, `maxiter`, `tol` | enough to reproduce the run |
 | results | `iters`, `secs`, `gbps`, `E`, `status` | the measurement; `status` is `ok` or `oom` (ran out of memory) |
@@ -42,7 +42,10 @@ the file. Columns:
 - `compiler` and `build_type` name the C++ compiler and the CMake build type;
   `mpi` and `gpu_runtime` the MPI library and the GPU toolkit with their
   versions (`none` for a build without); `libraries` the versions of Eigen,
-  NumPy and CuPy; `nodes` the node count of the batch job (1 outside one).
+  NumPy and CuPy; `nodes` the node count of the batch job (1 outside one);
+  `library_version` the revision the muGrid in use was compiled from, which
+  need not be the checkout's (`version`, `commit`), and `build_options` its
+  compiler flags, CPU tuning and instrumentation.
   They are read from the muGrid the data points import
   (`muGrid.build_info()`). Compare timings only between runs that agree in
   them.
@@ -151,11 +154,14 @@ append rows with the same schema.
 Every data point (one benchmark/study/config/size/precision/… combination) is an
 independent measurement of one code version, reproducible up to timing noise. As
 each point finishes, its result is written to its own JSON file under
-`benchmarks/cache/`, keyed by the **commit** plus the point's identity. A cached
-point is reused only by the build that measured it (same compiler, build type,
-MPI library, GPU toolkit, library versions and node count): a Debug build never
-replays the timings of a Release build of the same commit. This buys three
-things:
+`benchmarks/cache/`, keyed by the **commit**, the point's identity, the build
+and the machine. A cached point is reused only by the build that measured it
+(same compiled revision, build options, compiler, build type, MPI library, GPU
+toolkit, library versions and node count) on the same CPU and GPU model: a
+Debug build never replays the timings of a Release build of the same commit,
+nor one node type those of another, and their records sit side by side. A
+muGrid compiled from a modified or unknown revision is not cached at all. This
+buys three things:
 
 - **Resumability.** If a collection job hits its wall-clock limit or is killed,
   just **resubmit it**: the finished points replay from the cache in seconds and

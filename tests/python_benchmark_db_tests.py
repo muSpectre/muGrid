@@ -33,7 +33,9 @@ subprocess_ok = pytest.mark.skipif(
 
 BUILD = {"compiler": "GNU 13.3.0", "build_type": "Release",
          "mpi": "Open MPI v4.1.6", "gpu_runtime": "none",
-         "libraries": "Eigen 5.0.1; NumPy 2.3.0", "nodes": 2}
+         "libraries": "Eigen 5.0.1; NumPy 2.3.0", "nodes": 2,
+         "library_version": "1.7.2",
+         "build_options": "CXXFLAGS=; arch=default; coverage=OFF"}
 PROV = {"timestamp": "2026-12-31T00:00:00", "version": "1.7.2",
         "commit": "abcdef0", "dirty": 0, "cpu": "some CPU (8 logical cores)",
         "gpu": "none", **BUILD,
@@ -94,6 +96,9 @@ def test_build_metadata_is_that_of_this_build(monkeypatch):
     assert meta["gpu_runtime"] == (info["gpu_runtime"] or "none")
     assert "NumPy " in meta["libraries"]
     assert meta["nodes"] == 1
+    # What was compiled, which need not be what is checked out
+    assert meta["library_version"] == info["version"]
+    assert meta["build_options"] == info["options"]
 
 
 def test_node_count_comes_from_the_batch_system(monkeypatch):
@@ -264,6 +269,39 @@ def test_migration_keeps_the_permissions_of_the_database(tmp_path):
     assert os.stat(path + ".lock").st_gid == os.stat(path).st_gid
 
 
+def test_migration_goes_ahead_if_the_group_cannot_be_kept(
+        tmp_path, monkeypatch, capsys):
+    """The rows of a finished job are not held back for the group of the
+    file: the migration says that it could not keep it"""
+    if not hasattr(os, "chown"):
+        pytest.skip("no groups to keep")
+    path = str(tmp_path / "results.csv")
+    with open(path, "w", newline="") as fh:
+        fh.write("timestamp,benchmark,secs\n2026-01-01T00:00:00,old,1.5\n")
+    real_stat = os.stat
+    asked = []
+
+    def stat_other_group(target, *args, **kwargs):
+        status = real_stat(target, *args, **kwargs)
+        if str(target).endswith(".tmp"):
+            return os.stat_result(
+                (*status[:5], status.st_gid + 1, *status[6:10]))
+        return status
+
+    def chown(target, uid, gid):
+        asked.append((uid, gid))
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "stat", stat_other_group)
+    monkeypatch.setattr(os, "chown", chown)
+    db.append_rows([{**PROV, **POINT, "secs": 2.5}], path)
+    monkeypatch.undo()
+    # Asked for the group of the database, for the replacement and the lock
+    assert asked and set(asked) == {(-1, os.stat(path).st_gid)}
+    assert "could not be given its previous group" in capsys.readouterr().err
+    assert [r["secs"] for r in db.load(path)] == [1.5, 2.5]
+
+
 def test_writers_through_a_link_share_the_file_and_its_lock(tmp_path):
     """A migration replaces the file it is given. Given a link, it would
     replace the link, and writers using the two names would part ways."""
@@ -351,6 +389,21 @@ def test_appending_results_does_not_make_the_checkout_dirty(
     assert db.git_dirty(str(tmp_path.parent / "elsewhere.csv")) == 1
     other.unlink()
     (tmp_path / "scratch [1].csv.lock").unlink()
+    if sys.platform != "win32":
+        # Given a link, the run writes the file it points to
+        (tmp_path / "data").mkdir()
+        (tmp_path / "data" / "linked.csv").write_text("timestamp\n")
+        (tmp_path / "data" / "linked.csv.lock").write_text("")
+        (tmp_path / "alias.csv").symlink_to(tmp_path / "data" / "linked.csv")
+        git("add", "alias.csv")
+        git("-c", "user.name=t", "-c", "user.email=t@example.org", "commit",
+            "-q", "-m", "link")
+        assert db.git_dirty(str(tmp_path / "alias.csv")) == 0
+        (tmp_path / "alias.csv").unlink()
+        git("-c", "user.name=t", "-c", "user.email=t@example.org", "commit",
+            "-q", "-a", "-m", "no link")
+        for name in ("linked.csv", "linked.csv.lock"):
+            (tmp_path / "data" / name).unlink()
     # ... but an edited source still does
     (tmp_path / "source.py").write_text("x = 2\n")
     assert db.git_dirty() == 1
@@ -654,39 +707,75 @@ def _timing_rows(precision, nranks, preconds, timestamp):
              "status": "ok"} for precond in preconds]
 
 
-def test_config_label_states_the_rank_counts_that_were_run():
-    """The precisions of a page come from separate jobs. If only one of them
-    was run again with another rank count, the label must not give the first
-    row's count for both curves."""
-    both = _timing_rows("double", 16, ["reference"], "2026-12-31T00:00:00")
-    ((key, label, _style),) = db.render_configs(
-        both + _timing_rows("single", 16, ["reference"],
-                            "2026-12-30T00:00:00"), "reference_timing")
-    assert (key, label) == ("cpuN", "CPU (16 cores, MPI)")
-    ((key, label, _style),) = db.render_configs(
-        both + _timing_rows("single", 92, ["reference"],
-                            "2026-06-28T00:00:00"), "reference_timing")
-    assert label == "CPU (16 [fp64] / 92 [fp32] cores, MPI)"
+def test_rank_counts_are_series_of_their_own():
+    """Jobs need not agree on the rank count of a config. Their results are
+    different curves: neither replaces the other at a grid size, and the
+    label of each states its own count."""
+    rows = (_timing_rows("double", 16, ["reference"], "2026-12-31T00:00:00")
+            + _timing_rows("double", 92, ["reference"], "2026-12-31T00:00:00")
+            + _timing_rows("single", 92, ["reference"], "2026-06-28T00:00:00"))
+    configs = db.render_configs(rows, "reference_timing")
+    assert [(key, label) for key, label, _style in configs] == [
+        (("cpuN", 16), "CPU (16 cores, MPI)"),
+        (("cpuN", 92), "CPU (92 cores, MPI)")]
+    # ... and can be told apart in a plot
+    assert configs[0][2] != configs[1][2]
+    assert all(db.config_key(row) in {key for key, *_ in configs}
+               for row in rows)
 
-
-def test_commands_are_those_of_each_rank_count():
-    """92 ranks cannot run the multigrid on this sweep: the page must not
-    offer a command that pairs them because another precision used 92"""
     pytest.importorskip("matplotlib")
     pytest.importorskip("muTimer")
     import benchmark_homogenization_preconditioner as driver
 
-    rows = (_timing_rows("double", 16, ["reference",
-                                        "heterogeneous-multigrid"],
-                         "2026-12-31T00:00:00")
-            + _timing_rows("single", 92, ["reference"],
-                           "2026-06-28T00:00:00"))
+    rows[0]["secs"], rows[1]["secs"] = 16.0, 92.0
+    table = driver.timing_table([16], configs, driver.timing_from_rows(rows),
+                                3)
+    cells = {line.split("|")[1].strip(): line.split("|")[3].strip()
+             for line in table.splitlines()[2:]}
+    assert cells == {"CPU (16 cores, MPI), fp64": "16",
+                     "CPU (92 cores, MPI), fp64": "92",
+                     "CPU (92 cores, MPI), fp32": "1"}
+
+
+def test_commands_are_those_of_what_was_run():
+    """The page must not offer a command nobody ran: 92 ranks cannot run the
+    multigrid on this sweep, and a precision whose job measured only the
+    reference must not be listed with the multigrid of the other, nor with
+    its iteration limit"""
+    pytest.importorskip("matplotlib")
+    pytest.importorskip("muTimer")
+    import benchmark_homogenization_preconditioner as driver
+
+    both = ["reference", "heterogeneous-multigrid"]
+    old = _timing_rows("single", 92, ["reference"], "2026-06-28T00:00:00")
+    for row in old:
+        row["maxiter"] = 10
+    rows = (_timing_rows("double", 16, both, "2026-12-31T00:00:00")
+            + _timing_rows("double", 1, both, "2026-12-31T00:00:00")
+            + _timing_rows("single", 1, ["reference"], "2026-06-28T00:00:00")
+            + old)
+    for row in rows:
+        row["label"] = "cpu1" if row["nranks"] == 1 else "cpuN"
     lines = driver._commands(rows, 3, ["double", "single"]).splitlines()
-    (sixteen,) = [line for line in lines if "mpiexec -n 16 " in line]
-    (ninety_two,) = [line for line in lines if "mpiexec -n 92 " in line]
+    commands = [line for line in lines if not line.startswith("#")]
+    (sixteen,) = [line for line in commands if "mpiexec -n 16 " in line]
+    (ninety_two,) = [line for line in commands if "mpiexec -n 92 " in line]
     assert "--precision double " in sixteen and "multigrid" in sixteen
-    assert "--precision single " in ninety_two
+    assert "--precision single " in ninety_two and "-i 10 " in ninety_two
     assert "multigrid" not in ninety_two
+    serial = [line for line in commands if "mpiexec" not in line]
+    assert len(serial) == 2
+    (fp32,) = [line for line in serial if "--precision single " in line]
+    (fp64,) = [line for line in serial if "--precision double " in line]
+    assert "multigrid" in fp64 and "multigrid" not in fp32
+
+    # Precisions that were run alike share one command
+    alike = (_timing_rows("double", 16, both, "2026-12-31T00:00:00")
+             + _timing_rows("single", 16, both, "2026-12-30T00:00:00"))
+    (command,) = [line for line in
+                  driver._commands(alike, 3, ["double", "single"]).splitlines()
+                  if "mpiexec" in line]
+    assert "--precision {double|single} " in command
 
 
 # -- peak memory ----------------------------------------------------------- #
@@ -821,16 +910,20 @@ def test_example_reports_its_peak_memory(tmp_path, example, arguments):
     assert set(metrics) == {"host_mem_gb"}
 
 
-_CUPY_PEAK = """
-import cupy
+# Runs poisson.py as the benchmark does, in this interpreter, and then asks
+# the profiler it switched on what CuPy allocated
+_POISSON_CUPY_PEAK = """
+import runpy
+import sys
+
 import muGrid
 
-muGrid.route_cupy_through_mugrid()
-with muGrid.memory_profile():
-    before = muGrid.memory_profiler.report()["device_peak_bytes"]
-    array = cupy.zeros(2**20, dtype=cupy.float64)
-    after = muGrid.memory_profiler.report()["device_peak_bytes"]
-print("CUPY_PEAK", before, after)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+print("CUPY_PEAK", sum(
+    buffer["peak_bytes"]
+    for pool in muGrid.memory_profiler.report()["pools"].values()
+    for buffer in pool["buffers"] if buffer["label"] == "<cupy>"))
 """
 
 
@@ -851,20 +944,18 @@ def test_device_peak_of_the_poisson_example_counts_cupy(tmp_path):
         assert out.returncode == 0, out.stderr[-2000:]
         return out.stdout
 
-    # What the example relies on: a CuPy array is seen by the profiler
-    (line,) = [line for line in run("-c", _CUPY_PEAK).splitlines()
-               if line.startswith("CUPY_PEAK ")]
-    before, after = (int(value) for value in line.split()[1:])
-    assert after - before >= 2**20 * 8
-
     out_path = str(tmp_path / "result.json")
-    run(os.path.join(EXAMPLES, "poisson.py"), "-n", "32,32,32", "-i", "5",
-        "-d", "gpu", "--json-out", out_path)
+    stdout = run("-c", _POISSON_CUPY_PEAK,
+                 os.path.join(EXAMPLES, "poisson.py"), "-n", "32,32,32",
+                 "-i", "5", "-d", "gpu", "--json-out", out_path)
+    # muGrid's own fields would give a device peak without CuPy's arrays:
+    # what the profiler holds under CuPy's label says that they are counted
+    (line,) = [line for line in stdout.splitlines()
+               if line.startswith("CUPY_PEAK ")]
+    assert int(line.split()[1]) >= 32**3 * 8
     with open(out_path) as fh:
         results = json.load(fh)["results"]
-    # More than muGrid's own fields could explain is not asserted: that at
-    # least one vector of the grid is counted is
-    assert results["peak_device_memory_bytes"] >= 32**3 * 8
+    assert results["peak_device_memory_bytes"] >= int(line.split()[1])
     assert db.memory_metrics(results)["device_mem_gb"] > 0
 
 

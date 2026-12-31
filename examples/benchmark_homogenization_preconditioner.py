@@ -411,7 +411,7 @@ def timing_from_rows(rows, study="reference_timing"):
     for r in rows:
         if r["study"] == study:
             d.setdefault(db.norm_precision(r), {}) \
-             .setdefault((r["label"], r.get("precond") or "reference"),
+             .setdefault((db.config_key(r), r.get("precond") or "reference"),
                          {})[r["n"]] = r
     return d
 
@@ -755,25 +755,29 @@ def _commands(rows, dim, precisions):
         lines.append(db.config_command("homogenization.py",
                                        args("{" + "|".join(Ps) + "}", it[0]),
                                        "cpu", 1))
-    for key, _label, _style in db.render_configs(rows, "reference_timing"):
-        # One command per rank count: the precisions are measured by separate
-        # jobs, and each command states what was run with that count
-        by_ranks = {}
-        for r in rows:
-            if r["study"] == "reference_timing" and r["label"] == key:
-                by_ranks.setdefault(int(r["nranks"]), []).append(r)
-        for nranks, cfg in sorted(by_ranks.items()):
+    for key, label, _style in db.render_configs(rows, "reference_timing"):
+        # The precisions are measured by separate jobs, which need not agree
+        # on the preconditioners or the iteration limit: one command for the
+        # precisions that were run alike, stating what was run with them
+        alike = {}
+        for p in precisions:
+            cfg = [r for r in rows
+                   if r["study"] == "reference_timing"
+                   and db.config_key(r) == key and db.norm_precision(r) == p]
+            if not cfg:
+                continue
             Ps = preconds_in({r.get("precond") or "reference" for r in cfg})
-            run = [p for p in precisions
-                   if any(db.norm_precision(r) == p for r in cfg)]
-            lines.append(f"# Solve time, {db.CONFIG_META[key]['label'](nranks)}")
+            alike.setdefault((str(cfg[0]["maxiter"]), str(cfg[0]["tol"]),
+                              tuple(Ps)), []).append((p, cfg[0]))
+        for (_maxiter, _tol, Ps), run in alike.items():
+            lines.append(f"# Solve time, {label}")
             lines.append(db.config_command(
                 "homogenization.py",
                 args(Ps[0] if len(Ps) == 1 else "{" + "|".join(Ps) + "}",
-                     cfg[0],
-                     precision=(run[0] if len(run) == 1
-                                else "{" + "|".join(run) + "}")),
-                cfg[0]["device"], nranks))
+                     run[0][1],
+                     precision=(run[0][0] if len(run) == 1 else
+                                "{" + "|".join(p for p, _r in run) + "}")),
+                run[0][1]["device"], key[1]))
     pf = [r for r in rows if r["study"] == "phase_field"]
     if pf:
         Ps = preconds_in({r["precond"] for r in pf})

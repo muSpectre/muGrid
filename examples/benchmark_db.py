@@ -87,14 +87,18 @@ FIELDS = [
     "material",
     # build and job provenance (see BUILD_FIELDS)
     "compiler", "build_type", "mpi", "gpu_runtime", "libraries", "nodes",
+    "library_version", "build_options",
     # peak memory in GB, summed over the ranks
     "host_mem_gb", "device_mem_gb",
 ]
 
 # Provenance of the muGrid build and of the job, recorded with every run since
 # the columns exist. Results are comparable only between runs that agree here.
+# `library_version` is the revision the loaded muGrid was compiled from, which
+# need not be the checkout's (`version`, `commit`: the benchmark scripts), and
+# `build_options` its flags, tuning and instrumentation.
 BUILD_FIELDS = ["compiler", "build_type", "mpi", "gpu_runtime", "libraries",
-                "nodes"]
+                "nodes", "library_version", "build_options"]
 
 # Everything that is the same for all rows of one run
 PROVENANCE_FIELDS = ["timestamp", "version", "commit", "dirty", "cpu",
@@ -130,16 +134,26 @@ def git_dirty(db_path=None):
     read or write the cache of data points. `db_path` is the database the
     run writes to, if it is not the default one.
     """
-    generated = []
-    for database in {DB_PATH, db_path or DB_PATH}:
-        relative = os.path.relpath(os.path.abspath(database), REPO_ROOT)
-        if relative.startswith(os.pardir):
-            continue  # outside the checkout: not in its status anyway
-        relative = relative.replace(os.sep, "/")
-        generated += [relative, f"{relative}.lock"]
-    return 1 if _git("status", "--porcelain", "--", ".",
-                     *(f":(exclude,literal){name}"
-                       for name in sorted(generated))) else 0
+    generated = set()
+    root = os.path.realpath(REPO_ROOT)
+    for database in (DB_PATH, db_path or DB_PATH):
+        # The name the run was given, and the file that is written if that
+        # name is a link (`append_rows` writes, and locks, the file itself)
+        for path in (os.path.abspath(database), os.path.realpath(database)):
+            for base in (REPO_ROOT, root):
+                try:
+                    relative = os.path.relpath(path, base)
+                except ValueError:  # Windows: on another drive
+                    continue
+                if relative.startswith(os.pardir) or os.path.isabs(relative):
+                    continue  # outside the checkout: not in its status
+                relative = relative.replace(os.sep, "/")
+                generated.update((relative, f"{relative}.lock"))
+    # Untracked files one by one: a directory that holds nothing but the
+    # database would otherwise be reported as a whole, and not be left out
+    excluded = [f":(exclude,literal){name}" for name in sorted(generated)]
+    return 1 if _git("status", "--porcelain", "--untracked-files=all", "--",
+                     ".", *excluded) else 0
 
 
 def detect_cpu():
@@ -333,6 +347,8 @@ def build_metadata():
             meta["mpi"] = info.get("mpi") or "none"
             meta["gpu_runtime"] = info.get("gpu_runtime") or "none"
             meta["libraries"] = info.get("libraries", "")
+            meta["library_version"] = info.get("version", "")
+            meta["build_options"] = info.get("options", "")
             meta["build_id"] = _build_id(info)
             return meta
     _warn_build_unknown((out.stderr.strip().splitlines() or ["no output"])[-1])
@@ -507,32 +523,36 @@ def set_grid_size_xaxis(ax, ns, dim):
     ax.set_xlabel("Grid size")
 
 
-def render_configs(rows, study):
-    """Ordered (key, label, style) for the configs present in `study` rows.
+def config_key(row):
+    """The series a row belongs to in the tables and plots of a study: its
+    config and its rank count.
 
-    The label states the rank count of the rows. The precisions of a page are
-    measured by separate jobs, which need not use the same count: if they
-    differ, the label gives each count with the precisions it belongs to,
-    and does not pass the first one off as that of every curve.
+    The rank count is part of it because jobs need not agree on it (the
+    multigrid jobs use fewer ranks than the others, and an aggregated run can
+    hold the points of both): results of different rank counts are different
+    curves, and must neither replace each other at a grid size nor be joined
+    into one line.
     """
-    ranks = {}
+    return (row["label"], int(row["nranks"]))
+
+
+def render_configs(rows, study):
+    """Ordered (key, label, style) for the series present in `study` rows,
+    with `key` as given by `config_key`. A further rank count of a config
+    is drawn with open markers."""
+    counts = {}
     for r in rows:
         if r["study"] == study:
-            by_count = ranks.setdefault(r["label"], {})
-            by_count.setdefault(int(r["nranks"]), set()).add(norm_precision(r))
+            label, nranks = config_key(r)
+            counts.setdefault(label, set()).add(nranks)
     out = []
-    for key in CONFIG_ORDER:
-        if key not in ranks:
-            continue
-        meta = CONFIG_META[key]
-        if len(ranks[key]) == 1:
-            (count,) = ranks[key]
-        else:
-            count = " / ".join(
-                f"{nb} [" + ", ".join(PRECISION_LABEL[p] for p in PRECISIONS
-                                      if p in precisions) + "]"
-                for nb, precisions in sorted(ranks[key].items()))
-        out.append((key, meta["label"](count), meta["style"]))
+    for label in CONFIG_ORDER:
+        meta = CONFIG_META[label]
+        for position, nranks in enumerate(sorted(counts.get(label, ()))):
+            style = dict(meta["style"])
+            if position:
+                style["fillstyle"] = "none"
+            out.append(((label, nranks), meta["label"](nranks), style))
     return out
 
 
@@ -548,6 +568,10 @@ RUN_METADATA = [
     ("MPI", "mpi", "MPI implementation and version"),
     ("GPU runtime", "gpu_runtime", "CUDA/ROCm version"),
     ("Nodes", "nodes", "node count"),
+    ("muGrid library", "library_version",
+     "revision the loaded muGrid was compiled from"),
+    ("Build options", "build_options",
+     "compiler flags, CPU tuning and instrumentation of the build"),
 ]
 
 
@@ -677,11 +701,32 @@ def _migrate_header(path):
             for r in old_rows:
                 writer.writerow({k: r.get(k, "") for k in FIELDS})
         shutil.copymode(path, tmp)
+        _keep_group(path, tmp)
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+
+
+def _keep_group(path, replacement):
+    """Give `replacement` the group of the database at `path` it will replace.
+
+    A new file gets the group of its directory or of its writer, which need
+    not be the one the database is shared with. If the group cannot be set,
+    the migration goes ahead and says so: the rows of a finished job are
+    worth more than the group of the file, which its owner can set again.
+    """
+    if not hasattr(os, "chown"):
+        return
+    try:
+        group = os.stat(path).st_gid
+        if os.stat(replacement).st_gid != group:
+            os.chown(replacement, -1, group)
+    except OSError as error:
+        print(f"warning: {path} was rewritten with new columns and could "
+              f"not be given its previous group ({error}); check who may "
+              f"write it", file=sys.stderr)
 
 
 def _share_like(database, lock_path):

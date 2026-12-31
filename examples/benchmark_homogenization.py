@@ -107,6 +107,11 @@ def run(device, n, maxiter, nranks=1, precision="double"):
                              f"{out.stderr[-400:]}\n")
             return None
     r, c = d["results"], d["config"]
+    # The example's `converged` is deliberately not passed on. This benchmark
+    # times a fixed amount of work, at most `maxiter` iterations per load
+    # case, which the unpreconditioned solve uses up on all but the smallest
+    # grids (see the page): stopping at the limit is the measurement here,
+    # not a failed solve, and must not be recorded as `unconverged`.
     return dict(npts=c["nb_grid_pts_total"], iters=r["total_cg_iterations"],
                 secs=r["total_time_seconds"],
                 gbps=r.get("memory_throughput_GBps"), **db.memory_metrics(r))
@@ -217,7 +222,7 @@ def merged_from_rows(rows):
         if r["study"] != "time_vs_size":
             continue
         prec = db.norm_precision(r)
-        d.setdefault(prec, {}).setdefault(r["label"], {})[r["n"]] = r
+        d.setdefault(prec, {}).setdefault(db.config_key(r), {})[r["n"]] = r
     return d
 
 
@@ -394,7 +399,7 @@ def _commands(rows, maxiter, precisions):
     lines = []
     for key, label, _style in db.render_configs(rows, "time_vs_size"):
         r = next(r for r in rows
-                 if r["study"] == "time_vs_size" and r["label"] == key)
+                 if r["study"] == "time_vs_size" and db.config_key(r) == key)
         lines.append(f"# {label}")
         lines.append(db.config_command("homogenization.py", args,
                                        r["device"], int(r["nranks"])))

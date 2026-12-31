@@ -174,7 +174,7 @@ def merged_from_rows(rows):
     d = {}
     for r in rows:
         if r["study"] == "time_vs_size":
-            d.setdefault(r["label"], {})[r["n"]] = r
+            d.setdefault(db.config_key(r), {})[r["n"]] = r
     return d
 
 
@@ -303,7 +303,7 @@ def _commands(rows, configs):
     note = ""
     for key, label, _style in configs:
         r = next(r for r in rows
-                 if r["study"] == "time_vs_size" and r["label"] == key)
+                 if r["study"] == "time_vs_size" and db.config_key(r) == key)
         maxiter = r.get("maxiter")
         if not maxiter:
             note = ("\n\n`MAXITER` was not recorded for this run. "

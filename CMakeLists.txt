@@ -499,6 +499,21 @@ elseif(MUGRID_NATIVE_ARCH AND MUGRID_HAS_MCPU_NATIVE)
 else()
     string(APPEND MUGRID_BUILD_OPTIONS "; arch=default")
 endif()
+# The GPU kernels are compiled by another compiler with flags of its own
+foreach(_gpu IN ITEMS CUDA HIP)
+    if(MUGRID_ENABLE_${_gpu})
+        string(APPEND MUGRID_BUILD_OPTIONS
+               "; ${_gpu}_COMPILER=${CMAKE_${_gpu}_COMPILER_ID} ${CMAKE_${_gpu}_COMPILER_VERSION}"
+               "; ${_gpu}FLAGS=${CMAKE_${_gpu}_FLAGS}")
+        foreach(_config IN LISTS _mugrid_configs)
+            string(TOUPPER "${_config}" _config)
+            string(APPEND MUGRID_BUILD_OPTIONS
+                   "; ${_gpu}FLAGS_${_config}=${CMAKE_${_gpu}_FLAGS_${_config}}")
+        endforeach()
+        string(APPEND MUGRID_BUILD_OPTIONS
+               "; ${_gpu}_ARCHITECTURES=${CMAKE_${_gpu}_ARCHITECTURES}")
+    endif()
+endforeach()
 string(APPEND MUGRID_BUILD_OPTIONS "; coverage=${MUGRID_ENABLE_COVERAGE}")
 # The value becomes a C++ string literal
 string(REPLACE "\\" "\\\\" MUGRID_BUILD_OPTIONS "${MUGRID_BUILD_OPTIONS}")
