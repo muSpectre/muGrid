@@ -374,7 +374,7 @@ def main():
     args = ap.parse_args()
 
     if args.aggregate_only:
-        prov = db.run_provenance()
+        prov = db.run_provenance(db_path=args.db)
         rows = db.cache_rows(BENCHMARK, ["time_vs_size"], prov, args.cache_dir)
         if not rows:
             sys.exit("Nothing cached for the current commit — nothing to record.")
@@ -382,7 +382,7 @@ def main():
         sys.stderr.write(f"aggregated {len(rows)} cached points into {args.db}\n")
         return
     elif not args.render_only:
-        prov = db.run_provenance()
+        prov = db.run_provenance(db_path=args.db)
         rows = collect(args, prov)
         if not rows:
             sys.exit("No successful runs — nothing to record.")

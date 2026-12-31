@@ -478,8 +478,28 @@ endif()
 # What changes the generated code besides compiler and build type. Benchmark
 # results are replayed from a cache only for a build that agrees here, so an
 # instrumented build never passes for a plain one.
-set(MUGRID_BUILD_OPTIONS
-    "CXXFLAGS=${CMAKE_CXX_FLAGS}; coverage=${MUGRID_ENABLE_COVERAGE}")
+set(MUGRID_BUILD_OPTIONS "CXXFLAGS=${CMAKE_CXX_FLAGS}")
+# The flags of the build type; with a multi-config generator those of every
+# configuration, of which `build_type` names the one that was built
+if(CMAKE_CONFIGURATION_TYPES)
+    set(_mugrid_configs ${CMAKE_CONFIGURATION_TYPES})
+else()
+    set(_mugrid_configs ${CMAKE_BUILD_TYPE})
+endif()
+foreach(_config IN LISTS _mugrid_configs)
+    string(TOUPPER "${_config}" _config)
+    string(APPEND MUGRID_BUILD_OPTIONS
+           "; CXXFLAGS_${_config}=${CMAKE_CXX_FLAGS_${_config}}")
+endforeach()
+# What MUGRID_NATIVE_ARCH added, which is not part of the flags above
+if(MUGRID_NATIVE_ARCH AND MUGRID_HAS_MARCH_NATIVE)
+    string(APPEND MUGRID_BUILD_OPTIONS "; arch=-march=native")
+elseif(MUGRID_NATIVE_ARCH AND MUGRID_HAS_MCPU_NATIVE)
+    string(APPEND MUGRID_BUILD_OPTIONS "; arch=-mcpu=native")
+else()
+    string(APPEND MUGRID_BUILD_OPTIONS "; arch=default")
+endif()
+string(APPEND MUGRID_BUILD_OPTIONS "; coverage=${MUGRID_ENABLE_COVERAGE}")
 # The value becomes a C++ string literal
 string(REPLACE "\\" "\\\\" MUGRID_BUILD_OPTIONS "${MUGRID_BUILD_OPTIONS}")
 string(REPLACE "\"" "\\\"" MUGRID_BUILD_OPTIONS "${MUGRID_BUILD_OPTIONS}")

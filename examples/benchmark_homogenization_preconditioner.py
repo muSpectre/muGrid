@@ -755,15 +755,25 @@ def _commands(rows, dim, precisions):
         lines.append(db.config_command("homogenization.py",
                                        args("{" + "|".join(Ps) + "}", it[0]),
                                        "cpu", 1))
-    for key, label, _style in db.render_configs(rows, "reference_timing"):
-        cfg = [r for r in rows
-               if r["study"] == "reference_timing" and r["label"] == key]
-        Ps = preconds_in({r.get("precond") or "reference" for r in cfg})
-        lines.append(f"# Solve time, {label}")
-        lines.append(db.config_command(
-            "homogenization.py",
-            args(Ps[0] if len(Ps) == 1 else "{" + "|".join(Ps) + "}", cfg[0]),
-            cfg[0]["device"], int(cfg[0]["nranks"])))
+    for key, _label, _style in db.render_configs(rows, "reference_timing"):
+        # One command per rank count: the precisions are measured by separate
+        # jobs, and each command states what was run with that count
+        by_ranks = {}
+        for r in rows:
+            if r["study"] == "reference_timing" and r["label"] == key:
+                by_ranks.setdefault(int(r["nranks"]), []).append(r)
+        for nranks, cfg in sorted(by_ranks.items()):
+            Ps = preconds_in({r.get("precond") or "reference" for r in cfg})
+            run = [p for p in precisions
+                   if any(db.norm_precision(r) == p for r in cfg)]
+            lines.append(f"# Solve time, {db.CONFIG_META[key]['label'](nranks)}")
+            lines.append(db.config_command(
+                "homogenization.py",
+                args(Ps[0] if len(Ps) == 1 else "{" + "|".join(Ps) + "}",
+                     cfg[0],
+                     precision=(run[0] if len(run) == 1
+                                else "{" + "|".join(run) + "}")),
+                cfg[0]["device"], nranks))
     pf = [r for r in rows if r["study"] == "phase_field"]
     if pf:
         Ps = preconds_in({r["precond"] for r in pf})
@@ -923,7 +933,7 @@ def main():
     args = ap.parse_args()
 
     if args.aggregate_only:
-        prov = db.run_provenance()
+        prov = db.run_provenance(db_path=args.db)
         rows = db.cache_rows(BENCHMARK, args.studies, prov, args.cache_dir)
         if not rows:
             sys.exit("Nothing cached for the current commit — nothing to record.")
@@ -931,7 +941,7 @@ def main():
         sys.stderr.write(f"aggregated {len(rows)} cached points into {args.db}\n")
         return
     elif not args.render_only:
-        prov = db.run_provenance()
+        prov = db.run_provenance(db_path=args.db)
         rows = collect(args, prov)
         if not rows:
             sys.exit("No successful runs — nothing to record.")

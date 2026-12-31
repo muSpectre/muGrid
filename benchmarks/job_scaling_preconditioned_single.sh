@@ -48,7 +48,7 @@ python3 examples/benchmark_homogenization_preconditioner.py \
     --max-size $MAX_SIZE \
     --cpu1-max-size $CPU1_MAX_SIZE \
     --mpi-cpu-ranks 92 \
-    --maxiter 10 \
+    --maxiter 100 \
     --tol 1e-6
 
 echo

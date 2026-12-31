@@ -71,6 +71,7 @@ namespace muGrid {
   TEST_CASE("build_info_options_name_flags_and_coverage") {
     const std::string options{version::build_info().at("options")};
     CHECK_EQ(options.rfind("CXXFLAGS=", 0), 0);
+    CHECK_NE(options.find("; arch="), std::string::npos);
     CHECK_NE(options.find("; coverage="), std::string::npos);
   }
 

@@ -94,8 +94,9 @@ namespace muGrid {
          * compiler), `build_type` (the CMake build type), `gpu_runtime`
          * (GPU toolkit and its version, e.g. "CUDA 12.6.85"; empty for a
          * build without GPU support), `eigen` (the version of Eigen) and
-         * `options` (the C++ flags given to CMake and whether the build is
-         * instrumented for coverage).
+         * `options` (the C++ flags given to CMake and those of the build
+         * type, whether the code is tuned for the CPU of the build machine,
+         * and whether the build is instrumented for coverage).
          * A value is empty where CMake could not determine it.
          *
          * @return A map from these keys to their values at configure time.

@@ -55,6 +55,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -120,16 +121,25 @@ def git_commit():
     return _git("rev-parse", "--short", "HEAD") or "unknown"
 
 
-def git_dirty():
+def git_dirty(db_path=None):
     """1 if the checkout differs from its commit, else 0.
 
-    The results database is left out: it is tracked and the benchmarks append
-    to it, so the first study of a job would otherwise make the checkout
-    dirty, and no later one could read or write the cache of data points.
+    The results database is left out, and the file its writers lock: the
+    database is tracked and the benchmarks append to it, so the first study
+    of a job would otherwise make the checkout dirty, and no later one could
+    read or write the cache of data points. `db_path` is the database the
+    run writes to, if it is not the default one.
     """
-    database = os.path.relpath(DB_PATH, REPO_ROOT).replace(os.sep, "/")
+    generated = []
+    for database in {DB_PATH, db_path or DB_PATH}:
+        relative = os.path.relpath(os.path.abspath(database), REPO_ROOT)
+        if relative.startswith(os.pardir):
+            continue  # outside the checkout: not in its status anyway
+        relative = relative.replace(os.sep, "/")
+        generated += [relative, f"{relative}.lock"]
     return 1 if _git("status", "--porcelain", "--", ".",
-                     f":(exclude){database}") else 0
+                     *(f":(exclude,literal){name}"
+                       for name in sorted(generated))) else 0
 
 
 def detect_cpu():
@@ -323,11 +333,26 @@ def build_metadata():
             meta["mpi"] = info.get("mpi") or "none"
             meta["gpu_runtime"] = info.get("gpu_runtime") or "none"
             meta["libraries"] = info.get("libraries", "")
-            if info.get("version") and "options" in info:
-                meta["build_id"] = f"{info['version']} | {info['options']}"
+            meta["build_id"] = _build_id(info)
             return meta
     _warn_build_unknown((out.stderr.strip().splitlines() or ["no output"])[-1])
     return meta
+
+
+def _build_id(info):
+    """What identifies the code of the loaded muGrid to the cache of data
+    points: the revision it was compiled from and its build options.
+
+    Empty, which switches the cache off, if that does not identify the code:
+    a build that does not know its revision (compiled from a source archive),
+    or one of a modified checkout. Two such builds can differ and still
+    report the same version.
+    """
+    version = info.get("version") or ""
+    if (not version or "options" not in info or version == "unknown"
+            or version.endswith("-dirty")):
+        return ""
+    return f"{version} | {info['options']}"
 
 
 def _warn_build_unknown(reason):
@@ -338,14 +363,18 @@ def _warn_build_unknown(reason):
           f"the build columns of this run stay blank", file=sys.stderr)
 
 
-def run_provenance(timestamp=None):
-    """Provenance fields shared by every row of one run (captured once)."""
+def run_provenance(timestamp=None, db_path=None):
+    """Provenance fields shared by every row of one run (captured once).
+
+    `db_path` is the database the run appends to, if not the default one;
+    appending to it does not make the checkout count as dirty.
+    """
     gpu, _ = detect_gpu()
     return {
         "timestamp": timestamp or now_iso(),
         "version": git_version(),
         "commit": git_commit(),
-        "dirty": git_dirty(),
+        "dirty": git_dirty(db_path),
         "cpu": detect_cpu(),
         "gpu": gpu,
         **build_metadata(),
@@ -479,16 +508,31 @@ def set_grid_size_xaxis(ax, ns, dim):
 
 
 def render_configs(rows, study):
-    """Ordered (key, label, style) for the configs present in `study` rows."""
-    nr = {}
+    """Ordered (key, label, style) for the configs present in `study` rows.
+
+    The label states the rank count of the rows. The precisions of a page are
+    measured by separate jobs, which need not use the same count: if they
+    differ, the label gives each count with the precisions it belongs to,
+    and does not pass the first one off as that of every curve.
+    """
+    ranks = {}
     for r in rows:
         if r["study"] == study:
-            nr.setdefault(r["label"], r["nranks"])
+            by_count = ranks.setdefault(r["label"], {})
+            by_count.setdefault(int(r["nranks"]), set()).add(norm_precision(r))
     out = []
     for key in CONFIG_ORDER:
-        if key in nr:
-            meta = CONFIG_META[key]
-            out.append((key, meta["label"](nr[key]), meta["style"]))
+        if key not in ranks:
+            continue
+        meta = CONFIG_META[key]
+        if len(ranks[key]) == 1:
+            (count,) = ranks[key]
+        else:
+            count = " / ".join(
+                f"{nb} [" + ", ".join(PRECISION_LABEL[p] for p in PRECISIONS
+                                      if p in precisions) + "]"
+                for nb, precisions in sorted(ranks[key].items()))
+        out.append((key, meta["label"](count), meta["style"]))
     return out
 
 
@@ -556,8 +600,13 @@ def provenance_markdown(rows, study_titles=None):
             lines.append(f"    - **Date:** not recorded "
                          f"{todo_metadata('run timestamp')}")
         lines.append(f"    - **Code version:** {_code_version(r0)}")
-        lines.append(f"    - **CPU:** {r0.get('cpu') or 'not recorded'}")
-        lines.append(f"    - **GPU:** {r0.get('gpu') or 'not recorded'}")
+        for label, key in (("CPU", "cpu"), ("GPU", "gpu")):
+            # As below: an aggregated run can hold points of several machines
+            values = sorted({str(r[key]) for r in rr if r.get(key)})
+            lines.append(f"    - **{label}:** "
+                         + ("; ".join(values) if values else "not recorded")
+                         + (" (differs between the points of this run)"
+                            if len(values) > 1 else ""))
         for label, key, field in RUN_METADATA:
             # One run can hold points of several jobs (`--aggregate-only`
             # collects what the cache has): what differs between them is
@@ -635,6 +684,25 @@ def _migrate_header(path):
         raise
 
 
+def _share_like(database, lock_path):
+    """Give a new lock file the group and permissions of `database`.
+
+    Whoever may append to the database must be able to open its lock. Left
+    to the umask of the first writer, the lock of a group-writable database
+    would typically be writable by that writer alone, and lock everybody
+    else out of a database they could write to before the lock existed.
+    Best effort: a writer that may not do this is no worse off than without.
+    """
+    try:
+        status = os.stat(database)
+    except OSError:
+        return  # no database yet: it and its lock both follow the umask
+    with contextlib.suppress(OSError, AttributeError):
+        os.chown(lock_path, -1, status.st_gid)
+    with contextlib.suppress(OSError):
+        os.chmod(lock_path, stat.S_IMODE(status.st_mode))
+
+
 # What flock() reports on a file system without locks
 _NO_LOCKS = {getattr(errno, name)
              for name in ("ENOSYS", "ENOTSUP", "EOPNOTSUPP")
@@ -662,7 +730,11 @@ def _writers_lock(path):
     except ImportError:
         yield
         return
-    with open(f"{path}.lock", "a") as lock_file:
+    lock_path = f"{path}.lock"
+    created = not os.path.exists(lock_path)
+    with open(lock_path, "a") as lock_file:
+        if created:
+            _share_like(path, lock_path)
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX)
         except OSError as error:
@@ -682,6 +754,9 @@ def append_rows(rows, path=DB_PATH):
     append at the same time (see `_writers_lock`)."""
     if not rows:
         return
+    # The file itself, if `path` is a link to it: a migration replaces what
+    # it is given, and every writer must take the lock next to the same file
+    path = os.path.realpath(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with _writers_lock(path):
         # Only now is it known whether the file exists and what its header is
@@ -847,10 +922,12 @@ def result_columns(result):
     A solve that stopped at the iteration limit (``converged`` is False) gets
     the status `UNCONVERGED` and the iteration count it stopped at, and no
     time: how long it took to give up is not a time to solution, and must not
-    sit in a table or a plot next to those of the solves that finished.
+    sit in a table or a plot next to those of the solves that finished. Its
+    peak memory is kept: the run did allocate it, whatever came of the solve.
     """
     if result.get("converged") is False:
-        return {"status": UNCONVERGED, "iters": result.get("iters")}
+        return {"status": UNCONVERGED, "iters": result.get("iters"),
+                **memory_columns(result)}
     return {"status": "ok",
             **{key: value for key, value in result.items()
                if key != "converged"}}
@@ -864,31 +941,66 @@ CACHE_KEY_FIELDS = ("benchmark", "study", "label", "device", "nranks", "dim",
                     "prec_precision", "material")
 
 
-def _cache_digest(fields, commit):
+def cache_identity(prov):
+    """What a cached number belongs to besides the commit of the checkout:
+    the loaded muGrid (`build_id` and BUILD_FIELDS, which include the node
+    count of the job) and the hardware it ran on.
+
+    It is part of the key of a cache record. Builds of one commit therefore
+    keep their records side by side (a Debug sweep does not replace the
+    points of a Release sweep that is still running), and so do the node
+    types of a cluster that share a checkout and a build.
+    """
+    return {"build_id": prov.get("build_id") or "",
+            "build": {key: str(prov.get(key, "")) for key in BUILD_FIELDS},
+            "cpu": str(prov.get("cpu") or ""),
+            "gpu": str(prov.get("gpu") or "")}
+
+
+def _record_identity(record):
+    """`cache_identity` of what a cache record was measured with."""
+    return cache_identity({**(record.get("build") or {}),
+                           "build_id": record.get("build_id"),
+                           "cpu": record.get("cpu"),
+                           "gpu": record.get("gpu")})
+
+
+def _cache_digest(fields, commit, identity):
     payload = {k: fields.get(k) for k in CACHE_KEY_FIELDS}
-    blob = json.dumps(payload, sort_keys=True, default=str)
+    blob = json.dumps([payload, identity], sort_keys=True, default=str)
     return hashlib.sha1(f"{commit}|{blob}".encode()).hexdigest()[:16]
 
 
-def cache_path(fields, commit, cache_dir=CACHE_DIR):
-    """File holding the cached result for one point at one commit."""
-    return os.path.join(cache_dir, str(fields["benchmark"]),
-                        str(fields["study"]),
-                        f"{_cache_digest(fields, commit)}.json")
+def cache_path(fields, prov, cache_dir=CACHE_DIR):
+    """File holding the cached result for one point at the commit, build
+    and hardware of `prov`."""
+    return os.path.join(
+        cache_dir, str(fields["benchmark"]), str(fields["study"]),
+        f"{_cache_digest(fields, prov['commit'], cache_identity(prov))}.json")
 
 
-def cache_load(fields, commit, cache_dir=CACHE_DIR):
-    """Cached record dict for a point, or None if absent/unreadable."""
+def cache_load(fields, prov, cache_dir=CACHE_DIR):
+    """Cached record dict for a point measured at the commit, build and
+    hardware of `prov`, or None if absent/unreadable."""
     try:
-        with open(cache_path(fields, commit, cache_dir)) as fh:
-            return json.load(fh)
+        with open(cache_path(fields, prov, cache_dir)) as fh:
+            record = json.load(fh)
     except (OSError, ValueError):
         return None
+    # The file name is a digest: what it holds is checked, not assumed
+    if (record.get("commit") != prov["commit"]
+            or _record_identity(record) != cache_identity(prov)):
+        return None
+    return record
 
 
 def cache_store(record, cache_dir=CACHE_DIR):
     """Write a point record atomically to its cache file."""
-    path = cache_path(record["fields"], record["commit"], cache_dir)
+    path = os.path.join(
+        cache_dir, str(record["fields"]["benchmark"]),
+        str(record["fields"]["study"]),
+        _cache_digest(record["fields"], record["commit"],
+                      _record_identity(record)) + ".json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"  # unique per process -> no concurrent clobber
     with open(tmp, "w") as fh:
@@ -904,16 +1016,17 @@ def cached_point(fields, prov, runner, cache_dir=CACHE_DIR, force=False):
     `runner()` -> a metrics dict, the OOM sentinel ``db.OOM``, or None (transient
                failure).
 
-    On a cache hit (same commit and same build, working tree clean, not
-    `force`) the stored result is returned without running. Otherwise
-    `runner()` is invoked and a real measurement or an OOM outcome is written
-    to the cache, replacing a record of another build (None is NOT cached — it
-    is a transient failure worth retrying). Dirty working trees are never cached
-    (the commit alone does not identify the code). Returns ``(result, from_cache)``.
+    On a cache hit (same commit, build, job size and hardware, working tree
+    clean, not `force`) the stored result is returned without running.
+    Otherwise `runner()` is invoked and a real measurement or an OOM outcome
+    is written to the cache (None is NOT cached — it is a transient failure
+    worth retrying). Dirty working trees are never cached (the commit alone
+    does not identify the code). Returns ``(result, from_cache)``.
 
-    The caller writes a replayed result into a row with `prov`'s build, so a
-    record counts only if it was measured with that build (`same_build`): a
-    Debug build must not replay the timings of a Release build of the commit.
+    The caller writes a replayed result into a row with `prov`'s build and
+    hardware, so a record counts only if it was measured with them
+    (`cache_identity`): a Debug build must not replay the timings of a
+    Release build of the commit, nor one node type those of another.
     """
     commit = prov["commit"]
     # The commit is that of the checkout, i.e. of the benchmark scripts. The
@@ -921,8 +1034,8 @@ def cached_point(fields, prov, runner, cache_dir=CACHE_DIR, force=False):
     # says which code a number belongs to, and the cache is left alone.
     clean = str(prov.get("dirty", 0)) == "0" and bool(prov.get("build_id"))
     if clean and not force:
-        rec = cache_load(fields, commit, cache_dir)
-        if rec is not None and same_build(rec, prov):
+        rec = cache_load(fields, prov, cache_dir)
+        if rec is not None:
             return rec["result"], True
     result = runner()
     if clean and result is not None:
@@ -940,24 +1053,23 @@ def cached_point(fields, prov, runner, cache_dir=CACHE_DIR, force=False):
     return result, False
 
 
-def same_build(record, prov, job=True):
-    """Whether cache `record` was measured with the build and job of `prov`.
+def same_build(record, prov):
+    """Whether cache `record` was measured with the muGrid build of `prov`.
 
     Compares `build_id`, which is the revision the loaded muGrid was compiled
-    from and its build options, and BUILD_FIELDS; with ``job=False`` all of
-    them but the node count, which belongs to the job and not to the build.
-    The commit of the checkout does not say this: the muGrid that is
-    installed may be older than the checkout, or instrumented. A record
-    without a `build_id`, or a `prov` without one (muGrid could not be asked
-    how it was built), never matches: its numbers cannot be shown to come
-    from the current build, so they are not replayed as if they did.
+    from and its build options, and BUILD_FIELDS but the node count, which
+    belongs to the job and not to the build. The commit of the checkout does
+    not say this: the muGrid that is installed may be older than the
+    checkout, or instrumented. A record without a `build_id`, or a `prov`
+    without one (muGrid could not be asked how it was built), never matches:
+    its numbers cannot be shown to come from the current build.
     """
     build_id = prov.get("build_id")
     if not build_id or record.get("build_id") != build_id:
         return False
     recorded = record.get("build") or {}
     return all(str(recorded.get(key, "")) == str(prov.get(key, ""))
-               for key in BUILD_FIELDS if job or key != "nodes")
+               for key in BUILD_FIELDS if key != "nodes")
 
 
 def cache_rows(benchmark, studies, prov, cache_dir=CACHE_DIR):
@@ -965,16 +1077,17 @@ def cache_rows(benchmark, studies, prov, cache_dir=CACHE_DIR):
     commit and build — the snapshot `--aggregate-only` appends to the DB as one
     dated run.
 
-    The row's timestamp is this aggregation's (so all rows form one run), but the
-    machine/version/commit are the cache's (what actually produced the number).
-    Points measured with another build of the commit are left out
-    (`same_build`): a run is rendered with one provenance, which would then be
-    wrong for them. The node count is not compared, so that the points of a
-    batch job can be aggregated from a login node; each row keeps the count
-    of the job that measured it, and the page lists them if they differ.
+    The row's timestamp is this aggregation's (so all rows form one run), but
+    the machine/version/commit are the cache's (what actually produced the
+    number). Points measured with another build of the commit are left out
+    (`same_build`). Neither the node count nor the hardware is compared, so
+    that the points of batch jobs can be aggregated from a login node; each
+    row keeps those of the job that measured it, and the page lists them if
+    they differ. Of a point measured by several such jobs, the most recent
+    measurement is taken.
     """
     commit = prov["commit"]
-    rows = []
+    latest = {}
     for study in studies:
         d = os.path.join(cache_dir, str(benchmark), str(study))
         if not os.path.isdir(d):
@@ -987,19 +1100,27 @@ def cache_rows(benchmark, studies, prov, cache_dir=CACHE_DIR):
                     rec = json.load(fh)
             except (OSError, ValueError):
                 continue
-            if (rec.get("commit") != commit
-                    or not same_build(rec, prov, job=False)):
+            if rec.get("commit") != commit or not same_build(rec, prov):
                 continue
             f = rec.get("fields", {})
-            row = {"timestamp": prov["timestamp"], "version": rec.get("version"),
-                   "commit": rec.get("commit"), "dirty": 0, "cpu": rec.get("cpu"),
-                   "gpu": rec.get("gpu"), **rec.get("build", {}), **f}
-            if f.get("n") is not None and f.get("dim") is not None:
-                row["npts"] = int(f["n"]) ** int(f["dim"])
-            res = rec.get("result")
-            if res == OOM:
-                row["status"] = "oom"
-            elif isinstance(res, dict):
-                row.update(result_columns(res))
-            rows.append(row)
+            point = json.dumps({k: f.get(k) for k in CACHE_KEY_FIELDS},
+                               sort_keys=True, default=str)
+            if (point in latest and str(rec.get("measured_at") or "")
+                    <= str(latest[point].get("measured_at") or "")):
+                continue
+            latest[point] = rec
+    rows = []
+    for rec in latest.values():
+        f = rec.get("fields", {})
+        row = {"timestamp": prov["timestamp"], "version": rec.get("version"),
+               "commit": rec.get("commit"), "dirty": 0, "cpu": rec.get("cpu"),
+               "gpu": rec.get("gpu"), **rec.get("build", {}), **f}
+        if f.get("n") is not None and f.get("dim") is not None:
+            row["npts"] = int(f["n"]) ** int(f["dim"])
+        res = rec.get("result")
+        if res == OOM:
+            row["status"] = "oom"
+        elif isinstance(res, dict):
+            row.update(result_columns(res))
+        rows.append(row)
     return rows

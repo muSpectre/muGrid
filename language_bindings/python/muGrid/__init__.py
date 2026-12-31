@@ -312,7 +312,9 @@ def build_info():
         the version of Eigen
     ``options``
         what else changes the generated code: the C++ flags given to CMake
-        and whether the build is instrumented for coverage
+        and those of the build type, whether the code is tuned for the CPU
+        of the build machine (``MUGRID_NATIVE_ARCH``), and whether the build
+        is instrumented for coverage
     ``mpi``
         the MPI library, e.g. ``Open MPI v4.1.6``; empty without MPI
     ``netcdf``
