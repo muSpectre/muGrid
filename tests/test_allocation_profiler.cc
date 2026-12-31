@@ -155,6 +155,10 @@ namespace muGrid {
     // else. The profiler works on the names of the spaces, so this needs no
     // GPU. On a unified-memory machine the pools cannot answer this: host and
     // device buffers share the "unified" pool there.
+    // Every record names device 0: on a GPU build the report asks each
+    // recorded device for its capacity, and selecting a device the machine
+    // does not have leaves an error behind that fails the next device
+    // allocation of the process.
     TEST_CASE("device_peak_counts_device_requests_only") {
         auto & prof{AllocationProfiler::instance()};
         const bool was_enabled{prof.is_enabled()};
@@ -168,7 +172,7 @@ namespace muGrid {
         CHECK_EQ(prof.report().device_peak, 0u);
 
         prof.record_alloc(&handles[1], "device-a", "cuda:0", 300);
-        prof.record_alloc(&handles[2], "device-b", "cuda:1", 200);
+        prof.record_alloc(&handles[2], "device-b", "cuda:0", 200);
         CHECK_EQ(prof.report().device_current, 500u);
         CHECK_EQ(prof.report().device_peak, 500u);
 
