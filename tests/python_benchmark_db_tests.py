@@ -1241,6 +1241,28 @@ def test_host_layout_benchmark_measures_and_tabulates_both_layouts(
     assert os.path.getsize(tmp_path / "plot.png") > 0
 
 
+@pytest.mark.parametrize("returncode, stderr, stdout, expected", [
+    (1, "numpy._core._exceptions._ArrayMemoryError: Unable to allocate 9 GiB",
+     "", "oom"),
+    (1, "MemoryError", "", "oom"),
+    (1, "", "terminate called after throwing std::bad_alloc", "oom"),
+    (-9, "", "", "oom"),
+    (1, "ValueError: something else", "", None)])
+def test_host_layout_run_tells_out_of_memory_from_other_failures(
+        monkeypatch, returncode, stderr, stdout, expected):
+    """Out of memory is recorded and ends the series; any other failure is
+    tried again by the next job"""
+    pytest.importorskip("matplotlib")
+    import benchmark_host_layout as driver
+
+    monkeypatch.setattr(
+        driver.subprocess, "run",
+        lambda cmd, **kwargs: types.SimpleNamespace(
+            returncode=returncode, stderr=stderr, stdout=stdout))
+    result = driver.run(16, 1, "soa", "double", 10)
+    assert result is (db.OOM if expected == "oom" else None)
+
+
 @pytest.mark.parametrize("script", ["job_host_layout_double.sh",
                                     "job_host_layout_single.sh"])
 def test_host_layout_jobs_ask_for_what_the_driver_takes(script, monkeypatch):

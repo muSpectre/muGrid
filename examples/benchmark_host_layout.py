@@ -28,6 +28,7 @@ import sys
 import tempfile
 
 import benchmark_db as db
+from benchmark_homogenization import _looks_like_oom as looks_like_oom
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOMOG = os.path.join(HERE, "homogenization.py")
@@ -60,7 +61,7 @@ def run(n, nranks, layout, precision, maxiter):
             with open(out_path) as fh:
                 d = json.load(fh)
         except (OSError, ValueError):
-            if out.returncode == -9 or "bad_alloc" in out.stderr:
+            if looks_like_oom(out):
                 return db.OOM
             sys.stderr.write(f"  [{layout} n={n} ranks={nranks}] no JSON\n"
                              f"{out.stderr[-400:]}\n")
