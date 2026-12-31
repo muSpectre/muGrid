@@ -231,8 +231,23 @@ if info.get("eigen"):
 # and other distributions merely start with "cupy" (cupy-xarray). Left out
 # if no distribution provides it, or more than one.
 providers = metadata.packages_distributions()
+
+
+def providers_of(module):
+    names = set(providers.get(module, []))
+    if not names:
+        # Python 3.10 lists only distributions that ship a top_level.txt,
+        # which those built without setuptools (NumPy 2) do not: look for
+        # the package among the files each distribution installed
+        for dist in metadata.distributions():
+            if any(len(path.parts) > 1 and path.parts[0] == module
+                   for path in dist.files or []):
+                names.add(dist.metadata["Name"])
+    return sorted(name for name in names if name)
+
+
 for label, module in (("NumPy", "numpy"), ("CuPy", "cupy")):
-    names = sorted(set(providers.get(module, [])))
+    names = providers_of(module)
     if len(names) == 1:
         version = metadata.version(names[0])
         libraries.append(f"{label} {version}" if names[0].lower() == module

@@ -210,6 +210,7 @@ def _libraries(monkeypatch, tmp_path, providers, versions):
     (stub / "sitecustomize.py").write_text(
         "from importlib import metadata\n"
         f"metadata.packages_distributions = lambda: {providers!r}\n"
+        "metadata.distributions = lambda: []\n"
         f"metadata.version = lambda name: {versions!r}[name]\n")
     monkeypatch.setenv("PYTHONPATH", str(stub))
     return db.build_metadata()["libraries"]
@@ -234,6 +235,23 @@ def test_library_versions_are_those_of_what_is_imported(
     versions = {"numpy": "2.3.0", "cupy-cuda12x": "13.4.0",
                 "cupy-cuda11x": "13.3.0", "cupy-xarray": "0.1.4"}
     assert _libraries(monkeypatch, tmp_path, providers, versions) == expected
+
+
+def test_library_is_found_if_its_distribution_lists_no_top_level(
+        monkeypatch, tmp_path):
+    """Python 3.10 does not list NumPy 2 among the providers of imports"""
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "sitecustomize.py").write_text(
+        "from importlib import metadata\n"
+        "metadata.packages_distributions = lambda: {}\n")
+    monkeypatch.setenv(
+        "PYTHONPATH", os.pathsep.join(
+            [str(stub)] + [p for p in sys.path if p]))
+    import numpy
+
+    assert f"NumPy {numpy.__version__}" in db.build_metadata(
+        )["libraries"].split("; ")
 
 
 # -- the per-point cache --------------------------------------------------- #
