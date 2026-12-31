@@ -240,18 +240,29 @@ def providers_of(module):
         # which those built without setuptools (NumPy 2) do not: look for
         # the package among the files each distribution installed
         for dist in metadata.distributions():
-            if any(len(path.parts) > 1 and path.parts[0] == module
-                   for path in dist.files or []):
-                names.add(dist.metadata["Name"])
+            try:
+                if any(len(path.parts) > 1 and path.parts[0] == module
+                       for path in dist.files or []):
+                    names.add(dist.metadata["Name"])
+            except Exception:
+                # An installation without usable metadata (a stray
+                # egg-info directory, say) provides nothing to report
+                continue
     return sorted(name for name in names if name)
 
 
 for label, module in (("NumPy", "numpy"), ("CuPy", "cupy")):
-    names = providers_of(module)
-    if len(names) == 1:
-        version = metadata.version(names[0])
-        libraries.append(f"{label} {version}" if names[0].lower() == module
-                         else f"{label} {version} ({names[0]})")
+    # What is installed next to muGrid must not cost the record of how
+    # muGrid itself was built: a library that cannot be looked up is left out
+    try:
+        names = providers_of(module)
+        if len(names) == 1:
+            version = metadata.version(names[0])
+            libraries.append(
+                f"{label} {version}" if names[0].lower() == module
+                else f"{label} {version} ({names[0]})")
+    except Exception:
+        pass
 info["libraries"] = "; ".join(libraries)
 print("MUGRID_BUILD_INFO " + json.dumps(info))
 """
@@ -280,20 +291,31 @@ def build_metadata():
     try:
         out = subprocess.run([sys.executable, "-c", _BUILD_QUERY],
                              capture_output=True, text=True, timeout=300)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as error:
+        _warn_build_unknown(str(error))
         return meta
     for line in out.stdout.splitlines():
         if line.startswith("MUGRID_BUILD_INFO "):
             try:
                 info = json.loads(line.split(" ", 1)[1])
             except ValueError:
-                return meta
+                break
             meta["compiler"] = info.get("compiler", "")
             meta["build_type"] = info.get("build_type", "")
             meta["mpi"] = info.get("mpi") or "none"
             meta["gpu_runtime"] = info.get("gpu_runtime") or "none"
             meta["libraries"] = info.get("libraries", "")
+            return meta
+    _warn_build_unknown((out.stderr.strip().splitlines() or ["no output"])[-1])
     return meta
+
+
+def _warn_build_unknown(reason):
+    """Say on stderr that the rows of this run will lack the build columns:
+    a run whose build is unknown is of little use as a baseline, and blank
+    cells alone do not say why."""
+    print(f"warning: could not ask muGrid how it was built ({reason}); "
+          f"the build columns of this run stay blank", file=sys.stderr)
 
 
 def run_provenance(timestamp=None):

@@ -98,6 +98,14 @@ def test_build_metadata_is_blank_if_mugrid_cannot_be_asked(monkeypatch):
     assert meta == {**{key: "" for key in db.BUILD_FIELDS}, "nodes": 1}
 
 
+def test_unknown_build_is_reported_with_its_reason(monkeypatch, capsys):
+    monkeypatch.setattr(db, "_BUILD_QUERY", "raise RuntimeError('no muGrid')")
+    db.build_metadata()
+    warning = capsys.readouterr().err
+    assert "could not ask muGrid how it was built" in warning
+    assert "RuntimeError: no muGrid" in warning
+
+
 def test_run_provenance_has_every_provenance_field():
     prov = db.run_provenance(timestamp="2026-12-31T00:00:00")
     assert set(prov) == set(db.PROVENANCE_FIELDS)
@@ -245,13 +253,37 @@ def test_library_is_found_if_its_distribution_lists_no_top_level(
     (stub / "sitecustomize.py").write_text(
         "from importlib import metadata\n"
         "metadata.packages_distributions = lambda: {}\n")
-    monkeypatch.setenv(
-        "PYTHONPATH", os.pathsep.join(
-            [str(stub)] + [p for p in sys.path if p]))
+    # In front of what the child inherits; it finds muGrid as this process
+    # does, which may be through the working directory
+    inherited = os.environ.get("PYTHONPATH")
+    monkeypatch.setenv("PYTHONPATH", str(stub) if not inherited
+                       else os.pathsep.join([str(stub), inherited]))
     import numpy
 
     assert f"NumPy {numpy.__version__}" in db.build_metadata(
         )["libraries"].split("; ")
+
+
+def test_build_is_recorded_if_the_libraries_cannot_be_looked_up(
+        monkeypatch, tmp_path):
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "muGrid.py").write_text(
+        "def build_info():\n"
+        "    return {'eigen': '5.0.1', 'compiler': 'GNU 13.3.0',\n"
+        "            'build_type': 'Release', 'mpi': '', 'gpu_runtime': ''}\n")
+    (stub / "sitecustomize.py").write_text(
+        "from importlib import metadata\n"
+        "def broken(*args):\n"
+        "    raise RuntimeError('no metadata')\n"
+        "metadata.packages_distributions = lambda: {'numpy': ['numpy']}\n"
+        "metadata.version = broken\n"
+        "metadata.distributions = broken\n")
+    monkeypatch.setenv("PYTHONPATH", str(stub))
+    meta = db.build_metadata()
+    assert meta["compiler"] == "GNU 13.3.0"
+    assert meta["build_type"] == "Release"
+    assert meta["libraries"] == "Eigen 5.0.1"
 
 
 # -- the per-point cache --------------------------------------------------- #
