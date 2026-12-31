@@ -39,6 +39,7 @@ set(MUGRID_TEST_SOURCES
     test_device_alloc.cc
     test_exception.cc
     test_environment.cc
+    test_version.cc
     test_field.cc
     test_field_gpu.cc
     test_field_collection.cc

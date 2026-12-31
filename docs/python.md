@@ -1008,6 +1008,27 @@ Pass the run's `communicator` to report rank and size, and the `Device` in use
 to report the GPU device. Disabled features are shown as `OFF` (`MPI: OFF`,
 `GPU: OFF`, `NetCDF: OFF`).
 
+```python
+muGrid.build_info()
+```
+
+Returns how the library was built, as a dict of strings:
+
+| Key | Value |
+| --- | --- |
+| `version` | µGrid version, as `muGrid.__version__`. |
+| `compiler` | C++ compiler and its version, e.g. `GNU 13.3.0`. |
+| `build_type` | CMake build type, e.g. `Release`. |
+| `gpu_runtime` | GPU toolkit and its version, e.g. `CUDA 12.6.85`; empty without GPU support. |
+| `eigen` | Version of Eigen. |
+| `options` | What else changes the generated code: the C++ flags given to CMake and those of the build type, whether the code is tuned for the CPU of the build machine (`MUGRID_NATIVE_ARCH`), and whether the build is instrumented for coverage. |
+| `mpi` | MPI library, e.g. `Open MPI v4.1.6`; empty without MPI. |
+| `netcdf` | NetCDF backend and version; empty without NetCDF. |
+
+Timings are comparable only between builds that agree in these values; the
+benchmark database stores them with every run. Calling the function does not
+start MPI.
+
 ## Timer
 
 The solvers and preconditioners accept a `timer` from the separate

@@ -24,9 +24,11 @@ the file. Columns:
 | group | columns | meaning |
 |---|---|---|
 | provenance | `timestamp`, `version`, `commit`, `dirty`, `cpu`, `gpu` | when/what/where — identical across all rows of one run |
+| build and job | `compiler`, `build_type`, `mpi`, `gpu_runtime`, `libraries`, `nodes`, `library_version`, `build_options` | how muGrid was built and what it ran with — identical across all rows of one run; blank in runs that predate the columns |
 | identity | `benchmark`, `study`, `label` | which plot/series the point belongs to |
 | parameters | `device`, `nranks`, `dim`, `n`, `npts`, `precond`, `precision`, `maxiter`, `tol` | enough to reproduce the run |
 | results | `iters`, `secs`, `gbps`, `E`, `status` | the measurement; `status` is `ok` or `oom` (ran out of memory) |
+| memory | `host_mem_gb`, `device_mem_gb` | peak memory of the data point in GB (10⁹ bytes), summed over the ranks |
 
 - `version` is `git describe --tags --always --dirty`; `commit` is the short
   hash; `dirty=1` flags an uncommitted working tree (avoid for runs you intend
@@ -37,6 +39,26 @@ the file. Columns:
   per precision (separate jobs, hence separate `timestamp`s); the pages overlay
   whatever precisions are present — latest run *per precision* — with fp64 drawn
   solid and fp32 dashed.
+- `compiler` and `build_type` name the C++ compiler and the CMake build type;
+  `mpi` and `gpu_runtime` the MPI library and the GPU toolkit with their
+  versions (`none` for a build without); `libraries` the versions of Eigen,
+  NumPy and CuPy; `nodes` the node count of the batch job (1 outside one);
+  `library_version` the revision the muGrid in use was compiled from, which
+  need not be the checkout's (`version`, `commit`), and `build_options` its
+  compiler flags, CPU tuning and instrumentation.
+  They are read from the muGrid the data points import
+  (`muGrid.build_info()`). Compare timings only between runs that agree in
+  them.
+- `host_mem_gb` is the peak resident set size of the solve's process(es):
+  everything they hold in host memory, the interpreter included. `device_mem_gb`
+  is the peak of what muGrid's device allocator handed out, CuPy's arrays
+  included (the examples route CuPy through muGrid); it is blank for a run on
+  the CPU. Points measured before the columns existed have blank cells.
+- Several jobs may append to the database at the same time: writers take a
+  lock on `results.csv.lock` (git-ignored), so that a job that migrates the
+  header to new columns cannot drop the rows another one appends meanwhile.
+  This needs a file system with working file locks; without them the writers
+  run unlocked.
 - A **run** is one invocation of a benchmark script: all its rows share one
   `timestamp`. Rendering selects the most recent run for a benchmark by default
   (`--timestamp <date-or-prefix>` picks an older one).
@@ -54,14 +76,15 @@ Current `benchmark`/`study` values:
 
 Every rendered result states the provenance stored with its run: the run
 timestamp, the code version (`version`, `commit`, `dirty`), the CPU model and
-logical core count, the GPU model and count, and the run parameters (device,
-MPI rank count, grid size, preconditioner, precision, iteration limit,
-tolerance), from which the pages reconstruct the command line of each data
-point. The database does **not** record the compiler, library versions (FFT
-backend, Eigen, pybind11, NumPy), the MPI implementation, the CUDA/ROCm
-version, or the node configuration (node count, ranks per node); the pages
-flag each of these with a `<!-- TODO: benchmark metadata missing: ... -->`
-marker (`benchmark_db.UNRECORDED_METADATA`).
+logical core count, the GPU model and count, the compiler and build type, the
+MPI library, the GPU toolkit, the library versions, the node count, and the
+run parameters (device, MPI rank count, grid size, preconditioner, precision,
+iteration limit, tolerance), from which the pages reconstruct the command line
+of each data point. Runs that predate the build and job columns have blank
+cells there; the pages flag each with a
+`<!-- TODO: benchmark metadata missing: ... -->` marker
+(`benchmark_db.RUN_METADATA`). The database does **not** record the ranks per
+node of a multi-node job or the versions of the FFT backend and pybind11.
 
 ## Workflow
 
@@ -78,6 +101,7 @@ precisions. The Poisson case is a single (double-precision) script:
 | unpreconditioned vs reference, CG iteration count (1 CPU core) | `job_compare_preconditioner_{double,single}.sh` | `homogenization_preconditioner` / `iterations` |
 | unpreconditioned solve time, device/MPI scaling | `job_scaling_unpreconditioned_{double,single}.sh` | `homogenization` / `time_vs_size` |
 | reference-preconditioned solve time, device/MPI scaling | `job_scaling_preconditioned_{double,single}.sh` | `homogenization_preconditioner` / `reference_timing` |
+| multigrid- (`-P heterogeneous-multigrid`) next to reference-preconditioned: CG iteration count and solve time | `job_scaling_multigrid_{double,single}.sh` | `homogenization_preconditioner` / `iterations` and `reference_timing` |
 
 ```bash
 # 1. Measure — submit any subset (each appends to the DB). Run both precisions
@@ -90,6 +114,8 @@ sbatch benchmarks/job_scaling_unpreconditioned_double.sh
 sbatch benchmarks/job_scaling_unpreconditioned_single.sh
 sbatch benchmarks/job_scaling_preconditioned_double.sh
 sbatch benchmarks/job_scaling_preconditioned_single.sh
+sbatch benchmarks/job_scaling_multigrid_double.sh
+sbatch benchmarks/job_scaling_multigrid_single.sh
 
 # 2. Render ALL pages and plots from the DB (no measuring; runs on the head
 #    node). Each page combines the latest run of each of its studies AND each
@@ -99,6 +125,14 @@ benchmarks/make_docs.sh
 # 3. Commit the updated database and pages:
 git add benchmarks/results.csv docs/benchmark*.md docs/benchmark*.png
 ```
+
+A page shows the latest run of each study, so the multigrid jobs measure the
+reference preconditioner in the same run: after them, the page compares the
+two. They use 16 MPI ranks on the CPU where the other jobs use 92: the
+multigrid needs an even number of at least 4 grid points per axis on every
+rank. The 2 × 2 × 23 split of 92 ranks never gives that, and the 2 × 2 × 16
+split of 64 ranks only from 64³ on; the 2 × 2 × 4 split of 16 ranks does for
+every size of the sweep.
 
 The job scripts only collect data (they pass `--collect-only`, `--precision`, and
 `--jobs`; the drivers can also restrict to a single `--studies` value). To
@@ -120,8 +154,14 @@ append rows with the same schema.
 Every data point (one benchmark/study/config/size/precision/… combination) is an
 independent measurement of one code version, reproducible up to timing noise. As
 each point finishes, its result is written to its own JSON file under
-`benchmarks/cache/`, keyed by the **commit** plus the point's identity. This buys
-three things:
+`benchmarks/cache/`, keyed by the **commit**, the point's identity, the build
+and the machine. A cached point is reused only by the build that measured it
+(same compiled revision, build options, compiler, build type, MPI library, GPU
+toolkit, library versions and node count) on the same CPU and GPU model: a
+Debug build never replays the timings of a Release build of the same commit,
+nor one node type those of another, and their records sit side by side. A
+muGrid compiled from a modified or unknown revision is not cached at all. This
+buys three things:
 
 - **Resumability.** If a collection job hits its wall-clock limit or is killed,
   just **resubmit it**: the finished points replay from the cache in seconds and

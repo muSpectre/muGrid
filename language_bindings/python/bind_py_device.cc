@@ -203,6 +203,8 @@ void add_device_classes(py::module & mod) {
             const auto rep{AllocationProfiler::instance().report()};
             py::dict out{};
             out["elapsed_seconds"] = rep.elapsed_seconds;
+            out["device_current_bytes"] = rep.device_current;
+            out["device_peak_bytes"] = rep.device_peak;
             py::dict pools{};
             for (const auto & pool : rep.pools) {
                 py::dict p{};
@@ -232,7 +234,11 @@ void add_device_classes(py::module & mod) {
         R"pbdoc(
         Return the recorded Field memory usage as a nested dict.
 
-        The top level has ``elapsed_seconds`` and ``pools`` (keyed by pool
+        The top level has ``elapsed_seconds``, ``device_current_bytes`` and
+        ``device_peak_bytes`` (the bytes live in buffers requested on a
+        device, and their high-water mark; buffers requested on the host
+        never count, also where host and device share the ``"unified"``
+        pool) and ``pools`` (keyed by pool
         name, e.g. ``"host"``, ``"cuda:0"`` or ``"unified"``). Each pool gives
         ``peak_bytes``, ``average_bytes`` (time-weighted), ``current_bytes``,
         the physical ``total_bytes``/``available_bytes`` of the pool when

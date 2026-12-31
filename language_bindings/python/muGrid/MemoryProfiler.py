@@ -93,8 +93,12 @@ def _augment_with_cupy(report_dict):
 def report(include_cupy_pool=False):
     """Return the recorded Field memory usage as a nested dict.
 
-    The structure is ``{"elapsed_seconds": float, "pools": {name: {...}}}``,
-    where each pool carries ``current_bytes``, ``peak_bytes``,
+    The structure is ``{"elapsed_seconds": float, "device_current_bytes": int,
+    "device_peak_bytes": int, "pools": {name: {...}}}``. The two device
+    entries count the buffers requested on a device, over all devices, and
+    their high-water mark; buffers requested on the host never count. Use
+    them for the device memory of a run: on a unified-memory architecture the
+    ``"unified"`` pool holds the host's buffers as well. Each pool carries ``current_bytes``, ``peak_bytes``,
     ``average_bytes`` (time-weighted), the physical ``total_bytes`` /
     ``available_bytes`` of the device, and a ``buffers`` list of per-Field
     ``{label, space, current_bytes, peak_bytes}`` records.

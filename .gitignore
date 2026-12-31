@@ -41,3 +41,12 @@
 # Agents
 AGENTS.md
 CLAUDE.md
+
+# Lock of the writers of a benchmark database (examples/benchmark_db.py)
+/benchmarks/*.csv.lock
+
+# Logs of the benchmark jobs (benchmarks/job_*.sh), wherever they are
+# submitted from. Untracked files make the checkout count as modified, and
+# the benchmarks cache no data points for a modified checkout.
+muGrid-*_*.out
+muGrid-*_*.err

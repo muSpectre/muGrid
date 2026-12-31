@@ -34,6 +34,7 @@
  */
 
 
+#include <map>
 #include <string>
 #include <sstream>
 
@@ -43,6 +44,11 @@ namespace muGrid {
     constexpr bool git_dirty{@GIT_IS_DIRTY@};
     constexpr char git_describe[]{"@GIT_COMMIT_DESCRIBE@"};
     constexpr char git_hash[]{"@GIT_HEAD_SHA1@"};
+    constexpr char build_compiler[]{"@MUGRID_BUILD_COMPILER@"};
+    constexpr char build_type_name[]{MUGRID_BUILD_CONFIG};
+    constexpr char build_gpu_runtime[]{"@MUGRID_BUILD_GPU_RUNTIME@"};
+    constexpr char build_eigen[]{"@MUGRID_BUILD_EIGEN@"};
+    constexpr char build_options[]{"@MUGRID_BUILD_OPTIONS@"};
 
     //------------------------------------------------------------------------//
     std::string info() {
@@ -65,6 +71,15 @@ namespace muGrid {
 
     //------------------------------------------------------------------------//
     bool is_dirty() { return git_dirty; }
+
+    //------------------------------------------------------------------------//
+    std::map<std::string, std::string> build_info() {
+      return {{"compiler", build_compiler},
+              {"build_type", build_type_name},
+              {"gpu_runtime", build_gpu_runtime},
+              {"eigen", build_eigen},
+              {"options", build_options}};
+    }
 
   }  // namespace version
 

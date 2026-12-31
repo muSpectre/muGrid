@@ -107,9 +107,14 @@ def run(device, n, maxiter, nranks=1, precision="double"):
                              f"{out.stderr[-400:]}\n")
             return None
     r, c = d["results"], d["config"]
+    # The example's `converged` is deliberately not passed on. This benchmark
+    # times a fixed amount of work, at most `maxiter` iterations per load
+    # case, which the unpreconditioned solve uses up on all but the smallest
+    # grids (see the page): stopping at the limit is the measurement here,
+    # not a failed solve, and must not be recorded as `unconverged`.
     return dict(npts=c["nb_grid_pts_total"], iters=r["total_cg_iterations"],
                 secs=r["total_time_seconds"],
-                gbps=r.get("memory_throughput_GBps"))
+                gbps=r.get("memory_throughput_GBps"), **db.memory_metrics(r))
 
 
 def _point_fields(key, device, nranks, n, args):
@@ -191,7 +196,8 @@ def collect(args, prov):
                 continue
             rows.append({**base, "npts": r["npts"], "status": "ok",
                          "iters": r["iters"], "secs": r["secs"],
-                         "gbps": r["gbps"]})
+                         "gbps": r["gbps"],
+                         **db.memory_columns(r)})
             sys.stderr.write(f"  {label} {n}^3 ({r['npts']} pts): "
                              f"{r['secs']:.3f} s, {r['iters']} it, "
                              f"{r['gbps']:.1f} GB/s{tag}\n")
@@ -216,7 +222,7 @@ def merged_from_rows(rows):
         if r["study"] != "time_vs_size":
             continue
         prec = db.norm_precision(r)
-        d.setdefault(prec, {}).setdefault(r["label"], {})[r["n"]] = r
+        d.setdefault(prec, {}).setdefault(db.config_key(r), {})[r["n"]] = r
     return d
 
 
@@ -393,7 +399,7 @@ def _commands(rows, maxiter, precisions):
     lines = []
     for key, label, _style in db.render_configs(rows, "time_vs_size"):
         r = next(r for r in rows
-                 if r["study"] == "time_vs_size" and r["label"] == key)
+                 if r["study"] == "time_vs_size" and db.config_key(r) == key)
         lines.append(f"# {label}")
         lines.append(db.config_command("homogenization.py", args,
                                        r["device"], int(r["nranks"])))
@@ -477,7 +483,7 @@ def main():
     args = ap.parse_args()
 
     if args.aggregate_only:
-        prov = db.run_provenance()
+        prov = db.run_provenance(db_path=args.db)
         rows = db.cache_rows(BENCHMARK, ["time_vs_size"], prov, args.cache_dir)
         if not rows:
             sys.exit("Nothing cached for the current commit — nothing to record.")
@@ -485,7 +491,7 @@ def main():
         sys.stderr.write(f"aggregated {len(rows)} cached points into {args.db}\n")
         return
     elif not args.render_only:
-        prov = db.run_provenance()
+        prov = db.run_provenance(db_path=args.db)
         rows = collect(args, prov)
         if not rows:
             sys.exit("No successful runs — nothing to record.")

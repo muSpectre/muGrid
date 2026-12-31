@@ -233,13 +233,15 @@ include(Coverage)
 include(FetchContent)
 
 # Find or fetch Eigen3
-find_package(Eigen3 5.0.1 QUIET)
+# Version of Eigen that is required, and fetched if it is not installed
+set(MUGRID_EIGEN_FETCH_VERSION 5.0.1)
+find_package(Eigen3 ${MUGRID_EIGEN_FETCH_VERSION} QUIET)
 if(NOT Eigen3_FOUND)
     message(STATUS "Eigen3 not found, fetching from GitLab...")
     FetchContent_Declare(
         eigen
         GIT_REPOSITORY https://gitlab.com/libeigen/eigen.git
-        GIT_TAG 5.0.1
+        GIT_TAG ${MUGRID_EIGEN_FETCH_VERSION}
         GIT_SHALLOW TRUE
     )
     # Disable Eigen's tests and examples to avoid polluting our test suite
@@ -365,7 +367,7 @@ message(STATUS "  Version        : ${MUGRID_VERSION_STRING}")
 
 # Eigen version
 if(MUGRID_EIGEN_FROM_FETCHCONTENT)
-    message(STATUS "  Eigen          : 5.0.1 (fetched)")
+    message(STATUS "  Eigen          : ${MUGRID_EIGEN_FETCH_VERSION} (fetched)")
 elseif(TARGET Eigen3::Eigen)
     get_target_property(_eigen_version Eigen3::Eigen INTERFACE_EIGEN_VERSION)
     if(_eigen_version)
@@ -451,6 +453,72 @@ message(STATUS "  Coverage       : ${MUGRID_ENABLE_COVERAGE}")
 message(STATUS "--------------------")
 
 # Add subdirectories
+# How the library is built, for version::build_info(): substituted into
+# src/libmugrid/version.cc.skeleton
+set(MUGRID_BUILD_COMPILER
+    "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+set(MUGRID_BUILD_GPU_RUNTIME "")
+if(MUGRID_ENABLE_CUDA)
+    set(MUGRID_BUILD_GPU_RUNTIME "CUDA ${CUDAToolkit_VERSION}")
+elseif(MUGRID_ENABLE_HIP)
+    if(hip_VERSION)
+        set(MUGRID_BUILD_GPU_RUNTIME "ROCm/HIP ${hip_VERSION}")
+    elseif(HIP_VERSION)
+        set(MUGRID_BUILD_GPU_RUNTIME "ROCm/HIP ${HIP_VERSION}")
+    else()
+        set(MUGRID_BUILD_GPU_RUNTIME
+            "ROCm/HIP ${CMAKE_HIP_COMPILER_VERSION}")
+    endif()
+endif()
+set(MUGRID_BUILD_EIGEN "${Eigen3_VERSION}")
+if(MUGRID_EIGEN_FROM_FETCHCONTENT)
+    set(MUGRID_BUILD_EIGEN "${MUGRID_EIGEN_FETCH_VERSION}")
+endif()
+
+# What changes the generated code besides compiler and build type. Benchmark
+# results are replayed from a cache only for a build that agrees here, so an
+# instrumented build never passes for a plain one.
+set(MUGRID_BUILD_OPTIONS "CXXFLAGS=${CMAKE_CXX_FLAGS}")
+# The flags of the build type; with a multi-config generator those of every
+# configuration, of which `build_type` names the one that was built
+if(CMAKE_CONFIGURATION_TYPES)
+    set(_mugrid_configs ${CMAKE_CONFIGURATION_TYPES})
+else()
+    set(_mugrid_configs ${CMAKE_BUILD_TYPE})
+endif()
+foreach(_config IN LISTS _mugrid_configs)
+    string(TOUPPER "${_config}" _config)
+    string(APPEND MUGRID_BUILD_OPTIONS
+           "; CXXFLAGS_${_config}=${CMAKE_CXX_FLAGS_${_config}}")
+endforeach()
+# What MUGRID_NATIVE_ARCH added, which is not part of the flags above
+if(MUGRID_NATIVE_ARCH AND MUGRID_HAS_MARCH_NATIVE)
+    string(APPEND MUGRID_BUILD_OPTIONS "; arch=-march=native")
+elseif(MUGRID_NATIVE_ARCH AND MUGRID_HAS_MCPU_NATIVE)
+    string(APPEND MUGRID_BUILD_OPTIONS "; arch=-mcpu=native")
+else()
+    string(APPEND MUGRID_BUILD_OPTIONS "; arch=default")
+endif()
+# The GPU kernels are compiled by another compiler with flags of its own
+foreach(_gpu IN ITEMS CUDA HIP)
+    if(MUGRID_ENABLE_${_gpu})
+        string(APPEND MUGRID_BUILD_OPTIONS
+               "; ${_gpu}_COMPILER=${CMAKE_${_gpu}_COMPILER_ID} ${CMAKE_${_gpu}_COMPILER_VERSION}"
+               "; ${_gpu}FLAGS=${CMAKE_${_gpu}_FLAGS}")
+        foreach(_config IN LISTS _mugrid_configs)
+            string(TOUPPER "${_config}" _config)
+            string(APPEND MUGRID_BUILD_OPTIONS
+                   "; ${_gpu}FLAGS_${_config}=${CMAKE_${_gpu}_FLAGS_${_config}}")
+        endforeach()
+        string(APPEND MUGRID_BUILD_OPTIONS
+               "; ${_gpu}_ARCHITECTURES=${CMAKE_${_gpu}_ARCHITECTURES}")
+    endif()
+endforeach()
+string(APPEND MUGRID_BUILD_OPTIONS "; coverage=${MUGRID_ENABLE_COVERAGE}")
+# The value becomes a C++ string literal
+string(REPLACE "\\" "\\\\" MUGRID_BUILD_OPTIONS "${MUGRID_BUILD_OPTIONS}")
+string(REPLACE "\"" "\\\"" MUGRID_BUILD_OPTIONS "${MUGRID_BUILD_OPTIONS}")
+
 add_subdirectory(src)
 
 if(MUGRID_ENABLE_PYTHON)

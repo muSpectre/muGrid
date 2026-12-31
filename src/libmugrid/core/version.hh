@@ -36,6 +36,7 @@
 #ifndef SRC_LIBMUGRID_CORE_VERSION_HH_
 #define SRC_LIBMUGRID_CORE_VERSION_HH_
 
+#include <map>
 #include <string>
 
 namespace muGrid {
@@ -85,6 +86,22 @@ namespace muGrid {
          * not (false).
          */
         bool is_dirty();
+
+        /**
+         * @brief Returns how this library was built.
+         *
+         * The keys are `compiler` (identification and version of the C++
+         * compiler), `build_type` (the CMake build type), `gpu_runtime`
+         * (GPU toolkit and its version, e.g. "CUDA 12.6.85"; empty for a
+         * build without GPU support), `eigen` (the version of Eigen) and
+         * `options` (the C++ flags given to CMake and those of the build
+         * type, whether the code is tuned for the CPU of the build machine,
+         * and whether the build is instrumented for coverage).
+         * A value is empty where CMake could not determine it.
+         *
+         * @return A map from these keys to their values at configure time.
+         */
+        std::map<std::string, std::string> build_info();
 
     }  // namespace version
 }  // namespace muGrid
