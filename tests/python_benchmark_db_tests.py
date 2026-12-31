@@ -612,22 +612,51 @@ def test_aggregation_leaves_out_points_of_another_build(tmp_path):
 
 
 def test_aggregation_takes_one_measurement_of_a_point(tmp_path, monkeypatch):
-    """Jobs on different node counts or node types can measure the same
-    point with the same build. From a login node, which is neither, the
-    latest is taken, with the node count and the hardware of its job."""
+    """Jobs on different node counts can measure the same point with the
+    same build on the same machine. From a login node the latest is taken,
+    with the node count of its job."""
     cache = str(tmp_path / "cache")
     clock = iter(["2026-12-30T10:00:00", "2026-12-31T10:00:00"])
     monkeypatch.setattr(db, "now_iso", lambda: next(clock))
-    db.cached_point(POINT, {**PROV, "nodes": 4, "cpu": "node type A"},
-                    lambda: {"secs": 1.5}, cache_dir=cache)
-    db.cached_point(POINT, {**PROV, "nodes": 2, "cpu": "node type B"},
-                    lambda: {"secs": 2.5}, cache_dir=cache)
+    db.cached_point(POINT, {**PROV, "nodes": 4}, lambda: {"secs": 1.5},
+                    cache_dir=cache)
+    db.cached_point(POINT, {**PROV, "nodes": 2}, lambda: {"secs": 2.5},
+                    cache_dir=cache)
     login = {**PROV, "nodes": 1, "cpu": "login node",
              "timestamp": "2027-01-01T00:00:00"}
     (row,) = db.cache_rows("homogenization", ["time_vs_size"], login,
                            cache_dir=cache)
-    assert (row["secs"], row["nodes"], row["cpu"]) == (2.5, 2, "node type B")
+    assert (row["secs"], row["nodes"], row["cpu"]) == (2.5, 2, PROV["cpu"])
     assert row["timestamp"] == login["timestamp"]
+
+
+def test_aggregation_does_not_mix_machines(tmp_path, monkeypatch, capsys):
+    """A run is one set of curves, and its tables divide times by each
+    other: points of two node types are never one run"""
+    cache = str(tmp_path / "cache")
+    clock = iter(f"2026-12-3{day}T10:00:00" for day in "0011")
+    monkeypatch.setattr(db, "now_iso", lambda: next(clock))
+    type_a, type_b = ({**PROV, "cpu": f"node type {name}"} for name in "AB")
+    db.cached_point(POINT, type_a, lambda: {"secs": 1.0}, cache_dir=cache)
+    db.cached_point({**POINT, "n": 32}, type_a, lambda: {"secs": 8.0},
+                    cache_dir=cache)
+    db.cached_point(POINT, type_b, lambda: {"secs": 2.0}, cache_dir=cache)
+    db.cached_point({**POINT, "n": 64}, type_b, lambda: {"secs": 128.0},
+                    cache_dir=cache)
+
+    def aggregate(prov):
+        rows = db.cache_rows("homogenization", ["time_vs_size"], prov,
+                             cache_dir=cache)
+        return sorted((row["cpu"], row["n"], row["secs"]) for row in rows)
+
+    # On a node of a type: that type's points
+    assert aggregate(type_a) == [("node type A", 16, 1.0),
+                                 ("node type A", 32, 8.0)]
+    assert "2 cached points measured on node type B" in capsys.readouterr().err
+    # From elsewhere: those of the type measured last, never a mixture
+    assert aggregate({**PROV, "cpu": "login node"}) == [
+        ("node type B", 16, 2.0), ("node type B", 64, 128.0)]
+    assert "2 cached points measured on node type A" in capsys.readouterr().err
 
 
 def test_cache_record_without_build_is_not_taken_for_this_build(tmp_path):
@@ -978,7 +1007,11 @@ def test_example_runs_in_the_wrapper_of_the_gpu_test(tmp_path):
     assert out.returncode == 0, out.stderr[-2000:]
     assert "CUPY_PEAK 0" in out.stdout.splitlines()
     with open(out_path) as fh:
-        assert json.load(fh)["results"]["peak_host_memory_bytes"] > 0
+        host_peak = json.load(fh)["results"]["peak_host_memory_bytes"]
+    if sys.platform == "win32":
+        assert host_peak is None  # no resident set size there
+    else:
+        assert host_peak > 0
 
 
 @subprocess_ok

@@ -59,6 +59,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
@@ -760,19 +761,15 @@ def _create_lock_file(database, lock_path):
     """
     if os.path.exists(lock_path):
         return
+    # Created exclusively with the mode open() would use: the system applies
+    # the umask, which is the process's and must not be touched to read it
+    private = f"{lock_path}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
     try:
-        fd, private = tempfile.mkstemp(dir=os.path.dirname(lock_path) or ".",
-                                       prefix=os.path.basename(lock_path) + ".",
-                                       suffix=".tmp")
+        os.close(os.open(private, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                         0o666))
     except OSError:
         return  # the caller's open() creates it, or reports why it cannot
     try:
-        os.close(fd)
-        # mkstemp's file is the owner's alone: as open() would have made it,
-        # unless there is a database to take the permissions from
-        umask = os.umask(0)
-        os.umask(umask)
-        os.chmod(private, 0o666 & ~umask)
         _share_like(database, private)
         os.link(private, lock_path)
     except OSError:
@@ -1151,6 +1148,35 @@ def same_build(record, prov):
                for key in BUILD_FIELDS if key != "nodes")
 
 
+def _one_machine(records, prov):
+    """The records of one machine (CPU and GPU model) among `records`, a
+    dict whose keys start with the CPU and the GPU.
+
+    A run is one set of curves, and its tables divide one time by another:
+    points of different machines must not be joined into a curve or into a
+    speedup. If the cache holds several machines, the one of `prov` is
+    taken (aggregating on a node of that type), else the one measured last;
+    the others are named on stderr, to be aggregated from a node of theirs.
+    """
+    machines = {}
+    for (cpu, gpu, _point), rec in records.items():
+        machines.setdefault((cpu, gpu), []).append(rec)
+    if not machines:
+        return []
+    here = (str(prov.get("cpu") or ""), str(prov.get("gpu") or ""))
+    chosen = here if here in machines else max(
+        machines, key=lambda machine: max(str(rec.get("measured_at") or "")
+                                          for rec in machines[machine]))
+    for cpu, gpu in sorted(machines):
+        if (cpu, gpu) != chosen:
+            print(f"note: {len(machines[cpu, gpu])} cached points measured "
+                  f"on {cpu or 'an unknown CPU'} / {gpu or 'no GPU'} are not "
+                  f"part of this run, which is of {chosen[0]} / {chosen[1]}; "
+                  f"aggregate them on a node of that type",
+                  file=sys.stderr)
+    return machines[chosen]
+
+
 def cache_rows(benchmark, studies, prov, cache_dir=CACHE_DIR):
     """CSV rows for every cached point of `benchmark`/`studies` at the current
     commit and build — the snapshot `--aggregate-only` appends to the DB as one
@@ -1163,7 +1189,7 @@ def cache_rows(benchmark, studies, prov, cache_dir=CACHE_DIR):
     that the points of batch jobs can be aggregated from a login node; each
     row keeps those of the job that measured it, and the page lists them if
     they differ. Of a point measured by several such jobs, the most recent
-    measurement is taken.
+    measurement is taken. All rows are from one machine (`_one_machine`).
     """
     commit = prov["commit"]
     latest = {}
@@ -1184,12 +1210,15 @@ def cache_rows(benchmark, studies, prov, cache_dir=CACHE_DIR):
             f = rec.get("fields", {})
             point = json.dumps({k: f.get(k) for k in CACHE_KEY_FIELDS},
                                sort_keys=True, default=str)
+            # Per machine: see `_one_machine`
+            point = (str(rec.get("cpu") or ""), str(rec.get("gpu") or ""),
+                     point)
             if (point in latest and str(rec.get("measured_at") or "")
                     <= str(latest[point].get("measured_at") or "")):
                 continue
             latest[point] = rec
     rows = []
-    for rec in latest.values():
+    for rec in _one_machine(latest, prov):
         f = rec.get("fields", {})
         row = {"timestamp": prov["timestamp"], "version": rec.get("version"),
                "commit": rec.get("commit"), "dirty": 0, "cpu": rec.get("cpu"),
