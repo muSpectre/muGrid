@@ -211,17 +211,29 @@ def test_stiffness_operator_gives_the_same_in_both_layouts(
             * np.abs(aos).max())
 
 
-def test_stiffness_operator_refuses_mixed_layouts(comm):
-    """Displacement and force in different layouts: a field in one layout
-    read with the strides of the other would be wrong, not slow"""
-    nb_grid_pts = [6, 5, 4 * comm.size]
-    decompositions = [_decomposition(comm, nb_grid_pts, layout)
-                      for layout in LAYOUTS]
-    u = decompositions[0].real_field("u", (3,))
-    f = decompositions[1].real_field("f", (3,))
-    operator = muGrid.IsotropicStiffnessOperator3D((1.0, 1.0, 1.0))
-    with pytest.raises(RuntimeError):
-        operator.apply_uniform(u, 1.0, 1.0, f)
+@pytest.mark.parametrize("nb_grid_pts", [(6, 4), (6, 5, 4)])
+def test_stiffness_operator_refuses_mixed_layouts(comm, nb_grid_pts):
+    """Nodal fields in different layouts: a field in one layout read with
+    the strides of the other would be wrong, not slow"""
+    nb_grid_pts = list(nb_grid_pts[:-1]) + [nb_grid_pts[-1] * comm.size]
+    dim = len(nb_grid_pts)
+    aos, soa = (_decomposition(comm, nb_grid_pts, layout)
+                for layout in LAYOUTS)
+    u = aos.real_field("u", (dim,))
+    v = soa.real_field("v", (dim,))
+    f = soa.real_field("f", (dim,))
+    g_shear, g_vol = aos.real_field("g_shear"), aos.real_field("g_vol")
+    operator = (muGrid.IsotropicStiffnessOperator2D((1.0, 1.0)) if dim == 2
+                else muGrid.IsotropicStiffnessOperator3D((1.0, 1.0, 1.0)))
+    macro = [0.0] * (dim * dim)
+    for call in (lambda: operator.apply_uniform(u, 1.0, 1.0, f),
+                 lambda: operator.apply_uniform(f, 1.0, 1.0, u),
+                 lambda: operator.compute_sensitivity(u, macro, v, macro,
+                                                      g_shear, g_vol),
+                 lambda: operator.compute_sensitivity(v, macro, u, macro,
+                                                      g_shear, g_vol)):
+        with pytest.raises(RuntimeError, match="same memory layout"):
+            call()
 
 
 # -- the reductions -------------------------------------------------------- #

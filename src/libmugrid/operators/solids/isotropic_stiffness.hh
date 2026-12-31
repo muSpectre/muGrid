@@ -379,8 +379,22 @@ namespace muGrid {
                     throw RuntimeError(err.str());
                 }
             };
+            const Field * first{nullptr};
             for (const Field * field : nodal_fields) {
                 check(*field, Dim, "nodal");
+                // The kernels address all nodal fields with the strides of
+                // one of them
+                if (first == nullptr) {
+                    first = field;
+                } else if (field->get_storage_order() !=
+                           first->get_storage_order()) {
+                    std::stringstream err{};
+                    err << op << ": the nodal fields '" << first->get_name()
+                        << "' and '" << field->get_name()
+                        << "' must have the same memory layout (array of "
+                        << "structures or structure of arrays)";
+                    throw RuntimeError(err.str());
+                }
             }
             for (const Field * field : pixel_fields) {
                 check(*field, 1, "per-pixel");
