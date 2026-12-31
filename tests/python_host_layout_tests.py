@@ -170,8 +170,8 @@ STIFFNESS_CASES = [
 @pytest.mark.parametrize("nb_grid_pts, element, dtype", STIFFNESS_CASES)
 def test_stiffness_operator_gives_the_same_in_both_layouts(
         comm, nb_grid_pts, element, dtype):
-    """The kernels are the same code but for the address of a value, and a
-    node's force is the same sum in the same order: bit for bit"""
+    """The kernels are the same code but for the address of a value, so the
+    results agree to rounding"""
     nb_grid_pts = list(nb_grid_pts[:-1]) + [nb_grid_pts[-1] * comm.size]
     dim = len(nb_grid_pts)
     macro = [0.01 * (1 + i) for i in range(dim * dim)]
@@ -202,12 +202,13 @@ def test_stiffness_operator_gives_the_same_in_both_layouts(
         results[layout] = out
     for name, aos in results["aos"].items():
         assert np.abs(aos).max() > 0, name
-        if name == "average_stress":
-            # A sum over the ranks
-            np.testing.assert_allclose(results["soa"][name], aos, rtol=1e-5)
-        else:
-            np.testing.assert_array_equal(results["soa"][name], aos,
-                                          err_msg=name)
+        # Not bit for bit: the two kernels are vectorized differently, so
+        # the compiler may contract other products and sums of a node's force
+        eps = np.finfo(dtype).eps
+        np.testing.assert_allclose(
+            results["soa"][name], aos, rtol=0, err_msg=name,
+            atol=(1e-5 if name == "average_stress" else 64 * eps)
+            * np.abs(aos).max())
 
 
 def test_stiffness_operator_refuses_mixed_layouts(comm):
