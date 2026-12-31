@@ -127,6 +127,8 @@ namespace muGrid {
         std::lock_guard<std::mutex> lock{this->mutex};
         this->live.clear();
         this->pools.clear();
+        this->device_current = 0;
+        this->device_peak = 0;
         this->start = Clock::now();
         this->started = true;
     }
@@ -204,6 +206,12 @@ namespace muGrid {
         ls.current += bytes;
         ls.peak = std::max(ls.peak, ls.current);
 
+        if (!is_host_space_string(space)) {
+            this->device_current += bytes;
+            this->device_peak =
+                std::max(this->device_peak, this->device_current);
+        }
+
         this->live[handle] = Live{pk, label, space, bytes};
     }
 
@@ -227,6 +235,11 @@ namespace muGrid {
             return;
         }
         const Live & rec{it->second};
+        if (!is_host_space_string(rec.space)) {
+            this->device_current = rec.bytes <= this->device_current
+                                       ? this->device_current - rec.bytes
+                                       : 0;
+        }
         auto pit{this->pools.find(rec.pool)};
         if (pit != this->pools.end()) {
             PoolStat & pool{pit->second};
@@ -249,6 +262,8 @@ namespace muGrid {
 
         AllocationReport out{};
         out.elapsed_seconds = this->started ? elapsed.count() : 0.0;
+        out.device_current = this->device_current;
+        out.device_peak = this->device_peak;
 
         for (const auto & [pk, pool] : this->pools) {
             PoolReport pr{};

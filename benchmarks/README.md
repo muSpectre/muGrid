@@ -51,6 +51,11 @@ the file. Columns:
   is the peak of what muGrid's device allocator handed out, CuPy's arrays
   included (the examples route CuPy through muGrid); it is blank for a run on
   the CPU. Points measured before the columns existed have blank cells.
+- Several jobs may append to the database at the same time: writers take a
+  lock on `results.csv.lock` (git-ignored), so that a job that migrates the
+  header to new columns cannot drop the rows another one appends meanwhile.
+  This needs a file system with working file locks; without them the writers
+  run unlocked.
 - A **run** is one invocation of a benchmark script: all its rows share one
   `timestamp`. Rendering selects the most recent run for a benchmark by default
   (`--timestamp <date-or-prefix>` picks an older one).
@@ -120,8 +125,9 @@ git add benchmarks/results.csv docs/benchmark*.md docs/benchmark*.png
 
 A page shows the latest run of each study, so the multigrid jobs measure the
 reference preconditioner in the same run: after them, the page compares the
-two. Reference points already measured at the same commit replay from the
-cache.
+two. They use 64 MPI ranks on the CPU where the other jobs use 92: the
+multigrid needs an even number of at least 4 grid points per axis on every
+rank, which the 23 × 2 × 2 split of 92 ranks never gives.
 
 The job scripts only collect data (they pass `--collect-only`, `--precision`, and
 `--jobs`; the drivers can also restrict to a single `--studies` value). To
@@ -143,8 +149,11 @@ append rows with the same schema.
 Every data point (one benchmark/study/config/size/precision/… combination) is an
 independent measurement of one code version, reproducible up to timing noise. As
 each point finishes, its result is written to its own JSON file under
-`benchmarks/cache/`, keyed by the **commit** plus the point's identity. This buys
-three things:
+`benchmarks/cache/`, keyed by the **commit** plus the point's identity. A cached
+point is reused only by the build that measured it (same compiler, build type,
+MPI library, GPU toolkit, library versions and node count): a Debug build never
+replays the timings of a Release build of the same commit. This buys three
+things:
 
 - **Resumability.** If a collection job hits its wall-clock limit or is killed,
   just **resubmit it**: the finished points replay from the cache in seconds and

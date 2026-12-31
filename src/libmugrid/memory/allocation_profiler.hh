@@ -93,6 +93,16 @@ namespace muGrid {
     struct AllocationReport {
         std::vector<PoolReport> pools;
         double elapsed_seconds;  //!< length of the measurement window
+        /**
+         * Bytes live in buffers requested in a device space, over all
+         * devices, and their high-water mark. Unlike the pools, these never
+         * include buffers requested in the host space: on a unified-memory
+         * architecture, where both land in the "unified" pool, they are how
+         * to tell the two apart. The peak is that of the simultaneous total,
+         * not the sum of peaks reached at different times.
+         */
+        std::size_t device_current;
+        std::size_t device_peak;
     };
 
     /**
@@ -179,6 +189,9 @@ namespace muGrid {
         Clock::time_point start{};
         std::unordered_map<const void *, Live> live{};
         std::map<std::string, PoolStat> pools{};
+        //! Bytes live in buffers requested in a device space, and their peak
+        std::size_t device_current{0};
+        std::size_t device_peak{0};
     };
 
 }  // namespace muGrid

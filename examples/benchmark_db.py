@@ -45,6 +45,7 @@ Results:
 Unused columns for a given row are left blank.
 """
 
+import contextlib
 import csv
 import datetime
 import hashlib
@@ -225,13 +226,17 @@ info = muGrid.build_info()
 libraries = []
 if info.get("eigen"):
     libraries.append("Eigen " + info["eigen"])
-for dist in sorted(metadata.distributions(),
-                   key=lambda d: (d.metadata["Name"] or "").lower()):
-    name = (dist.metadata["Name"] or "").lower()
-    if name == "numpy":
-        libraries.append("NumPy " + dist.version)
-    elif name.startswith("cupy"):
-        libraries.append(f"CuPy {dist.version} ({name})")
+# The distribution that provides the import, found without importing it:
+# CuPy's is named after its GPU toolkit (cupy-cuda12x, cupy-rocm-5-0, ...),
+# and other distributions merely start with "cupy" (cupy-xarray). Left out
+# if no distribution provides it, or more than one.
+providers = metadata.packages_distributions()
+for label, module in (("NumPy", "numpy"), ("CuPy", "cupy")):
+    names = sorted(set(providers.get(module, [])))
+    if len(names) == 1:
+        version = metadata.version(names[0])
+        libraries.append(f"{label} {version}" if names[0].lower() == module
+                         else f"{label} {version} ({names[0]})")
 info["libraries"] = "; ".join(libraries)
 print("MUGRID_BUILD_INFO " + json.dumps(info))
 """
@@ -298,30 +303,41 @@ def peak_memory_bytes(comm=None):
 
     Called by an example at the end of its run, on every rank. `host` is the
     peak resident set size of the process, i.e. everything it holds in host
-    memory, not only muGrid's fields. `device` is the peak of what muGrid's
-    device allocator has handed out, read from the allocation profiler: it is
-    None unless the profiler was recording (``muGrid.memory_profiler``), and
-    it covers CuPy's arrays only if CuPy allocates through muGrid
-    (``muGrid.route_cupy_through_mugrid``). With `comm`, both are summed over
-    the ranks.
+    memory, not only muGrid's fields; it is None where the platform does not
+    report it (Windows). `device` is the peak of what was requested from
+    muGrid's device allocator, read from the allocation profiler: it is None
+    unless the profiler was recording (``muGrid.memory_profiler``), and it
+    covers CuPy's arrays only if CuPy allocates through muGrid
+    (``muGrid.route_cupy_through_mugrid``). Buffers requested on the host
+    never count as device memory, also on a unified-memory machine. With
+    `comm`, both are summed over the ranks.
     """
-    import resource
-
     import muGrid
 
-    host = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    if sys.platform != "darwin":  # kilobytes on Linux, bytes on macOS
-        host *= 1024
+    host = _peak_resident_bytes()
     device = None
     if muGrid.memory_profiler.is_enabled():
-        pools = muGrid.memory_profiler.report()["pools"]
-        device = sum(pool["peak_bytes"] for name, pool in pools.items()
-                     if name != "host")
+        device = muGrid.memory_profiler.report()["device_peak_bytes"]
     if comm is not None:
-        host = comm.sum(host)
+        # The platform, and whether the profiler records, are the same on
+        # every rank: either all ranks have a value or none has
+        if host is not None:
+            host = comm.sum(host)
         if device is not None:
             device = comm.sum(device)
-    return {"host": int(host), "device": None if device is None else int(device)}
+    return {"host": None if host is None else int(host),
+            "device": None if device is None else int(device)}
+
+
+def _peak_resident_bytes():
+    """Peak resident set size of this process in bytes; None if unknown."""
+    try:
+        import resource
+    except ImportError:  # not a POSIX platform
+        return None
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    # Kilobytes on Linux and the BSDs, bytes on macOS
+    return peak if sys.platform == "darwin" else peak * 1024
 
 
 def memory_metrics(results):
@@ -511,8 +527,11 @@ def config_command(script, args, device, nranks):
 # CSV I/O
 # --------------------------------------------------------------------------- #
 def _migrate_header(path):
-    """Rewrite an existing CSV in place if its header predates a FIELDS change
-    (e.g. a column was appended), so old and new rows stay column-aligned."""
+    """Rewrite an existing CSV if its header predates a FIELDS change (e.g. a
+    column was appended), so old and new rows stay column-aligned. The new
+    file replaces the old one in a single step: a reader, or a job that is
+    killed meanwhile, never sees half of it. Call with the writers' lock held
+    (see `_writers_lock`)."""
     if not os.path.exists(path):
         return
     with open(path, newline="") as fh:
@@ -524,28 +543,65 @@ def _migrate_header(path):
         if header == FIELDS:
             return
         old_rows = list(csv.DictReader(fh, fieldnames=header))
-    with open(path, "w", newline="") as fh:
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=FIELDS, extrasaction="ignore")
         writer.writeheader()
         for r in old_rows:
             writer.writerow({k: r.get(k, "") for k in FIELDS})
+    os.replace(tmp, path)
+
+
+@contextlib.contextmanager
+def _writers_lock(path):
+    """Hold the lock that every writer of the CSV at `path` takes.
+
+    Several jobs append to one database. Without the lock, two of them can
+    both find an old header: the second then rewrites the file from what it
+    read before the first appended, and the first one's rows are gone.
+
+    The lock is an advisory one on ``<path>.lock``, a file of its own because
+    a migration replaces the CSV. It works across the nodes of a cluster if
+    the file system supports locks. Where locks are not available (Windows,
+    or a file system mounted without them) the writers run unlocked, as they
+    did before the lock existed.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
+    with open(f"{path}.lock", "a") as lock_file:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+        except OSError:
+            yield
+            return
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
 def append_rows(rows, path=DB_PATH):
     """Append rows (list of dicts; subset of FIELDS) to the CSV, writing the
-    header if the file does not exist yet."""
+    header if the file does not exist yet. Safe against other processes that
+    append at the same time (see `_writers_lock`)."""
     if not rows:
         return
-    is_new = not os.path.exists(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    if not is_new:
-        _migrate_header(path)
-    with open(path, "a", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=FIELDS, extrasaction="ignore")
-        if is_new:
-            writer.writeheader()
-        for r in rows:
-            writer.writerow({k: r.get(k, "") for k in FIELDS})
+    with _writers_lock(path):
+        # Only now is it known whether the file exists and what its header is
+        is_new = not os.path.exists(path) or os.path.getsize(path) == 0
+        if not is_new:
+            _migrate_header(path)
+        with open(path, "a", newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=FIELDS,
+                                    extrasaction="ignore")
+            if is_new:
+                writer.writeheader()
+            for r in rows:
+                writer.writerow({k: r.get(k, "") for k in FIELDS})
 
 
 def _num(v):
@@ -738,17 +794,22 @@ def cached_point(fields, prov, runner, cache_dir=CACHE_DIR, force=False):
     `runner()` -> a metrics dict, the OOM sentinel ``db.OOM``, or None (transient
                failure).
 
-    On a cache hit (same commit, working tree clean, not `force`) the stored
-    result is returned without running. Otherwise `runner()` is invoked and a real
-    measurement or an OOM outcome is written to the cache (None is NOT cached — it
+    On a cache hit (same commit and same build, working tree clean, not
+    `force`) the stored result is returned without running. Otherwise
+    `runner()` is invoked and a real measurement or an OOM outcome is written
+    to the cache, replacing a record of another build (None is NOT cached — it
     is a transient failure worth retrying). Dirty working trees are never cached
     (the commit alone does not identify the code). Returns ``(result, from_cache)``.
+
+    The caller writes a replayed result into a row with `prov`'s build, so a
+    record counts only if it was measured with that build (`same_build`): a
+    Debug build must not replay the timings of a Release build of the commit.
     """
     commit = prov["commit"]
     clean = str(prov.get("dirty", 0)) == "0"
     if clean and not force:
         rec = cache_load(fields, commit, cache_dir)
-        if rec is not None:
+        if rec is not None and same_build(rec, prov):
             return rec["result"], True
     result = runner()
     if clean and result is not None:
@@ -765,12 +826,32 @@ def cached_point(fields, prov, runner, cache_dir=CACHE_DIR, force=False):
     return result, False
 
 
+def same_build(record, prov, job=True):
+    """Whether cache `record` was measured with the build and job of `prov`.
+
+    Compares BUILD_FIELDS; with ``job=False`` all of them but the node count,
+    which belongs to the job and not to the build. A record written before
+    they were stored has none and so matches only a `prov` without them, i.e.
+    when muGrid could not be asked how it was built: its numbers cannot be
+    shown to come from the current build, so they are not replayed as if they
+    did.
+    """
+    recorded = record.get("build") or {}
+    return all(str(recorded.get(key, "")) == str(prov.get(key, ""))
+               for key in BUILD_FIELDS if job or key != "nodes")
+
+
 def cache_rows(benchmark, studies, prov, cache_dir=CACHE_DIR):
     """CSV rows for every cached point of `benchmark`/`studies` at the current
-    commit — the snapshot `--aggregate-only` appends to the DB as one dated run.
+    commit and build — the snapshot `--aggregate-only` appends to the DB as one
+    dated run.
 
     The row's timestamp is this aggregation's (so all rows form one run), but the
     machine/version/commit are the cache's (what actually produced the number).
+    Points measured with another build of the commit are left out
+    (`same_build`): a run is rendered with one provenance, which would then be
+    wrong for them. The node count is not compared, so that the points of a
+    batch job can be aggregated from a login node.
     """
     commit = prov["commit"]
     rows = []
@@ -786,7 +867,8 @@ def cache_rows(benchmark, studies, prov, cache_dir=CACHE_DIR):
                     rec = json.load(fh)
             except (OSError, ValueError):
                 continue
-            if rec.get("commit") != commit:
+            if (rec.get("commit") != commit
+                    or not same_build(rec, prov, job=False)):
                 continue
             f = rec.get("fields", {})
             row = {"timestamp": prov["timestamp"], "version": rec.get("version"),

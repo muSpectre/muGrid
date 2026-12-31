@@ -6,9 +6,11 @@ before those columns existed stay readable.
 
 import csv
 import json
+import multiprocessing
 import os
 import subprocess
 import sys
+import types
 
 import pytest
 
@@ -146,6 +148,94 @@ def test_file_without_the_new_columns_is_migrated(tmp_path):
     assert new["host_mem_gb"] == 0.25 and new["device_mem_gb"] is None
 
 
+def _append_in_a_process(path, writer, nb_appends):
+    for i in range(nb_appends):
+        db.append_rows([{**PROV, **POINT, "label": f"writer-{writer}",
+                         "n": i}], path)
+
+
+def test_concurrent_writers_lose_no_rows_while_migrating(tmp_path):
+    """Jobs that append to one database at the same time: the one that
+    migrates an old header must not write back what it read before another
+    one appended"""
+    pytest.importorskip("fcntl")
+    path = str(tmp_path / "results.csv")
+    old_fields = [f for f in db.FIELDS if f not in db.BUILD_FIELDS]
+    nb_old, nb_writers, nb_appends = 200, 8, 25
+    with open(path, "w", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=old_fields,
+                                extrasaction="ignore")
+        writer.writeheader()
+        for i in range(nb_old):
+            writer.writerow({**POINT, "label": "old", "n": i})
+
+    context = multiprocessing.get_context("spawn")
+    processes = [context.Process(target=_append_in_a_process,
+                                 args=(path, w, nb_appends))
+                 for w in range(nb_writers)]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(300)
+        assert process.exitcode == 0
+
+    with open(path, newline="") as fh:
+        assert next(csv.reader(fh)) == db.FIELDS
+    rows = db.load(path)
+    assert len(rows) == nb_old + nb_writers * nb_appends
+    assert sorted(r["n"] for r in rows if r["label"] == "old") == list(
+        range(nb_old))
+    for w in range(nb_writers):
+        assert sorted(r["n"] for r in rows
+                      if r["label"] == f"writer-{w}") == list(range(nb_appends))
+    assert not [name for name in os.listdir(tmp_path) if name.endswith(".tmp")]
+
+
+def test_append_starts_a_file_that_only_the_lock_created(tmp_path):
+    path = str(tmp_path / "results.csv")
+    open(path, "w").close()  # exists, but has no header yet
+    db.append_rows([{**PROV, **POINT, "secs": 1.5}], path)
+    with open(path, newline="") as fh:
+        assert next(csv.reader(fh)) == db.FIELDS
+    assert [r["secs"] for r in db.load(path)] == [1.5]
+
+
+def _libraries(monkeypatch, tmp_path, providers, versions):
+    """`libraries` as the build query finds it, for the given installed
+    distributions (import name -> distributions that provide it)"""
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "muGrid.py").write_text(
+        "def build_info():\n    return {'eigen': '5.0.1'}\n")
+    (stub / "sitecustomize.py").write_text(
+        "from importlib import metadata\n"
+        f"metadata.packages_distributions = lambda: {providers!r}\n"
+        f"metadata.version = lambda name: {versions!r}[name]\n")
+    monkeypatch.setenv("PYTHONPATH", str(stub))
+    return db.build_metadata()["libraries"]
+
+
+@pytest.mark.parametrize("providers, expected", [
+    # CuPy's distribution is named after its GPU toolkit
+    ({"numpy": ["numpy"], "cupy": ["cupy-cuda12x"]},
+     "Eigen 5.0.1; NumPy 2.3.0; CuPy 13.4.0 (cupy-cuda12x)"),
+    # A distribution that merely starts with "cupy" is not CuPy
+    ({"numpy": ["numpy"], "cupy_xarray": ["cupy-xarray"]},
+     "Eigen 5.0.1; NumPy 2.3.0"),
+    ({"numpy": ["numpy"], "cupy": ["cupy-cuda12x"],
+      "cupy_xarray": ["cupy-xarray"]},
+     "Eigen 5.0.1; NumPy 2.3.0; CuPy 13.4.0 (cupy-cuda12x)"),
+    # Two providers of one import: which one is loaded is not known
+    ({"numpy": ["numpy"], "cupy": ["cupy-cuda11x", "cupy-cuda12x"]},
+     "Eigen 5.0.1; NumPy 2.3.0"),
+])
+def test_library_versions_are_those_of_what_is_imported(
+        monkeypatch, tmp_path, providers, expected):
+    versions = {"numpy": "2.3.0", "cupy-cuda12x": "13.4.0",
+                "cupy-cuda11x": "13.3.0", "cupy-xarray": "0.1.4"}
+    assert _libraries(monkeypatch, tmp_path, providers, versions) == expected
+
+
 # -- the per-point cache --------------------------------------------------- #
 
 
@@ -162,9 +252,8 @@ def test_cache_keeps_the_build_of_the_measurement(tmp_path):
     replayed, from_cache = db.cached_point(POINT, PROV, never, cache_dir=cache)
     assert replayed == result and from_cache
 
-    # Aggregated later, by a build that differs: the row is the measurement's
-    later = {**PROV, "timestamp": "2027-01-01T00:00:00",
-             "compiler": "Clang 19.1.0", "nodes": 1}
+    # Aggregated later, e.g. from a login node: the node count is the job's
+    later = {**PROV, "timestamp": "2027-01-01T00:00:00", "nodes": 1}
     (row,) = db.cache_rows("homogenization", ["time_vs_size"], later,
                            cache_dir=cache)
     assert row["timestamp"] == later["timestamp"]
@@ -173,14 +262,62 @@ def test_cache_keeps_the_build_of_the_measurement(tmp_path):
     assert row["host_mem_gb"] == 0.25 and row["status"] == "ok"
 
 
-def test_cache_record_without_build_fields_still_aggregates(tmp_path):
+@pytest.mark.parametrize("changed", [
+    {"build_type": "Debug"}, {"compiler": "Clang 19.1.0"},
+    {"mpi": "MPICH Version: 4.2.0"}, {"gpu_runtime": "CUDA 12.6.85"},
+    {"libraries": "Eigen 5.0.1; NumPy 2.4.0"}, {"nodes": 4},
+])
+def test_another_build_of_the_commit_does_not_replay(tmp_path, changed):
+    """The caller writes a replayed result into a row with its own build"""
+    cache = str(tmp_path / "cache")
+    db.cached_point(POINT, PROV, lambda: {"secs": 1.5}, cache_dir=cache)
+    other = {**PROV, **changed}
+    result, from_cache = db.cached_point(POINT, other, lambda: {"secs": 9.0},
+                                         cache_dir=cache)
+    assert result == {"secs": 9.0} and not from_cache
+    # ... and its own measurement is what the cache holds from now on
+    result, from_cache = db.cached_point(POINT, other, lambda: None,
+                                         cache_dir=cache)
+    assert result == {"secs": 9.0} and from_cache
+
+
+def test_aggregation_leaves_out_points_of_another_build(tmp_path):
+    """A run is rendered with one provenance: all its rows must share it"""
+    cache = str(tmp_path / "cache")
+    debug = {**PROV, "build_type": "Debug"}
+    db.cached_point(POINT, PROV, lambda: {"secs": 1.5}, cache_dir=cache)
+    db.cached_point({**POINT, "n": 32}, debug, lambda: {"secs": 9.0},
+                    cache_dir=cache)
+    (row,) = db.cache_rows("homogenization", ["time_vs_size"], PROV,
+                           cache_dir=cache)
+    assert (row["n"], row["secs"], row["build_type"]) == (16, 1.5, "Release")
+    (row,) = db.cache_rows("homogenization", ["time_vs_size"], debug,
+                           cache_dir=cache)
+    assert (row["n"], row["secs"], row["build_type"]) == (32, 9.0, "Debug")
+
+
+def test_cache_record_without_build_is_not_taken_for_this_build(tmp_path):
+    """Records written before the build was stored stay readable, but their
+    numbers are not passed off as those of the current build"""
     cache = str(tmp_path / "cache")
     db.cache_store({"fields": POINT, "commit": PROV["commit"],
                     "version": PROV["version"], "cpu": PROV["cpu"],
                     "gpu": PROV["gpu"], "result": {"secs": 1.5}}, cache)
-    (row,) = db.cache_rows("homogenization", ["time_vs_size"], PROV,
-                           cache_dir=cache)
-    assert row["secs"] == 1.5 and "compiler" not in row
+    assert db.cache_load(POINT, PROV["commit"], cache)["result"] == {
+        "secs": 1.5}
+    assert db.cache_rows("homogenization", ["time_vs_size"], PROV,
+                         cache_dir=cache) == []
+    result, from_cache = db.cached_point(POINT, PROV, lambda: {"secs": 2.5},
+                                         cache_dir=cache)
+    assert result == {"secs": 2.5} and not from_cache
+
+    # A muGrid that cannot say how it was built is the one case they match
+    unknown = {**PROV, **{key: "" for key in db.BUILD_FIELDS}}
+    db.cache_store({"fields": POINT, "commit": PROV["commit"],
+                    "result": {"secs": 1.5}}, cache)
+    result, from_cache = db.cached_point(POINT, unknown, lambda: None,
+                                         cache_dir=cache)
+    assert result == {"secs": 1.5} and from_cache
 
 
 # -- the rendered pages ---------------------------------------------------- #
@@ -218,15 +355,29 @@ def test_memory_metrics_are_gigabytes_and_skip_what_is_missing():
                               "device_mem_gb": None}) == {"host_mem_gb": 1.0}
 
 
-def test_peak_host_memory_grows_with_what_is_held():
-    before = db.peak_memory_bytes()["host"]
-    assert before > 0
-    nb_bytes = 100_000_000
-    block = bytearray(b"\x01") * nb_bytes  # written to, hence resident
-    after = db.peak_memory_bytes()["host"]
-    del block
-    assert after - before > nb_bytes // 2
-    assert db.peak_memory_bytes()["host"] >= after  # a peak never drops
+@pytest.mark.parametrize("platform, factor", [("linux", 1024), ("darwin", 1)])
+def test_peak_host_memory_is_converted_to_bytes(monkeypatch, platform, factor):
+    """ru_maxrss is in kilobytes on Linux and in bytes on macOS"""
+    resource = pytest.importorskip("resource")
+    monkeypatch.setattr(resource, "getrusage",
+                        lambda who: types.SimpleNamespace(ru_maxrss=123_456))
+    monkeypatch.setattr(sys, "platform", platform)
+    assert db.peak_memory_bytes()["host"] == 123_456 * factor
+
+
+def test_peak_host_memory_is_that_of_this_process():
+    pytest.importorskip("resource")
+    # At least the interpreter with NumPy, at most this machine
+    assert 20e6 < db.peak_memory_bytes()["host"] < 1e12
+
+
+def test_peak_host_memory_is_unknown_without_the_resource_module(monkeypatch):
+    """As on Windows: the examples must still write the rest of their JSON"""
+    monkeypatch.setitem(sys.modules, "resource", None)  # import raises
+    peak = db.peak_memory_bytes()
+    assert peak["host"] is None
+    assert db.memory_metrics({"peak_host_memory_bytes": peak["host"],
+                              "peak_device_memory_bytes": None}) == {}
 
 
 def test_peak_device_memory_needs_the_profiler():
@@ -234,10 +385,14 @@ def test_peak_device_memory_needs_the_profiler():
     try:
         muGrid.memory_profiler.disable()
         assert db.peak_memory_bytes()["device"] is None
-        with muGrid.memory_profile():
+        with muGrid.memory_profile() as profile:
             fc = muGrid.GlobalFieldCollection([16, 16])
             fc.real_field("on-the-host")
-            # Host fields are not device memory
+            # Host fields are not device memory, in whichever pool they are
+            # (on a unified-memory machine they share the device's)
+            report = profile.report()
+            assert sum(p["peak_bytes"] for p in report["pools"].values()) > 0
+            assert report["device_peak_bytes"] == 0
             assert db.peak_memory_bytes()["device"] == 0
     finally:
         if was_enabled:
@@ -245,6 +400,7 @@ def test_peak_device_memory_needs_the_profiler():
 
 
 def test_peak_memory_is_summed_over_the_ranks(comm):
+    pytest.importorskip("resource")
     alone = db.peak_memory_bytes()
     summed = db.peak_memory_bytes(comm)
     assert summed["host"] >= alone["host"]
@@ -258,11 +414,15 @@ def test_peak_device_memory_of_a_gpu_field(device):
     if device == "gpu" and not muGrid.is_gpu_available():
         pytest.skip("needs a GPU")
     with muGrid.memory_profile():
+        # A host field next to it must not count, wherever it is pooled
+        host_fc = muGrid.GlobalFieldCollection([64, 64])
+        host_fc.real_field("host-field", (5,))
         fc = muGrid.GlobalFieldCollection([64, 64], device=device)
         fc.real_field("field", (3,))
         peak = db.peak_memory_bytes()["device"]
+        nb_bytes = 64 * 64 * 3 * 8
         if device == "gpu":
-            assert peak >= 64 * 64 * 3 * 8
+            assert nb_bytes <= peak < nb_bytes + 64 * 64 * 5 * 8
         else:
             assert peak == 0
 

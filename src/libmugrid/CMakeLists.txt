@@ -157,6 +157,12 @@ endif()
 # can be linked into the shared Python extension module
 add_library(muGrid STATIC ${MUGRID_SOURCES})
 
+# The build type, for version::build_info(). A definition and not a
+# configure-time substitution: with a multi-config generator (Visual Studio,
+# Xcode, Ninja Multi-Config) one build tree holds several configurations and
+# CMAKE_BUILD_TYPE is empty.
+target_compile_definitions(muGrid PRIVATE "MUGRID_BUILD_CONFIG=\"$<CONFIG>\"")
+
 # Set library properties
 set_target_properties(muGrid PROPERTIES
     VERSION ${PROJECT_VERSION}

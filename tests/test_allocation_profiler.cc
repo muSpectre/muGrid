@@ -150,6 +150,61 @@ namespace muGrid {
         prof.reset();
     }
 
+    /* ---------------------------------------------------------------------- */
+    // The device figures count what was requested on a device and nothing
+    // else. The profiler works on the names of the spaces, so this needs no
+    // GPU. On a unified-memory machine the pools cannot answer this: host and
+    // device buffers share the "unified" pool there.
+    TEST_CASE("device_peak_counts_device_requests_only") {
+        auto & prof{AllocationProfiler::instance()};
+        const bool was_enabled{prof.is_enabled()};
+        prof.reset();
+        prof.enable();
+        // Only the addresses matter; nothing is dereferenced
+        const char handles[5]{};
+
+        prof.record_alloc(&handles[0], "host-field", "cpu", 1000);
+        CHECK_EQ(prof.report().device_current, 0u);
+        CHECK_EQ(prof.report().device_peak, 0u);
+
+        prof.record_alloc(&handles[1], "device-a", "cuda:0", 300);
+        prof.record_alloc(&handles[2], "device-b", "cuda:1", 200);
+        CHECK_EQ(prof.report().device_current, 500u);
+        CHECK_EQ(prof.report().device_peak, 500u);
+
+        // A host buffer in between moves neither
+        prof.record_alloc(&handles[3], "host-scratch", "host", 5000);
+        prof.record_free(&handles[3]);
+        CHECK_EQ(prof.report().device_current, 500u);
+
+        // The peak is that of the simultaneous total: a is freed before c
+        // is allocated, so 300 + 200 + 400 is never reached
+        prof.record_free(&handles[1]);
+        prof.record_alloc(&handles[4], "device-c", "cuda:0", 400);
+        CHECK_EQ(prof.report().device_current, 600u);
+        CHECK_EQ(prof.report().device_peak, 600u);
+
+        // Freeing lowers what is live and keeps the peak
+        prof.record_free(&handles[2]);
+        prof.record_free(&handles[4]);
+        prof.record_free(&handles[0]);
+        CHECK_EQ(prof.report().device_current, 0u);
+        CHECK_EQ(prof.report().device_peak, 600u);
+
+        // Recording the same buffer again under a name replaces its record
+        prof.record_alloc(&handles[1], "<unnamed>", "cuda:0", 100);
+        prof.record_alloc(&handles[1], "named", "cuda:0", 100);
+        CHECK_EQ(prof.report().device_current, 100u);
+        CHECK_EQ(prof.report().device_peak, 600u);
+
+        prof.reset();
+        CHECK_EQ(prof.report().device_current, 0u);
+        CHECK_EQ(prof.report().device_peak, 0u);
+        if (!was_enabled) {
+            prof.disable();
+        }
+    }
+
     }  // namespace allocation_profiler_test
     TEST_SUITE_END();
 

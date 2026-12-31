@@ -45,7 +45,7 @@ namespace muGrid {
     constexpr char git_describe[]{"@GIT_COMMIT_DESCRIBE@"};
     constexpr char git_hash[]{"@GIT_HEAD_SHA1@"};
     constexpr char build_compiler[]{"@MUGRID_BUILD_COMPILER@"};
-    constexpr char build_type_name[]{"@MUGRID_BUILD_TYPE@"};
+    constexpr char build_type_name[]{MUGRID_BUILD_CONFIG};
     constexpr char build_gpu_runtime[]{"@MUGRID_BUILD_GPU_RUNTIME@"};
     constexpr char build_eigen[]{"@MUGRID_BUILD_EIGEN@"};
 

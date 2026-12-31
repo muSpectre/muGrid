@@ -457,7 +457,6 @@ message(STATUS "--------------------")
 # src/libmugrid/version.cc.skeleton
 set(MUGRID_BUILD_COMPILER
     "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
-set(MUGRID_BUILD_TYPE "${CMAKE_BUILD_TYPE}")
 set(MUGRID_BUILD_GPU_RUNTIME "")
 if(MUGRID_ENABLE_CUDA)
     set(MUGRID_BUILD_GPU_RUNTIME "CUDA ${CUDAToolkit_VERSION}")
