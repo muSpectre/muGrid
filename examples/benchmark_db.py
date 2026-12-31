@@ -748,6 +748,42 @@ def _share_like(database, lock_path):
         os.chmod(lock_path, stat.S_IMODE(status.st_mode))
 
 
+def _create_lock_file(database, lock_path):
+    """Create the lock file of `database` unless it exists, shared like the
+    database from the moment it has its name.
+
+    Created under its name and shared afterwards, it would for a moment be
+    writable by its creator alone, and another writer of the database's
+    group that arrives just then would be refused where it should wait. So
+    it is made under a private name, shared, and then linked to its name,
+    which leaves an existing lock file as it is.
+    """
+    if os.path.exists(lock_path):
+        return
+    try:
+        fd, private = tempfile.mkstemp(dir=os.path.dirname(lock_path) or ".",
+                                       prefix=os.path.basename(lock_path) + ".",
+                                       suffix=".tmp")
+    except OSError:
+        return  # the caller's open() creates it, or reports why it cannot
+    try:
+        os.close(fd)
+        # mkstemp's file is the owner's alone: as open() would have made it,
+        # unless there is a database to take the permissions from
+        umask = os.umask(0)
+        os.umask(umask)
+        os.chmod(private, 0o666 & ~umask)
+        _share_like(database, private)
+        os.link(private, lock_path)
+    except OSError:
+        # Another writer was first, or the file system has no links: in the
+        # latter case the caller's open() creates the file
+        pass
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(private)
+
+
 # What flock() reports on a file system without locks
 _NO_LOCKS = {getattr(errno, name)
              for name in ("ENOSYS", "ENOTSUP", "EOPNOTSUPP")
@@ -776,10 +812,8 @@ def _writers_lock(path):
         yield
         return
     lock_path = f"{path}.lock"
-    created = not os.path.exists(lock_path)
+    _create_lock_file(path, lock_path)
     with open(lock_path, "a") as lock_file:
-        if created:
-            _share_like(path, lock_path)
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX)
         except OSError as error:

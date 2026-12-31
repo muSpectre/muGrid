@@ -269,6 +269,37 @@ def test_migration_keeps_the_permissions_of_the_database(tmp_path):
     assert os.stat(path + ".lock").st_gid == os.stat(path).st_gid
 
 
+def test_lock_file_is_shared_from_the_moment_it_exists(tmp_path, monkeypatch):
+    """Another writer of the database's group may arrive at any time: the
+    lock must never exist under its name with the creator's umask only"""
+    if sys.platform == "win32":
+        pytest.skip("no permission bits to keep")
+    path = str(tmp_path / "results.csv")
+    with open(path, "w", newline="") as fh:
+        fh.write(",".join(db.FIELDS) + "\n")
+    os.chmod(path, 0o660)
+    seen = []
+    real_link = os.link
+
+    def link(source, target, **kwargs):
+        real_link(source, target, **kwargs)
+        seen.append(stat.S_IMODE(os.stat(target).st_mode))
+
+    monkeypatch.setattr(os, "link", link)
+    old_umask = os.umask(0o077)
+    try:
+        db.append_rows([{**PROV, **POINT, "secs": 2.5}], path)
+        # An existing lock is left as it is, also by a later writer
+        os.chmod(path + ".lock", 0o640)
+        db.append_rows([{**PROV, **POINT, "secs": 3.5}], path)
+    finally:
+        os.umask(old_umask)
+    assert seen == [0o660]
+    assert stat.S_IMODE(os.stat(path + ".lock").st_mode) == 0o640
+    assert sorted(os.listdir(tmp_path)) == ["results.csv", "results.csv.lock"]
+    assert [r["secs"] for r in db.load(path)] == [2.5, 3.5]
+
+
 def test_migration_goes_ahead_if_the_group_cannot_be_kept(
         tmp_path, monkeypatch, capsys):
     """The rows of a finished job are not held back for the group of the
@@ -913,18 +944,41 @@ def test_example_reports_its_peak_memory(tmp_path, example, arguments):
 # Runs poisson.py as the benchmark does, in this interpreter, and then asks
 # the profiler it switched on what CuPy allocated
 _POISSON_CUPY_PEAK = """
+import os
 import runpy
 import sys
 
 import muGrid
 
 sys.argv = sys.argv[1:]
+# As when the script is launched directly: its directory is searched first
+# (it imports benchmark_db from there)
+sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[0])))
 runpy.run_path(sys.argv[0], run_name="__main__")
 print("CUPY_PEAK", sum(
     buffer["peak_bytes"]
     for pool in muGrid.memory_profiler.report()["pools"].values()
     for buffer in pool["buffers"] if buffer["label"] == "<cupy>"))
 """
+
+
+@subprocess_ok
+def test_example_runs_in_the_wrapper_of_the_gpu_test(tmp_path):
+    """The GPU test below runs poisson.py inside a wrapper that then reads
+    the profiler. Without a GPU the wrapper itself is run here, so that it is
+    not first exercised where only the GPU runner can see it fail."""
+    pytest.importorskip("muTimer")
+    out_path = str(tmp_path / "result.json")
+    out = subprocess.run(
+        [sys.executable, "-c", _POISSON_CUPY_PEAK,
+         os.path.join(EXAMPLES, "poisson.py"), "-n", "16,16,16", "-i", "5",
+         "-d", "cpu", "--json-out", out_path],
+        capture_output=True, text=True, timeout=600, env=dict(os.environ),
+        cwd=str(tmp_path))
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert "CUPY_PEAK 0" in out.stdout.splitlines()
+    with open(out_path) as fh:
+        assert json.load(fh)["results"]["peak_host_memory_bytes"] > 0
 
 
 @subprocess_ok
