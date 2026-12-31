@@ -149,11 +149,10 @@ def collect(args, prov):
                 rows.append({**base, "status": "oom"})
                 sys.stderr.write(f"  {label} {n}^3: OUT OF MEMORY{tag}\n")
                 continue
+            # The same conversion as `--aggregate-only`: a solve that hit the
+            # iteration limit is recorded as such, without a time to solution
             conv = "" if r.get("converged", True) else "  [did NOT converge]"
-            rows.append({**base, "npts": r["npts"], "status": "ok",
-                         "iters": r["iters"], "secs": r["secs"],
-                         "gbps": r["gbps"],
-                         **db.memory_columns(r)})
+            rows.append({**base, **db.result_columns(r)})
             sys.stderr.write(f"  {label} {n}^3 ({r['npts']} pts): "
                              f"{r['secs']:.3f} s, {r['iters']} it{conv}{tag}\n")
     return rows
@@ -189,6 +188,8 @@ def _cell(res, n):
     secs = res[n].get("secs")
     if isinstance(secs, (int, float)):
         return f"{secs:.3g}"
+    if res[n].get("status") == db.UNCONVERGED:
+        return "n.c."
     return "OOM" if res[n].get("status") == "oom" else "—"
 
 
@@ -277,7 +278,8 @@ result.{commands_note}
 
 {table}
 
-(values are **solve time in seconds**; `OOM` = the run ran out of memory)
+(values are **solve time in seconds**; `OOM` = the run ran out of memory,
+`n.c.` = not converged within the iteration limit)
 
 ![Poisson CG solve time vs. grid size]({plot_name})
 

@@ -909,6 +909,29 @@ def test_tables_flag_unconverged_solves():
     assert driver._cell({16: rows[1]}, 16) == "0.5"
 
 
+def test_poisson_benchmark_records_a_capped_solve_as_aggregation_does(
+        monkeypatch, tmp_path):
+    """Collected directly or replayed from the cache by `--aggregate-only`,
+    a solve that hit the iteration limit is the same row: not converged,
+    no time to solution, its peak memory kept"""
+    pytest.importorskip("matplotlib")
+    import benchmark as driver
+
+    capped = {"npts": 4096, "iters": 5, "secs": 1.5, "gbps": 2.0,
+              "converged": False, "host_mem_gb": 0.25}
+    monkeypatch.setattr(driver, "run", lambda device, n, maxiter: capped)
+    args = types.SimpleNamespace(
+        sizes=[16], max_size=16, cpu1_max_size=16, maxiter=5, no_gpu=True,
+        cache_dir=str(tmp_path / "cache"), force=False, jobs=1)
+    (direct,) = driver.collect(args, PROV)
+    (aggregated,) = db.cache_rows(driver.BENCHMARK, ["time_vs_size"], PROV,
+                                  cache_dir=args.cache_dir)
+    for row in (direct, aggregated):
+        assert row["status"] == "unconverged" and row["iters"] == 5
+        assert row.get("secs") is None and row["host_mem_gb"] == 0.25
+    assert driver._cell({16: direct}, 16) == "n.c."
+
+
 # -- the job scripts ------------------------------------------------------- #
 
 
