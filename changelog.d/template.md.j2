@@ -5,7 +5,8 @@
 {% for section in sections -%}
 {% for category in definitions if category in sections[section] -%}
 {% for text in sections[section][category] -%}
-- {{ definitions[category]["name"] }}: {{ text }}
+{% set bullet = definitions[category]["name"] ~ ": " ~ (text.splitlines() | map("trim") | select | join(" ")) -%}
+- {{ bullet | wordwrap(98, break_long_words=False, wrapstring="\n  ") }}
 {% endfor -%}
 {% endfor -%}
 {% endfor -%}

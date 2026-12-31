@@ -32,18 +32,23 @@ The file holds the text of one bullet, without the `- ` and the prefix, e.g.
     Conjugate gradients can stop on an estimate of the energy-norm error relative to the
     solution's energy, at one global reduction per iteration less than the residual test
 
-towncrier adds the prefix and indents the second line. `towncrier create
---content "..." energy-cg.enh.md` writes the file for you.
+towncrier adds the prefix and rewraps the text at 100 columns, so where the
+lines break in the file does not matter. `towncrier create --content "..."
+energy-cg.enh.md` writes the file for you.
 
 ## Style
 
-- One file per user-visible change, at most two lines (about 200
-  characters). Say what changed for the user and, if useful, why or by how
-  much. Omit internals: no function, class, file or variable names, no
-  environment variables, no commit or PR references.
-- Small related fixes may share one file. No trailing period.
+- One file per user-visible change, at most 200 characters including its
+  `- TYPE: ` prefix (checked). No bullet or prefix of your own (checked).
+- Say what changed for the user and, if useful, why or by how much. Omit
+  internals: no function, class, file or variable names, no environment
+  variables, no commit or PR references.
+- Small related fixes may share one file. No trailing period (checked).
 - A follow-up pull request that changes an entry of a pull request not yet
   released edits that file instead of adding one.
 
 A pull request without a user-visible change carries the label
-`no-changelog`; otherwise CI (`towncrier check`) asks for a fragment.
+`no-changelog`; otherwise CI asks for a fragment. The fragments a pull
+request adds or changes are checked in either case. To check locally:
+
+    python .github/check_changelog_fragments.py
