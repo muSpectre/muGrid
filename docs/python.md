@@ -234,13 +234,18 @@ The array views of a field (`.s`, `.p`, `.sg`, `.pg`) index (components,
 sub-point, pixels) whatever the layout; the layout is in their strides. The
 views are therefore not contiguous NumPy arrays: each block is
 Fortran-contiguous, the whole array is neither C- nor Fortran-contiguous.
-Code that needs one flat view of a field can reverse the pixel axes:
+Code that needs one flat view of a whole buffer can reverse the pixel axes of
+the view with ghosts (the view without them has gaps once there are ghosts):
 
 ```python
-a = field.s
-flat = a.transpose((0, 1) + tuple(range(a.ndim - 1, 1, -1))).reshape(-1)
+a = field.sg
+nb_entry_axes = a.ndim - len(nb_grid_pts)  # component and sub-point axes
+axes = tuple(range(nb_entry_axes)) + tuple(range(a.ndim - 1, nb_entry_axes - 1, -1))
+flat = a.transpose(axes).reshape(-1)
 assert np.shares_memory(flat, a)
 ```
+
+This holds while pixels are stored with their first index fastest.
 
 Host fields were arrays of structures (components of a pixel next to each
 other) up to version 1.7. Results, array shapes and NetCDF files are the
