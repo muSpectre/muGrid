@@ -156,73 +156,83 @@ namespace muGrid {
 
         /* ---------------------------------------------------------------- */
         void ensure_initialized(int device_id) {
-            std::lock_guard<std::mutex> lock{start_mutex()};
-            if (Kokkos::is_initialized()) {
-                return;
-            }
-            if (Kokkos::is_finalized()) {
-                throw RuntimeError(
-                    "Kokkos has been finalised (muGrid's teardown has run) "
-                    "and cannot be started again in this process");
-            }
             auto & runtime{Runtime::get()};
-            if (runtime.get_state() == Runtime::State::TornDown) {
-                throw RuntimeError(
-                    "muGrid has been torn down; Kokkos is not started "
-                    "after that, since nothing would finalise it");
-            }
+            Runtime::Token token{0};
+            try {
+                std::lock_guard<std::mutex> lock{start_mutex()};
+                if (Kokkos::is_initialized()) {
+                    return;
+                }
+                if (Kokkos::is_finalized()) {
+                    throw RuntimeError(
+                        "Kokkos has been finalised (muGrid's teardown has "
+                        "run) and cannot be started again in this process");
+                }
 
-            // 1. MPI first: Kokkos is initialised after MPI and finalised
-            // before it. A threaded host backend computes on other threads
-            // while the calling one may be in MPI.
+                // 1. Teardown with the Runtime, registered before anything
+                // is started: at the start of MPI_Finalize, at exit or at
+                // the end of main. A teardown on another thread from here
+                // on waits for this start-up to end (it takes the start
+                // mutex) and then finalises what was started. Callbacks
+                // run newest first, so whatever is registered after this
+                // is released before Kokkos goes.
+                token = runtime.on_teardown("Kokkos", []() {
+                    // Waits for the kernels in flight; those that come
+                    // later find Kokkos finalised. The two mutexes in this
+                    // order: a kernel holds the first while it waits for
+                    // the second.
+                    std::unique_lock<std::shared_mutex> in_use{use_mutex()};
+                    std::lock_guard<std::mutex> starting{start_mutex()};
+                    if (Kokkos::is_initialized() && !Kokkos::is_finalized()) {
+                        Kokkos::fence("muGrid teardown");
+                        Kokkos::finalize();
+                    }
+                });
+                if (token == 0) {
+                    throw RuntimeError(
+                        "muGrid has been torn down; Kokkos is not started "
+                        "after that, since nothing would finalise it");
+                }
+
+                // 2. MPI first: Kokkos is initialised after MPI and
+                // finalised before it. A threaded host backend computes on
+                // other threads while the calling one may be in MPI.
 #ifdef WITH_MPI
 #ifdef KOKKOS_ENABLE_OPENMP
-            runtime.require_thread_level(Runtime::ThreadLevel::Funneled);
+                runtime.require_thread_level(Runtime::ThreadLevel::Funneled);
 #endif
-            ensure_mpi_initialized();
+                ensure_mpi_initialized();
 #endif
 
-            // 2. One copy of Kokkos per process
-            const auto foreign{find_foreign_kokkos()};
-            if (!foreign.empty()) {
-                std::stringstream error{};
-                error << "Another copy of Kokkos is loaded in this process "
-                         "(by";
-                for (const auto & path : foreign) {
-                    error << " " << path;
+                // 3. One copy of Kokkos per process
+                const auto foreign{find_foreign_kokkos()};
+                if (!foreign.empty()) {
+                    std::stringstream error{};
+                    error << "Another copy of Kokkos is loaded in this "
+                             "process (by";
+                    for (const auto & path : foreign) {
+                        error << " " << path;
+                    }
+                    error << "). muGrid has its own Kokkos built in and "
+                             "starts and stops it with MPI; two copies in "
+                             "one process are not supported. Kernels of "
+                             "other packages reach muGrid fields through "
+                             "raw pointers or DLPack instead.";
+                    throw RuntimeError(error.str());
                 }
-                error << "). muGrid has its own Kokkos built in and starts "
-                         "and stops it with MPI; two copies in one process "
-                         "are not supported. Kernels of other packages "
-                         "reach muGrid fields through raw pointers or "
-                         "DLPack instead.";
-                throw RuntimeError(error.str());
-            }
 
-            // 3. Explicit settings: nothing is read from a command line
-            Kokkos::InitializationSettings settings{};
-            settings.set_disable_warnings(true);
-            if (device_id >= 0) {
-                settings.set_device_id(device_id);
-            }
-            Kokkos::initialize(settings);
-
-            // 4. Teardown with the Runtime: at the start of MPI_Finalize,
-            // at exit or at the end of main. Callbacks run newest first,
-            // so whatever is registered from now on is released before
-            // Kokkos goes.
-            const auto token{runtime.on_teardown("Kokkos", []() {
-                // Waits for the kernels in flight; those that come later
-                // find Kokkos finalised
-                std::unique_lock<std::shared_mutex> lock{use_mutex()};
-                Kokkos::fence("muGrid teardown");
-                Kokkos::finalize();
-            })};
-            if (token == 0) {
-                // Torn down between the check above and here
-                Kokkos::finalize();
-                throw RuntimeError(
-                    "muGrid was torn down while Kokkos was starting");
+                // 4. Explicit settings: nothing is read from a command line
+                Kokkos::InitializationSettings settings{};
+                settings.set_disable_warnings(true);
+                if (device_id >= 0) {
+                    settings.set_device_id(device_id);
+                }
+                Kokkos::initialize(settings);
+            } catch (...) {
+                // Not started: nothing to finalise. Outside the start
+                // mutex, which a teardown running the callback waits for.
+                runtime.cancel(token);
+                throw;
             }
         }
 

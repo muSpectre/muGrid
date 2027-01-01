@@ -532,6 +532,9 @@ namespace {
     //! kernel that comes afterwards is refused
     void kokkos_teardown_waits_for_use() {
         std::atexit(&report_kokkos_at_exit);
+        // Started here: in a build with MPI this starts MPI, which must be
+        // finalised by the thread that initialised it
+        kokkos::ensure_initialized();
         std::atomic<bool> in_use{false}, released{false};
         std::thread kernel{[&]() {
             const kokkos::ScopedUse use{};
@@ -557,6 +560,48 @@ namespace {
                       std::string::npos,
                   "says that Kokkos is finalised");
         }
+    }
+
+    /* ------------------------------------------------------------------ */
+    //! A teardown that comes while Kokkos is starting on another thread
+    //! waits for the start-up and finalises what it started: Kokkos is
+    //! never left running behind a finished teardown. Here the start-up is
+    //! held up by the teardown callback that was registered before it.
+    void kokkos_teardown_during_startup() {
+#ifdef WITH_MPI
+        muGrid::ensure_mpi_initialized();  // on the thread that finalises
+#endif
+        std::atomic<bool> tearing_down{false};
+        // Registered first, so it runs last: tells when the teardown is
+        // past the Kokkos callback
+        Runtime::get().on_teardown("first", []() {
+            check(kokkos::get_state() != kokkos::State::Running,
+                  "Kokkos is not running when its callback is through");
+        });
+        std::thread starter{[&]() {
+            for (int attempt{0}; attempt < 2000 && !tearing_down; ++attempt) {
+                std::this_thread::yield();
+            }
+            try {
+                kokkos::ensure_initialized();
+            } catch (const muGrid::RuntimeError &) {
+                // Refused: the teardown came first
+            }
+        }};
+        tearing_down = true;
+        Runtime::get().teardown();
+        starter.join();
+        // Either the start-up won and was finalised by the teardown, or it
+        // lost and was refused; Kokkos never outlives the teardown
+        check(kokkos::get_state() != kokkos::State::Running,
+              "no Kokkos running after the teardown");
+        try {
+            kokkos::ensure_initialized();
+            check(false, "Kokkos started after the teardown");
+        } catch (const muGrid::RuntimeError &) {
+        }
+        check(kokkos::get_state() != kokkos::State::Running,
+              "still none");
     }
 
     /* ------------------------------------------------------------------ */
@@ -670,6 +715,8 @@ int main(int argc, char * argv[]) {
         kokkos_not_restarted();
     } else if (mode == "kokkos_teardown_waits_for_use") {
         kokkos_teardown_waits_for_use();
+    } else if (mode == "kokkos_teardown_during_startup") {
+        kokkos_teardown_during_startup();
     } else if (mode == "kokkos_not_started_after_teardown") {
         kokkos_not_started_after_teardown();
     } else if (mode == "kokkos_refuses_second_copy") {
