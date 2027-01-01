@@ -129,6 +129,12 @@ directory = "ci"
 name = "CI"
 showcontent = true
 
+[tool.changelog-fragments]
+# The style .github/check_changelog_fragments.py checks fragments against;
+# see changelog.d/README.md. `wrap` must match the template.
+wrap = 100
+max-chars = 200
+
 [tool.pytest.ini_options]
 python_files = "python_*_tests.py"
 testpaths = ["tests"]

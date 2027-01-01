@@ -12,27 +12,30 @@ Change log for µGrid
 v1.7.2 (07Dec26)
 ----------------
 
-- BUG: A distributed FFT engine that is still alive when Python exits no longer aborts the run with "MPI_Type_free()
-  called after MPI_FINALIZE" (exit code 14); every MPI script that kept an engine to the end ended this way
+- BUG: A distributed FFT engine still alive when Python exits no longer aborts with "MPI_Type_free()
+  called after MPI_FINALIZE" (exit code 14); every MPI script that kept an engine ended this way
 
 v1.7.1 (07Dec26)
 ----------------
 
-- BUG: The multigrid grid transfer rejects host fields with several components stored as a structure of arrays,
-  for which it gave wrong results without an error
-- BUG: The L-BFGS with a linear equality recognises a minimiser at which no weighted variable is inside the box
-  and leaves any other such point; it reported no descent direction or ran to the iteration limit there
-- BUG: The finite-element gradient, stiffness and nodal-moment operators reject fields with the wrong number of
-  values per pixel; such fields were read and written past their end (e.g. the hexahedron on a one-point field)
-- BUG: The optimisers on fields take a variable to be on a bound where it equals it, not within 1e-12 of it:
-  a problem whose variables are that small was reported converged at its start
-- BUG: A callback stops the optimisers on fields also with a NumPy boolean; the trust-region Newton-CG reports
-  that stop as a success, as the L-BFGS does, and takes a projected gradient equal to the tolerance as converged
-- BUG: The trust-region Newton-CG ends when a Hessian-vector product is not finite, which ran every subproblem
-  to its last iteration
-- PERF: The trust-region Newton-CG saves one Hessian-vector product per iteration whose step the box did not clip
-- DOC: The documentation states when the energy-stopped CG ends too early (weak preconditioner, soft modes found
-  late) and what to do, and how a flat component axis of a field is laid out on host and device
+- BUG: The multigrid grid transfer rejects host fields with several components stored as a structure
+  of arrays, for which it gave wrong results without an error
+- BUG: The L-BFGS with a linear equality recognises a minimiser at which no weighted variable is
+  inside the box and leaves other such points; it found no descent direction or ran to the limit
+  there
+- BUG: The finite-element gradient, stiffness and nodal-moment operators reject fields with the
+  wrong number of values per pixel, which were read and written past their end
+- BUG: The optimisers on fields take a variable to be on a bound where it equals it, not within
+  1e-12 of it: a problem whose variables are that small was reported converged at its start
+- BUG: A callback also stops the optimisers with a NumPy boolean; trust-region Newton-CG reports
+  that stop as a success, like L-BFGS, and takes a projected gradient equal to the tolerance as
+  converged
+- BUG: The trust-region Newton-CG ends when a Hessian-vector product is not finite, which ran every
+  subproblem to its last iteration
+- PERF: The trust-region Newton-CG saves one Hessian-vector product per iteration whose step the box
+  did not clip
+- DOC: The documentation states when the energy-stopped CG ends too early (weak preconditioner, soft
+  modes found late), what to do, and how a flat component axis is laid out on host and device
 - CI: Tagging a release creates its page on GitHub from the version's section of the change log
 
 v1.7.0 (07Dec26)
@@ -40,20 +43,18 @@ v1.7.0 (07Dec26)
 
 - ENH: Conjugate gradients can stop on an estimate of the energy-norm error relative to the
   solution's energy, at one global reduction per iteration less than the residual test
-- ENH: A solve stopped on the energy-error estimate can be checked against the true residual
-  before it returns (`verify=True`); a float32 solve can otherwise return up to 74 times over
-  the tolerance on ill-conditioned systems
+- ENH: A solve stopped on the energy-error estimate can be checked against the true residual before
+  it returns (`verify=True`); float32 solves can otherwise end up to 74 times over the tolerance
 - ENH: Geometric multigrid preconditioner for heterogeneous operators, its coarse levels measured
   from the operator's action (no element built in); CPU, GPU, MPI and single precision
 - ENH: The homogenization example offers the heterogeneous multigrid and Green-Jacobi, a material
   scale per voxel from a file, and a preconditioner precision of its own
 - ENH: The L-BFGS can keep its curvature pairs in host memory, for grids whose device cannot hold
   them; the iterates are the same, at the cost of copying the pairs once or twice per iteration
-- ENH: L-BFGS in the free subspace on fields (`muGrid.Optimize.l_bfgs_subspace`), for box
-  constraints and one linear equality (e.g. a volume), with an optional preconditioner as the
-  initial inverse Hessian; all vectors stay on the device and are allocated once
-- ENH: The multigrid's Chebyshev smoother uses a guaranteed eigenvalue bound on every level, not an estimate,
-  so a crack or other mode that appears after setup cannot make the cycle diverge
+- ENH: L-BFGS in the free subspace on fields (`muGrid.Optimize.l_bfgs_subspace`) for box constraints
+  and one linear equality, optionally preconditioned; vectors stay on the device, allocated once
+- ENH: The multigrid's Chebyshev smoother uses a guaranteed eigenvalue bound on every level, not an
+  estimate, so a crack or other mode that appears after setup cannot make the cycle diverge
 - ENH: Optional re-discretised coarse levels for the fused isotropic operator, as muFFTTO's:
   a setup without probing (16x faster at 128^3) and no stored stencils, at a few more CG iterations
 - ENH: Every multigrid setup compares the declared scales, the coarsening material and the
@@ -83,8 +84,8 @@ v1.7.0 (07Dec26)
   pixel differs from the operator's, instead of silently reading the wrong values
 - API: The multigrid refuses a grid whose coarsest level would exceed 4096 unknowns (100^3 stops at
   25^3: a dense solve of 16 GiB) instead of attempting it; the limit is a constructor argument
-- API: A single-precision multigrid rounds its coarse operators at every level of the setup (CG counts
-  moved by at most 2, from contrast 1e8) and keeps its coarsest pseudo-inverse in double
+- API: A single-precision multigrid rounds its coarse operators at every level of the setup (CG
+  counts moved by at most 2, from contrast 1e8) and keeps its coarsest pseudo-inverse in double
 - PERF: Convolution operators on the CPU apply all stencil entries to a grid row while it is
   in cache; finite-element gradients run up to 13 times faster, with bitwise identical results
 - PERF: The multigrid setup keeps no double copies of the stencils and frees its check vectors:
@@ -119,9 +120,8 @@ v1.6.1 (02Nov26)
 v1.6.0 (27Oct26)
 ----------------
 
-- API: mpi4py is no longer required: importing muGrid does not import it or start MPI.
-  `Communicator.world()` (and opening a PnetCDF file) starts MPI, thread level serialized;
-  muGrid finalises MPI at exit only if it started it (`MUGRID_MPI_FINALIZE=0` opts out)
+- API: mpi4py is no longer required and importing muGrid does not start MPI; `Communicator.world()`
+  or opening a PnetCDF file does, and muGrid finalises MPI only if it started it
 - API: `muGrid.Communicator` is now a class (`CommunicatorWrapper` remains an alias) with
   `split`, `dup`, `compare`, `node_rank` and `node_size`; `muGrid.MPI` is gone
 - ENH: An mpi4py communicator is still accepted; passing one from an mpi4py built against
@@ -148,10 +148,8 @@ v1.6.0 (27Oct26)
   rely on the legacy default stream
 - API: The communicator's column-concatenating `gather` becomes `allgatherv(a, axis=0)`,
   `np.concatenate` across ranks for NumPy and CuPy arrays of any shape
-- API: `bcast(obj, root=0)`, `gather(obj, root=0)` and `allgather(obj)` take any Python
-  object with mpi4py's lower-case semantics: objects pickled, arrays as buffers, a list
-  on the root from `gather`; `allreduce` also takes mpi4py's `MPI.SUM`/`MAX`/`MIN` and
-  returns a Python number for a Python number
+- API: `bcast`, `gather` and `allgather` take any Python object with mpi4py's lower-case semantics;
+  `allreduce` also takes mpi4py's `MPI.SUM`/`MAX`/`MIN` and returns a Python number for one
 - ENH: Gathers and point-to-point exchanges move arrays of any fixed-size dtype, such as
   bytes, booleans or strings; reductions also take uint8
 - MAINT: Ghost exchange, FFT transposes and Python reductions share one decision on
