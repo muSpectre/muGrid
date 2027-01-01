@@ -132,8 +132,8 @@ class TestMPIFFTEngineConstruction:
         assert engine.nb_domain_grid_pts[1] == nb_grid_pts[1]
 
         # Check Fourier dimensions (r2c transform)
-        assert engine.nb_fourier_grid_pts[0] == nb_grid_pts[0] // 2 + 1
-        assert engine.nb_fourier_grid_pts[1] == nb_grid_pts[1]
+        assert engine.nb_fourier_grid_pts[-1] == nb_grid_pts[-1] // 2 + 1
+        assert engine.nb_fourier_grid_pts[0] == nb_grid_pts[0]
 
     def test_subdomain_decomposition_sums_to_total(self, comm, device):
         """Test that subdomain sizes sum to total domain size."""
@@ -224,8 +224,8 @@ class TestMPIFFTForwardTransform:
         global_input = np.random.randn(*nb_grid_pts)
 
         # Compute global reference using numpy
-        # numpy uses row-major, we use column-major, so transpose
-        global_ref = np.fft.rfftn(global_input.T).T
+        # The transform is numpy's rfftn: the last axis is the half-complex one
+        global_ref = np.fft.rfftn(global_input)
 
         # Extract local subdomain
         subdomain_slices = make_subdomain_slices(
@@ -278,7 +278,7 @@ class TestMPIFFTForwardTransform:
         global_input = np.random.randn(*nb_grid_pts)
 
         # Compute global reference using numpy
-        global_ref = np.fft.rfftn(global_input.T).T
+        global_ref = np.fft.rfftn(global_input)
 
         # Extract local subdomain
         subdomain_slices = make_subdomain_slices(
@@ -333,7 +333,7 @@ class TestMPIFFTForwardTransform:
         global_input = np.random.randn(*nb_grid_pts)
 
         # Compute global reference using numpy
-        global_ref = np.fft.rfftn(global_input.T).T
+        global_ref = np.fft.rfftn(global_input)
 
         # Extract local subdomain
         subdomain_slices = make_subdomain_slices(
@@ -391,7 +391,7 @@ class TestMPIFFTInverseTransform:
         global_fourier.imag = np.random.randn(*fourier_shape)
 
         # Compute global reference using numpy
-        global_ref = np.fft.irfftn(global_fourier.T).T
+        global_ref = np.fft.irfftn(global_fourier)
 
         # Extract local Fourier subdomain
         fourier_slices = make_fourier_slices(
@@ -440,7 +440,7 @@ class TestMPIFFTInverseTransform:
         # representation (satisfies the Hermitian symmetry of r2c data)
         np.random.seed(42)
         global_real = np.random.randn(*nb_grid_pts)
-        global_fourier = np.fft.rfftn(global_real.T).T
+        global_fourier = np.fft.rfftn(global_real)
 
         # Extract local Fourier subdomain
         fourier_slices = make_fourier_slices(
@@ -661,7 +661,7 @@ class TestMPIFFTMultipleComponents:
 
         # numpy reference per component
         global_ref = np.array(
-            [np.fft.rfftn(global_input[c].T).T for c in range(nb_components)]
+            [np.fft.rfftn(global_input[c]) for c in range(nb_components)]
         )
 
         # Extract local subdomain
@@ -1001,7 +1001,7 @@ class TestMPIFFTSinglePrecision:
         np.random.seed(42)
         if nb_components == 1:
             global_input = np.random.randn(*nb_grid_pts).astype(np.float32)
-            global_ref = np.fft.rfftn(global_input.astype(np.float64).T).T
+            global_ref = np.fft.rfftn(global_input.astype(np.float64))
             subdomain_slices = make_subdomain_slices(
                 engine.subdomain_locations, engine.nb_subdomain_grid_pts
             )
@@ -1012,7 +1012,7 @@ class TestMPIFFTSinglePrecision:
             )
             global_ref = np.array(
                 [
-                    np.fft.rfftn(global_input[c].astype(np.float64).T).T
+                    np.fft.rfftn(global_input[c].astype(np.float64))
                     for c in range(nb_components)
                 ]
             )
@@ -1110,7 +1110,9 @@ class TestMPIEmptySubdomainKernels:
         xp = get_array_module(device)
         dev = get_device_for_rank(device, comm)
 
-        nb_grid_pts = [1, 4 * comm.size]  # Fourier first axis 1 -> empties
+        # The half-complex last axis has one mode and is what the ranks
+        # share in Fourier space -> empties
+        nb_grid_pts = [4 * comm.size, 1]
         engine = FFTEngine(nb_grid_pts, comm, device=dev)
 
         a = engine.fourier_space_field("a", components=(3,))

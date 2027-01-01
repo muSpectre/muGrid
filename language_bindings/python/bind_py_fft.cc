@@ -117,12 +117,12 @@ auto py_fft_coords(const EngineType & eng) {
         shape.push_back(n);
     }
 
-    // Use contiguous col-major strides for the numpy array.
+    // Use contiguous row-major strides for the numpy array.
     // pixels.get_strides() returns ghost-buffer strides for pixels_without_ghosts
     // (e.g. [1, 6] for a 4x4 grid embedded in a 6x6 ghost buffer). Those strides
     // would allocate extra space and leave the last dimension uninitialized.
     const auto contiguous_pixel_strides =
-        muGrid::CcoordOps::get_col_major_strides(
+        muGrid::CcoordOps::get_row_major_strides(
             pixels.get_nb_subdomain_grid_pts());
 
     std::vector<Index_t> strides;
@@ -161,21 +161,24 @@ void add_fft_utils(py::module & mod) {
   mod.def(
       "get_hermitian_grid_pts",
       [](const DynGridIndex & nb_grid_pts, Index_t r2c_axis) {
+        // Negative axes count from the end, as in NumPy
         return muGrid::get_hermitian_grid_pts(nb_grid_pts, r2c_axis);
       },
-      "nb_grid_pts"_a, "r2c_axis"_a = 0,
+      "nb_grid_pts"_a, "r2c_axis"_a = -1,
       R"(
       Compute the Fourier grid dimensions for a half-complex r2c transform.
 
-      For a real-space grid of size (Nx, Ny, Nz), the half-complex Fourier grid
-      has size (Nx/2+1, Ny, Nz) (for r2c_axis=0).
+      For a real-space grid of size (N0, N1, N2), the half-complex Fourier
+      grid has size (N0, N1, N2/2+1) for the last axis (the default, which
+      is what FFTEngine transforms along).
 
       Parameters
       ----------
       nb_grid_pts : tuple of int
           Real-space grid dimensions
       r2c_axis : int, optional
-          Axis along which r2c transform is performed (default 0)
+          Axis along which r2c transform is performed (default -1, the
+          last axis)
 
       Returns
       -------
@@ -215,11 +218,12 @@ void add_fft_engine(py::module & mod) {
       Distributed real-to-complex FFT engine.
 
       This class provides distributed FFT operations on structured grids with
-      MPI parallelization. 2D grids are split along their last axis. 3D grids
-      use a slab decomposition (last axis only) when nb_ranks <= Nz, which
+      MPI parallelization. The last axis is the half-complex one, as in
+      numpy.fft.rfftn. 2D grids are split along their first axis. 3D grids
+      use a slab decomposition (first axis only) when nb_ranks <= N0, which
       transforms each local plane with one batched 2D transform and needs one
       transpose (MPI_Alltoallw) per transform; with more ranks they use a
-      pencil decomposition (last two axes), which needs two transposes. The
+      pencil decomposition (first two axes), which needs two transposes. The
       `decomposition` argument overrides the choice. 1D grids are serial only.
 
       Key features:
@@ -263,7 +267,7 @@ void add_fft_engine(py::module & mod) {
            Parameters
            ----------
            nb_domain_grid_pts : tuple of int
-               Global grid dimensions (Nx,), (Nx, Ny), or (Nx, Ny, Nz)
+               Global grid dimensions (N0,), (N0, N1), or (N0, N1, N2)
            comm : Communicator, optional
                MPI communicator (default: serial)
            nb_ghosts_left : tuple of int, optional
@@ -273,9 +277,9 @@ void add_fft_engine(py::module & mod) {
            nb_sub_pts : dict, optional
                Number of sub-points per pixel
            decomposition : {"auto", "slab", "pencil"}, optional
-               MPI process grid for 3D grids: "slab" splits only the last
-               axis (needs nb_ranks <= Nz; one transpose per transform),
-               "pencil" the last two (two transposes, more than Nz ranks
+               MPI process grid for 3D grids: "slab" splits only the first
+               axis (needs nb_ranks <= N0; one transpose per transform),
+               "pencil" the first two (two transposes, more than N0 ranks
                possible), "auto" (default) slab if it fits, else pencil.
            )")
 
@@ -552,7 +556,8 @@ void add_fft_engine(py::module & mod) {
            },
            R"(
            Get the global Fourier grid dimensions.
-           For r2c transform: (Nx/2+1, Ny, Nz)
+           For r2c transform: (N0, N1, N2/2+1), the last axis being the
+           half-complex one
            )")
 
       .def_property_readonly("nb_fourier_subdomain_grid_pts",
@@ -613,7 +618,7 @@ void add_fft_engine(py::module & mod) {
 
            Returns an array of shape [dim, local_fx, local_fy, ...] where each
            element is the normalized frequency: rfftfreq on the half-complex
-           axis 0 (an even Nyquist mode is +0.5), fftfreq in [-0.5, 0.5) on the
+           last axis (an even Nyquist mode is +0.5), fftfreq in [-0.5, 0.5) on the
            others.
 
            For MPI parallel runs, this returns only the frequencies for the
@@ -754,7 +759,7 @@ void add_fft_engine_cuda(py::module & mod) {
            Parameters
            ----------
            nb_domain_grid_pts : tuple of int
-               Global grid dimensions (Nx,), (Nx, Ny), or (Nx, Ny, Nz)
+               Global grid dimensions (N0,), (N0, N1), or (N0, N1, N2)
            comm : Communicator, optional
                MPI communicator (default: serial)
            nb_ghosts_left : tuple of int, optional
@@ -766,9 +771,9 @@ void add_fft_engine_cuda(py::module & mod) {
            device_id : int, optional
                CUDA device ID (default: 0)
            decomposition : {"auto", "slab", "pencil"}, optional
-               MPI process grid for 3D grids: "slab" splits only the last
-               axis (needs nb_ranks <= Nz; one transpose per transform),
-               "pencil" the last two (two transposes, more than Nz ranks
+               MPI process grid for 3D grids: "slab" splits only the first
+               axis (needs nb_ranks <= N0; one transpose per transform),
+               "pencil" the first two (two transposes, more than N0 ranks
                possible), "auto" (default) slab if it fits, else pencil.
            )")
 
@@ -967,7 +972,7 @@ void add_fft_engine_hip(py::module & mod) {
            Parameters
            ----------
            nb_domain_grid_pts : tuple of int
-               Global grid dimensions (Nx,), (Nx, Ny), or (Nx, Ny, Nz)
+               Global grid dimensions (N0,), (N0, N1), or (N0, N1, N2)
            comm : Communicator, optional
                MPI communicator (default: serial)
            nb_ghosts_left : tuple of int, optional
@@ -979,9 +984,9 @@ void add_fft_engine_hip(py::module & mod) {
            device_id : int, optional
                ROCm device ID (default: 0)
            decomposition : {"auto", "slab", "pencil"}, optional
-               MPI process grid for 3D grids: "slab" splits only the last
-               axis (needs nb_ranks <= Nz; one transpose per transform),
-               "pencil" the last two (two transposes, more than Nz ranks
+               MPI process grid for 3D grids: "slab" splits only the first
+               axis (needs nb_ranks <= N0; one transpose per transform),
+               "pencil" the first two (two transposes, more than N0 ranks
                possible), "auto" (default) slab if it fits, else pencil.
            )")
 

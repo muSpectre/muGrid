@@ -139,13 +139,15 @@ class FieldCheck(unittest.TestCase):
         # Access via DLPack - arrays from sg (full buffer)
         arr1 = f.sg  # SubPt layout with ghosts (full buffer)
         self.assertFalse(arr1.flags.owndata)
-        # One block of pixels per sub-point, first grid axis fastest
-        self.assertTrue(arr1[0, 0].flags.f_contiguous)
+        # One block of pixels per sub-point, last grid axis fastest: the
+        # buffer is one C-ordered array
+        self.assertTrue(arr1[0, 0].flags.c_contiguous)
         self.assertEqual(arr1.strides[1], arr1[0, 0].nbytes)
+        self.assertTrue(arr1.flags.c_contiguous)
 
         arr2 = f.p  # Pixel layout
         self.assertFalse(arr2.flags.owndata)
-        self.assertTrue(arr2[0].flags.f_contiguous)
+        self.assertTrue(arr2.flags.c_contiguous)
 
         arr1[0, 0, 2, 1, 0] = 10
         self.assertEqual(arr2[0, 2, 1, 0], 10)
@@ -157,8 +159,8 @@ class FieldCheck(unittest.TestCase):
         )
 
     def test_structure_of_arrays(self):
-        """One block of pixels per component, the components counted with
-        their last index fastest and the pixels with their first"""
+        """One block of pixels per component, the components and the pixels
+        counted with their last index fastest: a C-ordered array"""
         dims = (3, 4)
         fc = muGrid.GlobalFieldCollection(
             self.nb_grid_pts, self.nb_grid_pts, (0,) * len(self.nb_grid_pts), {}
@@ -167,19 +169,18 @@ class FieldCheck(unittest.TestCase):
         a = np.from_dlpack(f_cpp)
         self.assertEqual(a.shape, dims + (1,) + tuple(self.nb_grid_pts))
         nb_pixels = int(np.prod(self.nb_grid_pts))
-        pixel_strides = np.append([1], np.cumprod(self.nb_grid_pts))[:-1]
+        pixel_strides = np.append(
+            [1], np.cumprod(self.nb_grid_pts[::-1]))[-2::-1]
         strides = 8 * np.concatenate(
             [[dims[1] * nb_pixels, nb_pixels, nb_pixels], pixel_strides])
         self.assertEqual(a.strides, tuple(strides))
-        for component in np.ndindex(*dims):
-            self.assertTrue(a[component][0].flags.f_contiguous)
+        self.assertTrue(a.flags.c_contiguous)
 
-    def test_last_axis_fastest_pixels(self):
-        """With the pixels counted with their last index fastest (given as
-        strides) the whole array is C-contiguous"""
+    def test_first_axis_fastest_pixels(self):
+        """With the pixels counted with their first index fastest (given as
+        strides) each block of pixels is Fortran-ordered"""
         dims = (3, 4)
-        pixel_strides = np.append(
-            [1], np.cumprod(self.nb_grid_pts[::-1]))[-2::-1]
+        pixel_strides = np.append([1], np.cumprod(self.nb_grid_pts))[:-1]
         fc = muGrid.GlobalFieldCollection(
             self.nb_grid_pts,
             self.nb_grid_pts,
@@ -189,7 +190,9 @@ class FieldCheck(unittest.TestCase):
         )
         f_cpp = fc.register_real_field("test-field", dims)
         a = np.from_dlpack(f_cpp)
-        self.assertTrue(a.flags.c_contiguous)
+        self.assertFalse(a.flags.c_contiguous)
+        for component in np.ndindex(*dims):
+            self.assertTrue(a[component][0].flags.f_contiguous)
         self.assertEqual(a.shape, dims + (1,) + tuple(self.nb_grid_pts))
 
     def test_local_field_collection(self):

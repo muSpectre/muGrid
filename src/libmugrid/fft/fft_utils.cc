@@ -97,8 +97,15 @@ std::vector<Real> rfft_freq(Index_t n, Real d) {
 
 DynGridIndex get_hermitian_grid_pts(const DynGridIndex & nb_grid_pts,
                                   Index_t r2c_axis) {
+  const Index_t dim{nb_grid_pts.get_dim()};
+  const Index_t axis{r2c_axis < 0 ? dim + r2c_axis : r2c_axis};
+  if (axis < 0 || axis >= dim) {
+    throw RuntimeError("get_hermitian_grid_pts: axis " +
+                       std::to_string(r2c_axis) + " is out of range for a " +
+                       std::to_string(dim) + "-dimensional grid");
+  }
   DynGridIndex result = nb_grid_pts;
-  result[r2c_axis] = nb_grid_pts[r2c_axis] / 2 + 1;
+  result[axis] = nb_grid_pts[axis] / 2 + 1;
   return result;
 }
 
@@ -162,7 +169,7 @@ void select_process_grid(int num_ranks, const DynGridIndex & nb_grid_pts, int & 
       throw RuntimeError(
           "slab decomposition requires the number of MPI ranks (" +
           std::to_string(num_ranks) +
-          ") to not exceed the last grid dimension Nz (" +
+          ") to not exceed the first grid dimension (" +
           std::to_string(Nz) + ")");
     }
     p1 = num_ranks;

@@ -104,10 +104,14 @@ namespace muGrid {
             using Q = MomentQuadrature<Element>;
             constexpr Index_t NB_NODES = Q::NbNodes;
             // Node n of a cell sits at + (offset_x, offset_y) from its origin.
+            // x, y (, z) are the axes of this kernel: the grid axes in
+            // reverse order, so that x is the contiguous last grid axis.
+            // The element is laid out in grid axes, hence the reversed axis
+            // in fem_node_offset.
             std::array<Index_t, NB_NODES> node_shift{};
             for (Index_t n = 0; n < NB_NODES; ++n) {
-                node_shift[n] = fem_node_offset(n, 0) * rho_stride_x +
-                                fem_node_offset(n, 1) * rho_stride_y;
+                node_shift[n] = fem_node_offset(n, 1) * rho_stride_x +
+                                fem_node_offset(n, 0) * rho_stride_y;
             }
 
             for (Index_t iy = 0; iy < ny; ++iy) {
@@ -125,8 +129,8 @@ namespace muGrid {
                     // without a scatter.
                     for (Index_t c = 0; c < NB_NODES; ++c) {
                         const Index_t e0{
-                            r0 - fem_node_offset(c, 0) * rho_stride_x -
-                            fem_node_offset(c, 1) * rho_stride_y};
+                            r0 - fem_node_offset(c, 1) * rho_stride_x -
+                            fem_node_offset(c, 0) * rho_stride_y};
                         auto corner = [&](Index_t n) {
                             return rho[e0 + node_shift[n]];
                         };
@@ -154,11 +158,15 @@ namespace muGrid {
                                    Index_t mom_stride_c, T cell_volume) {
             using Q = MomentQuadrature<Element>;
             constexpr Index_t NB_NODES = Q::NbNodes;
+            // x, y (, z) are the axes of this kernel: the grid axes in
+            // reverse order, so that x is the contiguous last grid axis.
+            // The element is laid out in grid axes, hence the reversed axis
+            // in fem_node_offset.
             std::array<Index_t, NB_NODES> node_shift{};
             for (Index_t n = 0; n < NB_NODES; ++n) {
-                node_shift[n] = fem_node_offset(n, 0) * rho_stride_x +
+                node_shift[n] = fem_node_offset(n, 2) * rho_stride_x +
                                 fem_node_offset(n, 1) * rho_stride_y +
-                                fem_node_offset(n, 2) * rho_stride_z;
+                                fem_node_offset(n, 0) * rho_stride_z;
             }
 
             for (Index_t iz = 0; iz < nz; ++iz) {
@@ -172,9 +180,9 @@ namespace muGrid {
 
                         for (Index_t c = 0; c < NB_NODES; ++c) {
                             const Index_t e0{
-                                r0 - fem_node_offset(c, 0) * rho_stride_x -
+                                r0 - fem_node_offset(c, 2) * rho_stride_x -
                                 fem_node_offset(c, 1) * rho_stride_y -
-                                fem_node_offset(c, 2) * rho_stride_z};
+                                fem_node_offset(c, 0) * rho_stride_z};
                             auto corner = [&](Index_t n) {
                                 return rho[e0 + node_shift[n]];
                             };

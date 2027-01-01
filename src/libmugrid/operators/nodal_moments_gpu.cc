@@ -166,18 +166,22 @@ namespace muGrid {
 
             // Cell offsets are 0 or -1 and node offsets 0 or +1, so every
             // index lands inside the staged tile: [lx0-1, lx0+1] ⊂ [0, SX-1].
+            // x, y (, z) are the axes of this kernel: the grid axes in
+            // reverse order, so that x is the contiguous last grid axis.
+            // The element is laid out in grid axes, hence the reversed axis
+            // in fem_node_offset.
             for (int c = 0; c < NB_NODES; ++c) {
-                const int ex = lx0 - static_cast<int>(fem_node_offset(c, 0));
+                const int ex = lx0 - static_cast<int>(fem_node_offset(c, 2));
                 const int ey = ly0 - static_cast<int>(fem_node_offset(c, 1));
-                const int ez = lz0 - static_cast<int>(fem_node_offset(c, 2));
+                const int ez = lz0 - static_cast<int>(fem_node_offset(c, 0));
                 T u[NB_NODES];
                 #pragma unroll
                 for (int n = 0; n < NB_NODES; ++n) {
                     const int sidx =
-                        (ex + static_cast<int>(fem_node_offset(n, 0))) +
+                        (ex + static_cast<int>(fem_node_offset(n, 2))) +
                         SX * ((ey + static_cast<int>(fem_node_offset(n, 1))) +
                               SY * (ez + static_cast<int>(
-                                             fem_node_offset(n, 2))));
+                                             fem_node_offset(n, 0))));
                     u[n] = s_rho[sidx];
                 }
                 // TODO: rationale for `#pragma unroll 1` on the quadrature
@@ -262,16 +266,20 @@ namespace muGrid {
             T value[NB_NODAL_MOMENTS]{};
             T grad[NB_NODAL_MOMENTS]{};
 
+            // x, y (, z) are the axes of this kernel: the grid axes in
+            // reverse order, so that x is the contiguous last grid axis.
+            // The element is laid out in grid axes, hence the reversed axis
+            // in fem_node_offset.
             for (int c = 0; c < NB_NODES; ++c) {
-                const int ex = lx0 - static_cast<int>(fem_node_offset(c, 0));
-                const int ey = ly0 - static_cast<int>(fem_node_offset(c, 1));
+                const int ex = lx0 - static_cast<int>(fem_node_offset(c, 1));
+                const int ey = ly0 - static_cast<int>(fem_node_offset(c, 0));
                 T u[NB_NODES];
                 #pragma unroll
                 for (int n = 0; n < NB_NODES; ++n) {
                     u[n] = s_rho[(ex + static_cast<int>(
-                                           fem_node_offset(n, 0))) +
+                                           fem_node_offset(n, 1))) +
                                  SX * (ey + static_cast<int>(
-                                                fem_node_offset(n, 1)))];
+                                                fem_node_offset(n, 0)))];
                 }
                 #pragma unroll 1
                 for (int q = 0; q < static_cast<int>(Q::NbQuad); ++q) {

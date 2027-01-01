@@ -292,6 +292,24 @@ namespace muGrid {
             const auto left = fc->get_nb_ghosts_left();
             const auto right = fc->get_nb_ghosts_right();
             const auto with_ghosts = fc->get_nb_subdomain_grid_pts_with_ghosts();
+            // The kernels address pixels with the last axis fastest and no
+            // gaps; a collection made with pixel strides of its own would be
+            // read and written at the wrong pixels
+            const auto & pixel_strides{
+                fc->get_pixels_with_ghosts().get_strides()};
+            Index_t expected_stride{1};
+            for (Dim_t d = Dim - 1; d >= 0; --d) {
+                if (pixel_strides[d] != expected_stride) {
+                    throw RuntimeError{
+                        op + " requires dense row-major (last index "
+                             "fastest) pixel storage, but the field "
+                             "collection has pixel stride " +
+                        std::to_string(pixel_strides[d]) + " on axis " +
+                        std::to_string(d) + " where " +
+                        std::to_string(expected_stride) + " was expected"};
+                }
+                expected_stride *= with_ghosts[d];
+            }
             std::array<Index_t, Dim> interior{};
             for (Dim_t d = 0; d < Dim; ++d) {
                 if (left[d] < 1 || right[d] < 1) {
@@ -299,8 +317,10 @@ namespace muGrid {
                         op + " requires at least 1 ghost cell on each side of "
                              "every axis"};
                 }
-                nb_with_ghosts[d] = with_ghosts[d];
-                interior[d] = with_ghosts[d] - 2;
+                // Handed out per axis of the kernels: the grid axes in
+                // reverse order, so that their x is the contiguous last one
+                nb_with_ghosts[Dim - 1 - d] = with_ghosts[d];
+                interior[Dim - 1 - d] = with_ghosts[d] - 2;
             }
             auto check_components = [&op](const TypedFieldBase<T, Space> & f,
                                           const std::string & what) {
@@ -331,7 +351,8 @@ namespace muGrid {
          *        field.
          *
          * Fields are stored as a structure of arrays in every memory space:
-         * spatial stride 1 along the first axis, one component a whole
+         * spatial stride 1 along the first axis of the kernels (the last
+         * grid axis; `nb_with_ghosts` is per kernel axis), one component a whole
          * (ghosted) grid apart, which is what makes a warp's access to one
          * component contiguous on a device.
          */

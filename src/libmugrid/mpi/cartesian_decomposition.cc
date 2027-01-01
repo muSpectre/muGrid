@@ -230,11 +230,11 @@ namespace muGrid {
         const auto strides{collection.get_pixels_strides()};
         const auto & nb_pts{this->get_nb_subdomain_grid_pts_with_ghosts()};
         Index_t expected{1};
-        for (Dim_t d{0}; d < this->get_spatial_dim(); ++d) {
+        for (Dim_t d{this->get_spatial_dim() - 1}; d >= 0; --d) {
             if (nb_pts[d] > 1 && strides[d] < expected) {
                 throw RuntimeError(
-                    operation + ": the ghost exchange needs column-major pixel "
-                    "storage (first axis fastest), but field '" +
+                    operation + ": the ghost exchange needs row-major pixel "
+                    "storage (last axis fastest), but field '" +
                     field.get_name() + "' has pixel stride " +
                     std::to_string(strides[d]) + " on axis " +
                     std::to_string(d) + " where at least " +
@@ -297,21 +297,26 @@ namespace muGrid {
         // Get type descriptor for communication
         TypeDescriptor type_desc{field.get_type_descriptor()};
 
-        // The code below assumes column-major pixels, possibly padded: the
-        // first axis fastest, each slower axis stepping over at least a whole
-        // row of the previous one. check_ghost_layout refuses anything else
-        // (e.g. a collection with row-major pixel storage) instead of
+        // The code below assumes row-major pixels, possibly padded: the
+        // last axis fastest, each slower axis stepping over at least a whole
+        // row of the next one. check_ghost_layout refuses anything else
+        // (e.g. a collection with column-major pixel storage) instead of
         // exchanging the wrong slices. The dof layout is taken from the SubPt
         // strides.
 
         // For each direction...
-        for (Dim_t direction{0}; direction < nb_directions; ++direction) {
+        // The axes are exchanged from the last (fastest) to the first
+        // (slowest), whose slices are the long contiguous runs
+        for (Dim_t step_direction{0}; step_direction < nb_directions;
+             ++step_direction) {
+            const Dim_t direction{static_cast<Dim_t>(spatial_dims) - 1 -
+                                  step_direction};
             // Grid size
             auto nb_subdomain_grid_pts_without_ghosts{
                 this->get_nb_subdomain_grid_pts_without_ghosts()[direction]};
 
-            // Calculate memory layout; we assume column-major layout
-            // possibly with padding (first index is fastest). The
+            // Calculate memory layout; we assume row-major layout
+            // possibly with padding (last index is fastest). The
             // following contains the instructions to send a single
             // D-1 dimensional slice of the buffer. The slice has a normal
             // in `direction`.
@@ -326,9 +331,10 @@ namespace muGrid {
             // Fields are structures of arrays: spatial indices are fastest,
             // components and sub-points slowest.
             //
-            // Block stride: for non-last directions, use the next spatial
-            // stride. For the last direction, use the stride of the last
-            // non-spatial dimension (just before the spatial dimensions):
+            // Block stride: the stride of the next slower axis, which is
+            // the previous spatial one. For the first direction, use the
+            // stride of the last non-spatial dimension (just before the
+            // spatial dimensions):
             // that of one block of pixels. This ensures we get the right
             // number of blocks to cover all component/sub_pt combinations.
             Index_t last_non_spatial_stride{
@@ -336,8 +342,8 @@ namespace muGrid {
                     ? strides[strides.size() - spatial_dims - 1]
                     : nb_total_elements};
             auto block_stride{
-                direction < spatial_dims - 1
-                    ? strides[strides.size() - spatial_dims + direction + 1]
+                direction > 0
+                    ? strides[strides.size() - spatial_dims + direction - 1]
                     : last_non_spatial_stride};
 
             // Number of blocks for single slice
@@ -463,7 +469,8 @@ namespace muGrid {
 
     bool CartesianDecomposition::overlaps_ghost_communication() const {
 #ifdef WITH_MPI
-        const auto last{this->get_spatial_dim() - 1};
+        // The axis exchanged last: the first, slowest one
+        const Dim_t last{0};
         if (this->cart_comm->get_mpi_comm() == MPI_COMM_NULL ||
             this->nb_sendrecv_steps[last] != 1) {
             return false;
@@ -488,10 +495,11 @@ namespace muGrid {
         }
 #ifdef WITH_MPI
         const auto spatial_dims{this->get_spatial_dim()};
-        const Dim_t last{spatial_dims - 1};
-        // Every axis but the last, as communicate_ghosts would: the slices
-        // sent along the last axis then carry the corner ghosts already.
-        this->communicate_ghosts_upto(field, last);
+        // The axis exchanged last is the first, slowest one
+        const Dim_t last{0};
+        // Every other axis, as communicate_ghosts would: the slices sent
+        // along the first axis then carry the corner ghosts already.
+        this->communicate_ghosts_upto(field, spatial_dims - 1);
 
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
         std::optional<DeviceGuard> device_guard;
@@ -499,7 +507,7 @@ namespace muGrid {
             device_guard.emplace(field.get_device_id());
         }
 #endif
-        // The slice layout along the last axis, as in communicate_ghosts:
+        // The slice layout along the first axis, as in communicate_ghosts:
         // `nb_blocks` blocks `block_stride` apart (one per component and
         // sub-point), in each of which k consecutive slices are one
         // contiguous run of k * block_len elements -- so every message is a
@@ -519,7 +527,7 @@ namespace muGrid {
         const auto nb_send_left{this->send_left_sequence[last][0]};
         const auto nb_recv_left{this->recv_left_sequence[last][0]};
         const auto nb_recv_right{this->recv_right_sequence[last][0]};
-        // In slices along the last axis
+        // In slices along the first axis
         const Index_t send_right_at{ng_left + n - nb_send_right};
         const Index_t send_left_at{ng_left};
         const Index_t recv_left_at{ng_left - nb_recv_left};
@@ -678,12 +686,13 @@ namespace muGrid {
         // Get type descriptor for communication
         TypeDescriptor type_desc{field.get_type_descriptor()};
 
-        // For each direction in reverse order: G^T = G_0^T ... G_{d-1}^T, so
-        // ghost entries of the last axis (which include the corner and edge
-        // ghosts of the earlier axes) are accumulated first, into slices
-        // that the earlier axes then reduce further
-        for (Dim_t direction{static_cast<int>(spatial_dims) - 1}; direction >= 0;
-             --direction) {
+        // For each direction in the reverse order of the exchange, which
+        // ends with the first axis: G^T = G_{d-1}^T ... G_0^T, so ghost
+        // entries of the first axis (which include the corner and edge
+        // ghosts of the later axes) are accumulated first, into slices
+        // that the later axes then reduce further
+        for (Dim_t direction{0}; direction < static_cast<int>(spatial_dims);
+             ++direction) {
             // Grid size
             auto nb_subdomain_grid_pts_without_ghosts{
                 this->get_nb_subdomain_grid_pts_without_ghosts()[direction]};
@@ -694,9 +703,10 @@ namespace muGrid {
             // Fields are structures of arrays: spatial indices are fastest,
             // components and sub-points slowest.
             //
-            // Block stride: for non-last directions, use the next spatial
-            // stride. For the last direction, use the stride of the last
-            // non-spatial dimension (just before the spatial dimensions):
+            // Block stride: the stride of the next slower axis, which is
+            // the previous spatial one. For the first direction, use the
+            // stride of the last non-spatial dimension (just before the
+            // spatial dimensions):
             // that of one block of pixels. This ensures we get the right
             // number of blocks to cover all component/sub_pt combinations.
             Index_t last_non_spatial_stride{
@@ -704,8 +714,8 @@ namespace muGrid {
                     ? strides[strides.size() - spatial_dims - 1]
                     : nb_total_elements};
             auto block_stride{
-                direction < spatial_dims - 1
-                    ? strides[strides.size() - spatial_dims + direction + 1]
+                direction > 0
+                    ? strides[strides.size() - spatial_dims + direction - 1]
                     : last_non_spatial_stride};
 
             // Number of blocks for single slice

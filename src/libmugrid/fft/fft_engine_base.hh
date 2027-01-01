@@ -174,6 +174,25 @@ class FFTEngineBase : public CartesianDecomposition {
   GlobalFieldCollection & get_fourier_space_collection();
   const GlobalFieldCollection & get_fourier_space_collection() const;
 
+  /**
+   * A per-axis quantity in the frame of the engine, or back in grid axes.
+   *
+   * The engine transforms in a frame (X, Y, Z) of its own, in which X is
+   * the contiguous axis of the buffers and carries the real<->complex
+   * transform, and Y and Z are the axes real space is distributed along.
+   * Pixels are stored with the last grid axis fastest, so (X, Y, Z) are the
+   * grid axes in reverse order, and this reverses the entries. The
+   * transform code and everything named *_xyz is in the frame of the
+   * engine; what the engine takes and hands out is in grid axes.
+   */
+  static DynGridIndex xyz_frame(const DynGridIndex & coord) {
+    DynGridIndex reversed(coord.get_dim());
+    for (Dim_t d{0}; d < coord.get_dim(); ++d) {
+      reversed[d] = coord[coord.get_dim() - 1 - d];
+    }
+    return reversed;
+  }
+
   // === Geometry queries ===
 
   //! Normalisation factor 1 / prod_alpha N_alpha of an fft/ifft round trip
@@ -191,14 +210,17 @@ class FFTEngineBase : public CartesianDecomposition {
     return this->fourier_subdomain_locations;
   }
 
-  //! Process grid {P1, P2}: P1 splits Z (real) / Y (Fourier), P2 splits
-  //! Y (real) / half-complex X (Fourier)
+  //! Process grid {P1, P2}, in the frame of the engine (see xyz_frame):
+  //! P1 splits Z (real) / Y (Fourier), P2 splits Y (real) / half-complex
+  //! X (Fourier). In grid axes of a 3-D grid: P1 splits the first axis in
+  //! real and the second in Fourier space, P2 the second in real and the
+  //! last, half-complex one in Fourier space.
   std::array<int, 2> get_process_grid() const {
     return {this->proc_grid_p1, this->proc_grid_p2};
   }
 
   //! This rank's coordinates {p1, p2} in the process grid
-  //! (rank = p2 * P1 + p1)
+  //! (rank = p1 * P2 + p2)
   std::array<int, 2> get_process_coords() const {
     return {this->proc_coord_p1, this->proc_coord_p2};
   }
@@ -291,9 +313,15 @@ class FFTEngineBase : public CartesianDecomposition {
   std::unique_ptr<GlobalFieldCollection> work_ypencil;
 
   // === Geometry ===
+  //! In grid axes: the half-complex axis is the last one
   DynGridIndex nb_fourier_grid_pts;
   DynGridIndex nb_fourier_subdomain_grid_pts;
   DynGridIndex fourier_subdomain_locations;
+  //! The same in the frame of the engine (see xyz_frame): the half-complex
+  //! axis X first
+  DynGridIndex nb_fourier_grid_pts_xyz;
+  DynGridIndex nb_fourier_subdomain_grid_pts_xyz;
+  DynGridIndex fourier_subdomain_locations_xyz;
   Real norm_factor;
   Dim_t spatial_dim;
 };

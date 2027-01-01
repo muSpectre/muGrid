@@ -495,10 +495,10 @@ quad_weights = np.array(gradient_op.quadrature_weights)
 s = suggest_subdivisions(dim, comm.size)
 
 # The hybrid preconditioner needs the same slab the FFT engine picks: every axis
-# but the last held whole by each rank, so those can be transformed without
-# communication and only the last needs a distributed solve.
+# but the first held whole by each rank, so those can be transformed without
+# communication and only the first needs a distributed solve.
 if args.preconditioner == "hybrid":
-    s = [1] * (dim - 1) + [comm.size]
+    s = [comm.size] + [1] * (dim - 1)
 
 # 'auto' ties the decomposition to the preconditioner, which is what every run
 # wants except a baseline measurement that is trying to tell the two apart.
@@ -1157,7 +1157,7 @@ elif args.preconditioner == "hybrid":
         parprint("Using hybrid Fourier/tridiagonal preconditioner", comm=comm)
         parprint(f"  Reference Lamé (mean): λ = {lam_ref:.4f}, "
                  f"μ = {mu_ref:.4f}", comm=comm)
-        parprint(f"  Slab: {comm.size} rank(s) along the last axis, "
+        parprint(f"  Slab: {comm.size} rank(s) along the first axis, "
                  f"{prec.nz_local} planes each", comm=comm)
 elif args.preconditioner == "multigrid":
     # Same operator M = Kʳᵉᶠ as above, same uniform reference material -- only

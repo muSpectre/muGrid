@@ -2406,7 +2406,12 @@ def _sensitivity_reference(op, n, dim, fwd_p, cos_p, e_fwd, e_cos, h):
     G = np.asarray(op.G)
     V = np.asarray(op.V)
     nb_nodes = 2**dim
-    offs = [tuple((node >> d) & 1 for d in range(dim)) for node in range(nb_nodes)]
+    # G and V number the corners of an element with the last axis as the
+    # lowest bit
+    offs = [
+        tuple((node >> (dim - 1 - d)) & 1 for d in range(dim))
+        for node in range(nb_nodes)
+    ]
 
     def ustar(E):
         u = np.zeros(nb_nodes * dim)

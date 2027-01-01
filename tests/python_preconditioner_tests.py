@@ -1063,9 +1063,8 @@ def test_analytic_reference_symbol_matches_impulse_assembly(comm, dim, n, dtype)
     full-grid FFT, then a dense ``n × n`` symbol held at 4.5 GB at 512³.
 
     This is the gate on the whole analytic path. Getting ``q`` wrong is silent
-    -- muGrid's engine makes **axis 0** the half-complex one, while the hybrid
-    preconditioner's ``numpy.fft.rfftn`` semantics halve the **last** of the
-    axes it transforms -- and a wrong convention still produces a
+    -- the last axis is the half-complex one and takes ``rfftfreq``, the
+    others ``fftfreq`` -- and a wrong convention still produces a
     plausible-looking symbol. Comparing the applied results catches it.
     """
     engine = make_engine(comm, (n,) * dim)
@@ -1129,9 +1128,10 @@ def test_evaluated_symbol_matches_stored_symbol(comm, dim, n, dtype):
     build peak 604 -> 51 MB, total peak 803 -> 258 MB, apply 59 -> 75 ms.
 
     This is the gate on the C++ kernel, and the thing it most easily gets wrong
-    is the mode ordering: the kernel indexes modes with **axis 0 fastest**,
-    matching the Fourier field's Fortran-ordered buffer, and a C-order reading
-    of the same buffer produces a wrong but entirely plausible result.
+    is the mode ordering: the kernel indexes modes with its **axis 0 fastest**,
+    while the Fourier field's buffer has the last grid axis fastest, so it is
+    handed the grid axes in reverse order. Passing them unreversed produces a
+    wrong but entirely plausible result.
     """
     from muGrid.Preconditioners import (
         AnalyticReferencePreconditioner,
@@ -1315,9 +1315,11 @@ def test_evaluated_symbol_on_device_is_accurate_in_single_precision(
 
 @pytest.mark.parametrize("dim,shape", [
     (2, (16, 16)), (3, (10, 10, 10)),
-    # axis 0 halves to two modes, so a thread block spans more lines than it
-    # keeps in shared memory and every thread builds its own hoisted sums
-    (2, (2, 64)), (3, (3, 16, 16)),
+    # the last axis halves to two modes (the kernel's first axis, as the
+    # buffer has the last grid axis fastest), so a thread block spans more
+    # lines than it keeps in shared memory and every thread builds its own
+    # hoisted sums
+    (2, (64, 2)), (3, (16, 16, 3)),
 ])
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 def test_evaluated_symbol_on_device_matches_stored_on_host(comm, dim, shape,
@@ -1327,12 +1329,13 @@ def test_evaluated_symbol_on_device_matches_stored_on_host(comm, dim, shape,
     What it can get wrong silently is the layout: the Fourier buffer is a
     structure of arrays (component stride ``nb_modes``, mode stride 1), and
     the kernel's thread blocks share
-    the hoisted sums over axes 1 and 2 per axis-0 line. The short-axis-0 grids
-    take the path where a block spans too many lines to share them.
+    the hoisted sums over the other axes per line of the last grid axis. The
+    grids with a short last axis take the path where a block spans too many
+    lines to share them.
 
     The host reference is stored in double for both precisions: the stored
     symbol is assembled in the field precision, which in single precision is
-    off by 2e-5 on the (2, 64) grid, against 2e-6 for the kernel.
+    off by 2e-5 on the (64, 2) grid, against 2e-6 for the kernel.
     """
     skip_if_gpu_unavailable("gpu")
     import cupy
@@ -1341,7 +1344,7 @@ def test_evaluated_symbol_on_device_matches_stored_on_host(comm, dim, shape,
 
     # Isotropic even where the grid is not: a 32:1 element is ill-conditioned
     # enough to push single precision past the tolerance on its own.
-    spacing = (1.0 / shape[-1],) * dim
+    spacing = (1.0 / shape[0],) * dim
     lam, mu = 1.3, 0.7
     element = muGrid.FEMElement.q1
     tag = f"{dim}d-{shape[0]}-{np.dtype(dtype).name}"

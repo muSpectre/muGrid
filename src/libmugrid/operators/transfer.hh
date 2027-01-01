@@ -159,8 +159,10 @@ namespace muGrid {
         //! Geometry of one side of a transfer, resolved from a collection.
         template <Dim_t Dim>
         struct TransferGridInfo {
-            std::array<Index_t, Dim> nb_interior{};  //!< interior extent
-            std::array<Index_t, Dim> strides{};      //!< pixel strides
+            //! Interior extent and pixel strides per axis of the kernels,
+            //! which are the grid axes in reverse order (x the last one)
+            std::array<Index_t, Dim> nb_interior{};
+            std::array<Index_t, Dim> strides{};
             Index_t stride_dof{};                    //!< scalar stride
             Index_t offset{};                        //!< to first interior node
             Index_t nb_dof{};                        //!< scalars per pixel
@@ -342,11 +344,16 @@ namespace muGrid {
                 side_info.stride_dof = nb_pixels;
                 side_info.offset = 0;
                 Index_t expected_pixel_stride{1};
-                for (Dim_t dir{0}; dir < Dim; ++dir) {
+                // From the last, contiguous grid axis to the first. The
+                // kernels sweep their x contiguously, so their axes are the
+                // grid axes in reverse order; the transfer treats all axes
+                // alike, so nothing else changes with the frame.
+                for (Dim_t dir{Dim - 1}; dir >= 0; --dir) {
+                    const Dim_t kernel_dir{Dim - 1 - dir};
                     if (pixel_strides[dir] != expected_pixel_stride) {
                         std::stringstream err{};
                         err << op << ": the " << names[side]
-                            << " collection must use dense column-major pixel "
+                            << " collection must use dense row-major pixel "
                                "storage, but has pixel stride "
                             << pixel_strides[dir] << " on axis " << dir
                             << " where " << expected_pixel_stride
@@ -362,10 +369,9 @@ namespace muGrid {
                             << ghosts_right[dir] << " right)";
                         throw RuntimeError{err.str()};
                     }
-                    side_info.nb_interior[dir] = interior[dir];
-                    side_info.strides[dir] = expected_pixel_stride;
-                    side_info.offset +=
-                        ghosts_left[dir] * side_info.strides[dir];
+                    side_info.nb_interior[kernel_dir] = interior[dir];
+                    side_info.strides[kernel_dir] = expected_pixel_stride;
+                    side_info.offset += ghosts_left[dir] * expected_pixel_stride;
                     expected_pixel_stride *= with_ghosts[dir];
                 }
             }
@@ -376,14 +382,16 @@ namespace muGrid {
             const auto fine_loc{
                 fine_fc->get_subdomain_locations_without_ghosts()};
             for (Dim_t dir{0}; dir < Dim; ++dir) {
-                if (info[1].nb_interior[dir] != 2 * info[0].nb_interior[dir]) {
+                const Dim_t kernel_dir{Dim - 1 - dir};
+                if (info[1].nb_interior[kernel_dir] !=
+                    2 * info[0].nb_interior[kernel_dir]) {
                     std::stringstream err{};
                     err << op << ": grids are not nested on axis " << dir
                         << " — the fine subdomain has "
-                        << info[1].nb_interior[dir]
+                        << info[1].nb_interior[kernel_dir]
                         << " points where twice the coarse subdomain's "
-                        << info[0].nb_interior[dir] << " is "
-                        << 2 * info[0].nb_interior[dir]
+                        << info[0].nb_interior[kernel_dir] << " is "
+                        << 2 * info[0].nb_interior[kernel_dir]
                         << ". Build every level with the same power-of-two "
                            "nb_subdivisions on a grid whose extent stays "
                            "divisible by two at each level.";

@@ -689,6 +689,27 @@ namespace muGrid {
         return result;
     }
 
+    /**
+     * @brief A grid quantity in the frame of the traversal kernels, 3-D.
+     *
+     * Pixels are stored with the last axis fastest. The kernels loop over
+     * (x, y, z) with x innermost and contiguous, so their x is the last
+     * grid axis, their y the one before, and so on: the axes are reversed
+     * and then padded with `fill_value`.
+     * @param coord Input coordinate (can be 1D, 2D, or 3D)
+     * @param fill_value Value to use for padding (default: 1)
+     */
+    template <size_t MaxDim, typename T>
+    inline Shape_t kernel_frame_3d(const DynCoord<MaxDim, T> & coord,
+                                   Index_t fill_value = 1) {
+        Shape_t result(coord.begin(), coord.end());
+        std::reverse(result.begin(), result.end());
+        while (result.size() < 3) {
+            result.push_back(fill_value);
+        }
+        return result;
+    }
+
     /* ---------------------------------------------------------------------- */
     /* Template method implementations for GenericLinearOperator            */
     /* ---------------------------------------------------------------------- */

@@ -111,13 +111,18 @@ void add_get_coord_helper(py::module & mod) {
     mod.def(
         "get_domain_ccoord",
         [](Ccoord nb_grid_pts, Index_t index) {
-            return muGrid::CcoordOps::get_coord<dim>(nb_grid_pts, Ccoord{},
-                                                     index);
+            // In the order pixels are stored in: the last axis fastest
+            Ccoord coord{};
+            for (Index_t d{dim - 1}; d >= 0; --d) {
+                coord[d] = index % nb_grid_pts[d];
+                index /= nb_grid_pts[d];
+            }
+            return coord;
         },
         "nb_grid_pts"_a, "i"_a,
         "return the cell coordinate corresponding to the i'th cell in a grid "
-        "of "
-        "shape nb_grid_pts");
+        "of shape nb_grid_pts, counted in the order the pixels of a field "
+        "are stored in (the last axis fastest)");
 }
 
 void add_get_cube(py::module & mod) {
@@ -139,11 +144,17 @@ void add_get_index_helper(py::module & mod) {
     mod.def(
         "get_domain_index",
         [](Ccoord sizes, Ccoord ccoord) {
-            return muGrid::CcoordOps::get_index<dim>(sizes, Ccoord{}, ccoord);
+            // In the order pixels are stored in: the last axis fastest
+            Index_t index{0};
+            for (Index_t d{0}; d < dim; ++d) {
+                index = index * sizes[d] + ccoord[d];
+            }
+            return index;
         },
         "sizes"_a, "ccoord"_a,
         "return the linear index corresponding to grid point 'ccoord' in a "
-        "grid of size 'sizes'");
+        "grid of size 'sizes', counted in the order the pixels of a field "
+        "are stored in (the last axis fastest)");
 }
 
 void add_get_index(py::module & mod) {

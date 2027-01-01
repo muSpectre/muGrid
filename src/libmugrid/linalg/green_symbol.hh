@@ -108,7 +108,9 @@ namespace muGrid {
          * symbol saves. The tables are `nb_fourier_grid_pts[axis]` entries
          * each, a few kilobytes, and the kernel decomposes the flat mode index
          * against `nb_fourier_grid_pts` to look up each axis. That
-         * decomposition assumes muGrid's Fourier layout, axis 0 fastest.
+         * decomposition has the kernel's axis 0 fastest. muGrid's Fourier
+         * layout has the last grid axis fastest, so the caller passes the
+         * grid axes in reverse order.
          *
          * @tparam Dim number of components, and the block size; compile-time so
          *         the inversion and the inner products unroll

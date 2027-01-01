@@ -189,7 +189,9 @@ the operator has no quadrature points.
 
 At construction the operator computes, from the element table and the grid
 spacing, the $d\,2^d \times d\,2^d$ matrices (row/column index
-$(\mathbf{a}, i)$ = node, displacement component)
+$(\mathbf{a}, i)$ = node, displacement component; the nodes of an element are
+numbered with the last grid axis as the lowest bit, so that it is the axis
+the kernels sweep contiguously)
 
 $$
 G = \sum_q W_q\, \mathbf{B}_q^\top \mathbb{I}^\text{sym} \mathbf{B}_q,

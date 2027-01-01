@@ -9,7 +9,7 @@
 
 These are the two halves of overlapping a slab's halo exchange with the
 stencil: CartesianDecomposition.begin_communicate_ghosts posts the exchange
-along the last axis and returns, IsotropicStiffnessOperator.apply_planes
+along the first axis and returns, IsotropicStiffnessOperator.apply_planes
 computes the planes that do not read those ghosts, and
 end_communicate_ghosts completes the exchange for the rest. Run under MPI at
 any rank count; with one rank the exchange is local and begin does it all.
@@ -72,7 +72,7 @@ def _slab(comm, device, dim, n, ghosts=1):
     if device_obj is not None:
         kwargs["device"] = device_obj
     return muGrid.CartesianDecomposition(
-        comm, [n] * dim, nb_subdivisions=[1] * (dim - 1) + [nb_ranks],
+        comm, [n] * dim, nb_subdivisions=[nb_ranks] + [1] * (dim - 1),
         nb_ghosts_left=(ghosts,) * dim, nb_ghosts_right=(ghosts,) * dim,
         **kwargs)
 
@@ -107,7 +107,7 @@ def test_begin_end_equals_communicate_ghosts(comm, device, dim, n, ghosts,
 
 def test_overlap_flag(comm):
     decomp = muGrid.CartesianDecomposition(
-        comm, [8, 4 * comm.size], nb_subdivisions=[1, comm.size],
+        comm, [4 * comm.size, 8], nb_subdivisions=[comm.size, 1],
         nb_ghosts_left=(1, 1), nb_ghosts_right=(1, 1))
     assert decomp.overlaps_ghost_communication == (
         muGrid.has_mpi and comm.size > 1)
@@ -117,7 +117,7 @@ def test_one_exchange_in_flight(comm):
     if comm.size < 2:
         pytest.skip("with one rank begin completes the exchange itself")
     decomp = muGrid.CartesianDecomposition(
-        comm, [8, 4 * comm.size], nb_subdivisions=[1, comm.size],
+        comm, [4 * comm.size, 8], nb_subdivisions=[comm.size, 1],
         nb_ghosts_left=(1, 1), nb_ghosts_right=(1, 1))
     a = decomp.real_field("ov-flight-a")
     b = decomp.real_field("ov-flight-b")
@@ -163,7 +163,7 @@ def test_apply_planes_pieces_make_the_whole(comm, device, dim, n):
     decomp.communicate_ghosts(u)
     op.apply(u, lam, mu, full)
 
-    nz = int(decomp.nb_subdomain_grid_pts[-1])
+    nz = int(decomp.nb_subdomain_grid_pts[0])
     _assign(parts.pg, np.zeros(parts.pg.shape))
     op.apply_planes(u, lam, mu, parts, 1, nz - 1)
     op.apply_planes(u, lam, mu, parts, 0, 1)
@@ -182,15 +182,16 @@ def test_apply_planes_leaves_other_planes_alone(comm, device):
     _assign(f.p, np.full(f.p.shape, 42.0))
     op.apply_planes(u, lam, mu, f, 1, 2)
     got = _host(f.p)
-    assert np.all(got[..., 0] == 42.0)
-    assert np.all(got[..., 2:] == 42.0)
-    assert not np.all(got[..., 1] == 42.0)
+    # Planes of the first grid axis; the leading axis is the component
+    assert np.all(got[:, 0] == 42.0)
+    assert np.all(got[:, 2:] == 42.0)
+    assert not np.all(got[:, 1] == 42.0)
 
 
 def test_apply_planes_rejects_bad_ranges(comm):
     decomp, op, u, lam, mu, tag = _stiffness_setup(comm, "cpu", 2, 24)
     f = decomp.real_field(f"st-bad-{tag}", (2,))
-    nz = int(decomp.nb_subdomain_grid_pts[-1])
+    nz = int(decomp.nb_subdomain_grid_pts[0])
     for begin, end in [(-1, 2), (3, 2), (0, nz + 1)]:
         with pytest.raises(RuntimeError, match="plane range"):
             op.apply_planes(u, lam, mu, f, begin, end)
@@ -212,7 +213,7 @@ def test_overlapped_apply_equals_blocking_apply(comm, device, dim, n, dtype):
     decomp.communicate_ghosts(u)
     op.apply(u, lam, mu, want)
 
-    nz = int(decomp.nb_subdomain_grid_pts[-1])
+    nz = int(decomp.nb_subdomain_grid_pts[0])
     decomp.begin_communicate_ghosts(v)
     op.apply_planes(v, lam, mu, got, 1, nz - 1)
     decomp.end_communicate_ghosts(v)
@@ -239,8 +240,8 @@ def test_fft_engine_begin_end_equals_communicate_ghosts(comm, device, dim):
                               nb_ghosts_right=(1,) * dim, **kwargs)
     subdivisions = tuple(engine.nb_subdivisions)
     assert engine.overlaps_ghost_communication == (
-        muGrid.has_mpi and subdivisions[-1] > 1
-        and int(engine.nb_subdomain_grid_pts[-1]) >= 1)
+        muGrid.has_mpi and subdivisions[0] > 1
+        and int(engine.nb_subdomain_grid_pts[0]) >= 1)
 
     a = engine.real_space_field(f"fe-a-{dim}", (dim,))
     b = engine.real_space_field(f"fe-b-{dim}", (dim,))
@@ -261,10 +262,10 @@ def test_wide_ghosts_fall_back_to_the_blocking_exchange(comm, device):
     device_obj = create_device(device)
     if device_obj is not None:
         kwargs["device"] = device_obj
-    # One plane per rank along the last axis, two ghost planes either side
+    # One plane per rank along the first axis, two ghost planes either side
     decomp = muGrid.CartesianDecomposition(
-        comm, [6, comm.size], nb_subdivisions=[1, comm.size],
-        nb_ghosts_left=(1, 2), nb_ghosts_right=(1, 2), **kwargs)
+        comm, [comm.size, 6], nb_subdivisions=[comm.size, 1],
+        nb_ghosts_left=(2, 1), nb_ghosts_right=(2, 1), **kwargs)
     assert not decomp.overlaps_ghost_communication
     a = decomp.real_field("wide-a", (2,))
     b = decomp.real_field("wide-b", (2,))
@@ -280,9 +281,9 @@ def test_wide_ghosts_fall_back_to_the_blocking_exchange(comm, device):
 
 @pytest.mark.parametrize("device", get_test_devices())
 @pytest.mark.parametrize("ghosts_left,ghosts_right",
-                         [((1, 1), (1, 0)), ((1, 0), (1, 2))])
+                         [((1, 1), (0, 1)), ((0, 1), (2, 1))])
 def test_one_sided_ghosts(comm, device, ghosts_left, ghosts_right):
-    """No ghosts on one side of the last axis: that direction sends and
+    """No ghosts on one side of the first axis: that direction sends and
     receives nothing, and the other must still arrive."""
     skip_if_gpu_unavailable(device)
     kwargs = {}
@@ -290,7 +291,7 @@ def test_one_sided_ghosts(comm, device, ghosts_left, ghosts_right):
     if device_obj is not None:
         kwargs["device"] = device_obj
     decomp = muGrid.CartesianDecomposition(
-        comm, [6, 4 * comm.size], nb_subdivisions=[1, comm.size],
+        comm, [4 * comm.size, 6], nb_subdivisions=[comm.size, 1],
         nb_ghosts_left=ghosts_left, nb_ghosts_right=ghosts_right, **kwargs)
     a = decomp.real_field(f"side-a-{ghosts_left}-{ghosts_right}", (3,))
     b = decomp.real_field(f"side-b-{ghosts_left}-{ghosts_right}", (3,))

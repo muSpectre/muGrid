@@ -1357,8 +1357,10 @@ void IsotropicStiffnessOperator<2>::apply_impl(
     constexpr Index_t STENCIL_LEFT = 1;
 
     // Node dimensions (for displacement/force fields with ghosts)
-    auto nb_with_ghosts = disp_global_fc->get_nb_subdomain_grid_pts_with_ghosts();
-    auto mat_nb_with_ghosts = mat_global_fc->get_nb_subdomain_grid_pts_with_ghosts();
+    auto nb_with_ghosts = internal::kernel_frame(
+            disp_global_fc->get_nb_subdomain_grid_pts_with_ghosts());
+    auto mat_nb_with_ghosts = internal::kernel_frame(
+            mat_global_fc->get_nb_subdomain_grid_pts_with_ghosts());
     Index_t nx = nb_with_ghosts[0];
     Index_t ny = nb_with_ghosts[1];
 
@@ -1393,8 +1395,9 @@ void IsotropicStiffnessOperator<2>::apply_impl(
     Index_t mat_offset = mat_ghost_offset_x * mat_stride_x +
                          mat_ghost_offset_y * mat_stride_y;
 
-    // Only the planes [plane_begin, plane_end) of the last axis (see
-    // apply_planes): start that many planes in, compute fewer.
+    // Only the planes [plane_begin, plane_end) of the kernels' last axis,
+    // which is the first grid axis (see apply_planes): start that many
+    // planes in, compute fewer.
     const auto planes = internal::plane_range(nny, plane_begin, plane_end);
     if (planes.second == 0) {
         return;
@@ -1449,8 +1452,10 @@ void IsotropicStiffnessOperator<3>::apply_impl(
     constexpr Index_t STENCIL_LEFT = 1;
 
     // Node dimensions (for displacement/force fields with ghosts)
-    auto nb_with_ghosts = disp_global_fc->get_nb_subdomain_grid_pts_with_ghosts();
-    auto mat_nb_with_ghosts = mat_global_fc->get_nb_subdomain_grid_pts_with_ghosts();
+    auto nb_with_ghosts = internal::kernel_frame(
+            disp_global_fc->get_nb_subdomain_grid_pts_with_ghosts());
+    auto mat_nb_with_ghosts = internal::kernel_frame(
+            mat_global_fc->get_nb_subdomain_grid_pts_with_ghosts());
     Index_t nx = nb_with_ghosts[0];
     Index_t ny = nb_with_ghosts[1];
     Index_t nz = nb_with_ghosts[2];
@@ -1494,8 +1499,9 @@ void IsotropicStiffnessOperator<3>::apply_impl(
                          mat_ghost_offset_y * mat_stride_y +
                          mat_ghost_offset_z * mat_stride_z;
 
-    // Only the planes [plane_begin, plane_end) of the last axis (see
-    // apply_planes): start that many planes in, compute fewer.
+    // Only the planes [plane_begin, plane_end) of the kernels' last axis,
+    // which is the first grid axis (see apply_planes): start that many
+    // planes in, compute fewer.
     const auto planes = internal::plane_range(nnz, plane_begin, plane_end);
     if (planes.second == 0) {
         return;
@@ -1536,8 +1542,10 @@ void IsotropicStiffnessOperator<2>::apply_uniform_impl(
         throw RuntimeError("IsotropicStiffnessOperator2D requires GlobalFieldCollection");
     }
 
-    auto nb_ghosts_left = disp_global_fc->get_nb_ghosts_left();
-    auto nb_ghosts_right = disp_global_fc->get_nb_ghosts_right();
+    auto nb_ghosts_left = internal::kernel_frame(
+            disp_global_fc->get_nb_ghosts_left());
+    auto nb_ghosts_right = internal::kernel_frame(
+            disp_global_fc->get_nb_ghosts_right());
     if (nb_ghosts_left[0] < 1 || nb_ghosts_left[1] < 1 ||
         nb_ghosts_right[0] < 1 || nb_ghosts_right[1] < 1) {
         throw RuntimeError("IsotropicStiffnessOperator2D requires at least 1 "
@@ -1547,7 +1555,8 @@ void IsotropicStiffnessOperator<2>::apply_uniform_impl(
     constexpr Index_t STENCIL_LEFT = 1;
     constexpr Index_t STENCIL_RIGHT = 1;
 
-    auto nb_with_ghosts = disp_global_fc->get_nb_subdomain_grid_pts_with_ghosts();
+    auto nb_with_ghosts = internal::kernel_frame(
+            disp_global_fc->get_nb_subdomain_grid_pts_with_ghosts());
     Index_t nnx = nb_with_ghosts[0] - STENCIL_LEFT - STENCIL_RIGHT;
     Index_t nny = nb_with_ghosts[1] - STENCIL_LEFT - STENCIL_RIGHT;
 
@@ -1595,8 +1604,10 @@ void IsotropicStiffnessOperator<3>::apply_uniform_impl(
         throw RuntimeError("IsotropicStiffnessOperator3D requires GlobalFieldCollection");
     }
 
-    auto nb_ghosts_left = disp_global_fc->get_nb_ghosts_left();
-    auto nb_ghosts_right = disp_global_fc->get_nb_ghosts_right();
+    auto nb_ghosts_left = internal::kernel_frame(
+            disp_global_fc->get_nb_ghosts_left());
+    auto nb_ghosts_right = internal::kernel_frame(
+            disp_global_fc->get_nb_ghosts_right());
     if (nb_ghosts_left[0] < 1 || nb_ghosts_left[1] < 1 || nb_ghosts_left[2] < 1 ||
         nb_ghosts_right[0] < 1 || nb_ghosts_right[1] < 1 || nb_ghosts_right[2] < 1) {
         throw RuntimeError("IsotropicStiffnessOperator3D requires at least 1 "
@@ -1606,7 +1617,8 @@ void IsotropicStiffnessOperator<3>::apply_uniform_impl(
     constexpr Index_t STENCIL_LEFT = 1;
     constexpr Index_t STENCIL_RIGHT = 1;
 
-    auto nb_with_ghosts = disp_global_fc->get_nb_subdomain_grid_pts_with_ghosts();
+    auto nb_with_ghosts = internal::kernel_frame(
+            disp_global_fc->get_nb_subdomain_grid_pts_with_ghosts());
     Index_t nnx = nb_with_ghosts[0] - STENCIL_LEFT - STENCIL_RIGHT;
     Index_t nny = nb_with_ghosts[1] - STENCIL_LEFT - STENCIL_RIGHT;
     Index_t nnz = nb_with_ghosts[2] - STENCIL_LEFT - STENCIL_RIGHT;
@@ -1663,8 +1675,10 @@ void IsotropicStiffnessOperator<2>::apply_macro_rhs_impl(
     const Index_t nny = info.nb_computable[1];
     constexpr Index_t STENCIL_LEFT = 1;
 
-    auto wg = node_fc->get_nb_subdomain_grid_pts_with_ghosts();
-    auto mwg = mat_fc->get_nb_subdomain_grid_pts_with_ghosts();
+    auto wg = internal::kernel_frame(
+            node_fc->get_nb_subdomain_grid_pts_with_ghosts());
+    auto mwg = internal::kernel_frame(
+            mat_fc->get_nb_subdomain_grid_pts_with_ghosts());
     Index_t nx = wg[0], ny = wg[1];
     Index_t mat_nx = mwg[0];
 
@@ -1706,8 +1720,10 @@ void IsotropicStiffnessOperator<3>::apply_macro_rhs_impl(
     const Index_t nnz = info.nb_computable[2];
     constexpr Index_t STENCIL_LEFT = 1;
 
-    auto wg = node_fc->get_nb_subdomain_grid_pts_with_ghosts();
-    auto mwg = mat_fc->get_nb_subdomain_grid_pts_with_ghosts();
+    auto wg = internal::kernel_frame(
+            node_fc->get_nb_subdomain_grid_pts_with_ghosts());
+    auto mwg = internal::kernel_frame(
+            mat_fc->get_nb_subdomain_grid_pts_with_ghosts());
     Index_t nx = wg[0], ny = wg[1], nz = wg[2];
     Index_t mat_nx = mwg[0], mat_ny = mwg[1];
 
@@ -1753,8 +1769,10 @@ void IsotropicStiffnessOperator<2>::assemble_diagonal_impl(
     const Index_t nny = info.nb_computable[1];
     constexpr Index_t STENCIL_LEFT = 1;
 
-    auto wg = node_fc->get_nb_subdomain_grid_pts_with_ghosts();
-    auto mwg = mat_fc->get_nb_subdomain_grid_pts_with_ghosts();
+    auto wg = internal::kernel_frame(
+            node_fc->get_nb_subdomain_grid_pts_with_ghosts());
+    auto mwg = internal::kernel_frame(
+            mat_fc->get_nb_subdomain_grid_pts_with_ghosts());
     Index_t nx = wg[0], ny = wg[1];
     Index_t mat_nx = mwg[0];
 
@@ -1798,8 +1816,10 @@ void IsotropicStiffnessOperator<3>::assemble_diagonal_impl(
     const Index_t nnz = info.nb_computable[2];
     constexpr Index_t STENCIL_LEFT = 1;
 
-    auto wg = node_fc->get_nb_subdomain_grid_pts_with_ghosts();
-    auto mwg = mat_fc->get_nb_subdomain_grid_pts_with_ghosts();
+    auto wg = internal::kernel_frame(
+            node_fc->get_nb_subdomain_grid_pts_with_ghosts());
+    auto mwg = internal::kernel_frame(
+            mat_fc->get_nb_subdomain_grid_pts_with_ghosts());
     Index_t nx = wg[0], ny = wg[1], nz = wg[2];
     Index_t mat_nx = mwg[0], mat_ny = mwg[1];
 
@@ -1846,11 +1866,16 @@ void IsotropicStiffnessOperator<2>::compute_sensitivity_impl(
     const auto * disp_fc = info.disp_fc;
     const auto * out_fc = info.mat_fc;
 
-    auto disp_gl = disp_fc->get_nb_ghosts_left();
-    auto disp_gr = disp_fc->get_nb_ghosts_right();
-    auto disp_wg = disp_fc->get_nb_subdomain_grid_pts_with_ghosts();
-    auto out_gl = out_fc->get_nb_ghosts_left();
-    auto out_wg = out_fc->get_nb_subdomain_grid_pts_with_ghosts();
+    auto disp_gl = internal::kernel_frame(
+            disp_fc->get_nb_ghosts_left());
+    auto disp_gr = internal::kernel_frame(
+            disp_fc->get_nb_ghosts_right());
+    auto disp_wg = internal::kernel_frame(
+            disp_fc->get_nb_subdomain_grid_pts_with_ghosts());
+    auto out_gl = internal::kernel_frame(
+            out_fc->get_nb_ghosts_left());
+    auto out_wg = internal::kernel_frame(
+            out_fc->get_nb_subdomain_grid_pts_with_ghosts());
 
     const Index_t nelx = disp_wg[0] - disp_gl[0] - disp_gr[0];
     const Index_t nely = disp_wg[1] - disp_gl[1] - disp_gr[1];
@@ -1895,11 +1920,16 @@ void IsotropicStiffnessOperator<3>::compute_sensitivity_impl(
     const auto * disp_fc = info.disp_fc;
     const auto * out_fc = info.mat_fc;
 
-    auto disp_gl = disp_fc->get_nb_ghosts_left();
-    auto disp_gr = disp_fc->get_nb_ghosts_right();
-    auto disp_wg = disp_fc->get_nb_subdomain_grid_pts_with_ghosts();
-    auto out_gl = out_fc->get_nb_ghosts_left();
-    auto out_wg = out_fc->get_nb_subdomain_grid_pts_with_ghosts();
+    auto disp_gl = internal::kernel_frame(
+            disp_fc->get_nb_ghosts_left());
+    auto disp_gr = internal::kernel_frame(
+            disp_fc->get_nb_ghosts_right());
+    auto disp_wg = internal::kernel_frame(
+            disp_fc->get_nb_subdomain_grid_pts_with_ghosts());
+    auto out_gl = internal::kernel_frame(
+            out_fc->get_nb_ghosts_left());
+    auto out_wg = internal::kernel_frame(
+            out_fc->get_nb_subdomain_grid_pts_with_ghosts());
 
     const Index_t nelx = disp_wg[0] - disp_gl[0] - disp_gr[0];
     const Index_t nely = disp_wg[1] - disp_gl[1] - disp_gr[1];
@@ -1947,11 +1977,16 @@ std::array<Real, 4> IsotropicStiffnessOperator<2>::average_stress_impl(
     const auto * disp_fc = info.disp_fc;
     const auto * mat_fc = info.mat_fc;
 
-    auto gl = disp_fc->get_nb_ghosts_left();
-    auto gr = disp_fc->get_nb_ghosts_right();
-    auto wg = disp_fc->get_nb_subdomain_grid_pts_with_ghosts();
-    auto mgl = mat_fc->get_nb_ghosts_left();
-    auto mwg = mat_fc->get_nb_subdomain_grid_pts_with_ghosts();
+    auto gl = internal::kernel_frame(
+            disp_fc->get_nb_ghosts_left());
+    auto gr = internal::kernel_frame(
+            disp_fc->get_nb_ghosts_right());
+    auto wg = internal::kernel_frame(
+            disp_fc->get_nb_subdomain_grid_pts_with_ghosts());
+    auto mgl = internal::kernel_frame(
+            mat_fc->get_nb_ghosts_left());
+    auto mwg = internal::kernel_frame(
+            mat_fc->get_nb_subdomain_grid_pts_with_ghosts());
 
     const Index_t nelx = wg[0] - gl[0] - gr[0];
     const Index_t nely = wg[1] - gl[1] - gr[1];
@@ -1990,11 +2025,16 @@ std::array<Real, 9> IsotropicStiffnessOperator<3>::average_stress_impl(
     const auto * disp_fc = info.disp_fc;
     const auto * mat_fc = info.mat_fc;
 
-    auto gl = disp_fc->get_nb_ghosts_left();
-    auto gr = disp_fc->get_nb_ghosts_right();
-    auto wg = disp_fc->get_nb_subdomain_grid_pts_with_ghosts();
-    auto mgl = mat_fc->get_nb_ghosts_left();
-    auto mwg = mat_fc->get_nb_subdomain_grid_pts_with_ghosts();
+    auto gl = internal::kernel_frame(
+            disp_fc->get_nb_ghosts_left());
+    auto gr = internal::kernel_frame(
+            disp_fc->get_nb_ghosts_right());
+    auto wg = internal::kernel_frame(
+            disp_fc->get_nb_subdomain_grid_pts_with_ghosts());
+    auto mgl = internal::kernel_frame(
+            mat_fc->get_nb_ghosts_left());
+    auto mwg = internal::kernel_frame(
+            mat_fc->get_nb_subdomain_grid_pts_with_ghosts());
 
     const Index_t nelx = wg[0] - gl[0] - gr[0];
     const Index_t nely = wg[1] - gl[1] - gr[1];

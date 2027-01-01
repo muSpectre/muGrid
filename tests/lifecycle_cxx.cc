@@ -503,7 +503,8 @@ namespace {
     };
 
     //! One stencil and one reduction on a linear ramp: the Laplacian of
-    //! i_x + 8 i_y vanishes inside, and the interior sum is known
+    //! 7 i_0 + i_1 (the buffer index of an 8 x 7 grid with ghosts, last
+    //! axis fastest) vanishes inside, and the interior sum is known
     void use_kokkos(Grid & grid) {
         auto * u{grid.u.data()};
         for (muGrid::Index_t i{0}; i < 8 * 7; ++i) {
@@ -511,18 +512,18 @@ namespace {
         }
         kokkos::laplace(grid.u, grid.lap);
         muGrid::Real largest{0};
-        for (muGrid::Index_t iy{1}; iy < 6; ++iy) {
-            for (muGrid::Index_t ix{1}; ix < 7; ++ix) {
+        for (muGrid::Index_t i0{1}; i0 < 7; ++i0) {
+            for (muGrid::Index_t i1{1}; i1 < 6; ++i1) {
                 largest = std::max(largest,
-                                   std::abs(grid.lap.data()[ix + 8 * iy]));
+                                   std::abs(grid.lap.data()[7 * i0 + i1]));
             }
         }
         check(largest < 1e-12, "Laplacian of a linear ramp");
         muGrid::Real expected{0};
-        for (muGrid::Index_t iy{1}; iy < 6; ++iy) {
-            for (muGrid::Index_t ix{1}; ix < 7; ++ix) {
-                expected += static_cast<muGrid::Real>((ix + 8 * iy) *
-                                                      (ix + 8 * iy));
+        for (muGrid::Index_t i0{1}; i0 < 7; ++i0) {
+            for (muGrid::Index_t i1{1}; i1 < 6; ++i1) {
+                expected += static_cast<muGrid::Real>((7 * i0 + i1) *
+                                                      (7 * i0 + i1));
             }
         }
         check(kokkos::vecdot(grid.u, grid.u) == expected, "interior sum");

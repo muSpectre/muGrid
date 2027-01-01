@@ -56,7 +56,7 @@ namespace muGrid {
                   subdomain_locations.get_dim() == 0
                       ? DynGridIndex(nb_subdomain_grid_pts.get_dim())
                       : subdomain_locations},
-              strides(get_col_major_strides(nb_subdomain_grid_pts)),
+              strides(get_row_major_strides(nb_subdomain_grid_pts)),
               axes_order{
                   compute_axes_order(nb_subdomain_grid_pts, this->strides)},
               contiguous{true} {
@@ -108,7 +108,7 @@ namespace muGrid {
                        const GridIndex<Dim> & subdomain_locations)
             : dim(Dim), nb_subdomain_grid_pts(nb_subdomain_grid_pts),
               subdomain_locations(subdomain_locations),
-              strides(get_col_major_strides(nb_subdomain_grid_pts)),
+              strides(get_row_major_strides(nb_subdomain_grid_pts)),
               axes_order{compute_axes_order(DynGridIndex{nb_subdomain_grid_pts},
                                             this->strides)},
               contiguous{true} {}

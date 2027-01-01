@@ -278,7 +278,7 @@ namespace muGrid {
         Index_t nb_nodal_components,
         Index_t nb_quad_components,
         bool is_transpose) const {
-        // The traversal hard-codes dense column-major pixel addressing;
+        // The traversal hard-codes dense row-major pixel addressing;
         // reject collections laid out differently.
         this->check_pixel_storage_order(collection, "GenericLinearOperator");
         (void)nb_nodal_components;
@@ -286,8 +286,10 @@ namespace muGrid {
 
         GridTraversalParams params;
 
+        // Everything below is in the frame of the kernels, whose x is the
+        // last, contiguous grid axis (see kernel_frame_3d).
         // Get shape of the full grid including ghosts (pad to 3D)
-        auto nb_pixels_with_ghosts = pad_shape_to_3d(
+        auto nb_pixels_with_ghosts = kernel_frame_3d(
             collection.get_nb_subdomain_grid_pts_with_ghosts());
 
         // Compute stencil requirements for the operation direction
@@ -304,8 +306,8 @@ namespace muGrid {
         const auto min_right{is_transpose ? apply_min_left : apply_min_right};
 
         // Pad stencil requirements to 3D
-        auto stencil_left = pad_shape_to_3d(min_left, 0);
-        auto stencil_right = pad_shape_to_3d(min_right, 0);
+        auto stencil_left = kernel_frame_3d(min_left, 0);
+        auto stencil_right = kernel_frame_3d(min_right, 0);
 
         // Computable region: total with ghosts minus stencil requirements
         params.nx = nb_pixels_with_ghosts[0] - stencil_left[0] - stencil_right[0];
@@ -331,7 +333,7 @@ namespace muGrid {
         }
 
         // Ghost counts (pad to 3D)
-        auto ghosts_count = pad_shape_to_3d(
+        auto ghosts_count = kernel_frame_3d(
             collection.get_nb_ghosts_left() + collection.get_nb_ghosts_right(),
             0);
 
@@ -413,8 +415,11 @@ namespace muGrid {
         const DynGridIndex & nb_grid_pts,
         const Index_t nb_nodal_components) const {
         // Helpers for conversion between col-major index and coordinate
-        const CcoordOps::Pixels kernel_pixels{DynGridIndex(this->stencil_shape_),
-                                              DynGridIndex(this->offset_)};
+        // The coefficients are raveled with the first stencil axis fastest
+        const DynGridIndex stencil_shape{this->stencil_shape_};
+        const CcoordOps::Pixels kernel_pixels{
+            stencil_shape, DynGridIndex(this->offset_),
+            CcoordOps::get_col_major_strides(stencil_shape)};
         const CcoordOps::Pixels grid_pixels{nb_grid_pts};
 
         // For SoA storage order, the pixel axis is the contiguous one
@@ -501,8 +506,11 @@ namespace muGrid {
         const DynGridIndex & nb_grid_pts,
         const Index_t nb_nodal_components) const {
         // Helpers for conversion between index and coordinates
-        const CcoordOps::Pixels kernel_pixels{DynGridIndex(this->stencil_shape_),
-                                              DynGridIndex(this->offset_)};
+        // The coefficients are raveled with the first stencil axis fastest
+        const DynGridIndex stencil_shape{this->stencil_shape_};
+        const CcoordOps::Pixels kernel_pixels{
+            stencil_shape, DynGridIndex(this->offset_),
+            CcoordOps::get_col_major_strides(stencil_shape)};
         const CcoordOps::Pixels grid_pixels{nb_grid_pts};
 
         // For SoA storage order, the pixel axis is the contiguous one
@@ -620,8 +628,11 @@ namespace muGrid {
         Complex s{0.0, 0.0};
 
         // Helper for conversion between index and coordinates
-        const CcoordOps::Pixels kernel_pixels{DynGridIndex(this->stencil_shape_),
-                                              DynGridIndex(this->offset_)};
+        // The coefficients are raveled with the first stencil axis fastest
+        const DynGridIndex stencil_shape{this->stencil_shape_};
+        const CcoordOps::Pixels kernel_pixels{
+            stencil_shape, DynGridIndex(this->offset_),
+            CcoordOps::get_col_major_strides(stencil_shape)};
 
         // Loop through all stencil points
         for (Index_t i_stencil = 0; i_stencil < this->nb_stencil_pts_; ++i_stencil) {

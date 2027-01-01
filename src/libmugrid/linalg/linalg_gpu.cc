@@ -909,10 +909,16 @@ InteriorBox interior_box(const TypedField<T, DeviceSpace>& f,
         }
     }
     box.nb_components_per_pixel = f.get_nb_components() * f.get_nb_sub_pts();
+    // The box is in the axes of the kernels, which put their first axis
+    // on threadIdx.x: the grid axes in reverse order, so that it is the
+    // contiguous last grid axis.
     for (Dim_t d = 0; d < spatial_dim; ++d) {
-        box.start[d] = nb_ghosts_left[d];
-        box.extent[d] = nb_pts[d] - nb_ghosts_left[d] - nb_ghosts_right[d];
-        box.stride[d] = field_strides[field_strides.size() - spatial_dim + d];
+        const Dim_t kernel_axis{spatial_dim - 1 - d};
+        box.start[kernel_axis] = nb_ghosts_left[d];
+        box.extent[kernel_axis] =
+            nb_pts[d] - nb_ghosts_left[d] - nb_ghosts_right[d];
+        box.stride[kernel_axis] =
+            field_strides[field_strides.size() - spatial_dim + d];
     }
     box.nb_interior_pixels = box.extent[0] * box.extent[1] * box.extent[2];
     return box;
@@ -1179,8 +1185,9 @@ bool axpy_interior_norm_sq(DS alpha, const DS* x, DS* y,
     const auto& full = coll.get_nb_subdomain_grid_pts_with_ghosts();
     Index_t extent[3]{1, 1, 1};
     Index_t nb_pixels{1};
+    // In the axes of the kernels, as the box (see interior_box)
     for (Dim_t d = 0; d < spatial_dim; ++d) {
-        extent[d] = full[d];
+        extent[spatial_dim - 1 - d] = full[d];
         nb_pixels *= full[d];
     }
     const Index_t nb_dofs = box.nb_components_per_pixel;
@@ -1194,7 +1201,8 @@ bool axpy_interior_norm_sq(DS alpha, const DS* x, DS* y,
     if (!soa && !aos) {
         return false;
     }
-    // Pixel strides must be the unpadded column-major ones.
+    // Pixel strides must be the unpadded ones, the kernels' first axis
+    // fastest.
     Index_t expected = aos ? nb_dofs : 1;
     for (Dim_t d = 0; d < spatial_dim; ++d) {
         if (box.stride[d] != expected) {

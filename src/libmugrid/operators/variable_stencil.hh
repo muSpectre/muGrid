@@ -61,9 +61,10 @@ namespace muGrid {
      * A(n, n+s) = A(n+s, n)^T, so only half of the blocks are stored:
      *
      * - the "positive" offsets H = { s : f(s) > f(0) }, in increasing f, with
-     *   the flat index f(s) = sum_a (s_a + 1) 3^a (x fastest, as in
-     *   LaplaceOperator::get_coefficients): 4 offsets in 2D, 13 in 3D. Entry
-     *   k * nc^2 + i * nc + j of node n is A(n, n + s_k)_ij.
+     *   the flat index f(s) = sum_a (s_a + 1) 3^(Dim - 1 - a) (the last axis
+     *   fastest, like the pixels, so that the kernels visit neighbours in
+     *   memory order): 4 offsets in 2D, 13 in 3D. Entry k * nc^2 + i * nc + j
+     *   of node n is A(n, n + s_k)_ij.
      * - the centre block A(n, n), symmetric, as its upper triangle row by row:
      *   entry |H| nc^2 + t(i, j), t(i, j) = i nc - i (i + 1) / 2 + j, i <= j.
      *
@@ -98,7 +99,7 @@ namespace muGrid {
             for (Index_t flat{centre + 1}; flat < power; ++flat) {
                 std::array<Index_t, Dim> s{};
                 Index_t rest{flat};
-                for (Dim_t a{0}; a < Dim; ++a) {
+                for (Dim_t a{Dim - 1}; a >= 0; --a) {
                     s[a] = rest % 3 - 1;
                     rest /= 3;
                 }
@@ -108,8 +109,11 @@ namespace muGrid {
         }
 
         /**
-         * Strides of one apply, in scalars. Pixel strides are per axis (the
-         * third is unused in 2D, with nb_interior[2] = 1); the dof strides
+         * Strides of one apply, in scalars. Extents and pixel strides are per
+         * axis of the kernel loops, whose first axis is innermost and so is
+         * the last grid axis: the grid axes in reverse order (the third is
+         * unused in 2D, with nb_interior[2] = 1). The offsets of the stored
+         * stencil entries are in grid axes and do not change. The dof strides
          * address the components of a node (1 on the host, array of
          * structures). Pointers handed to the kernels point at the first
          * interior node.
@@ -330,11 +334,14 @@ namespace muGrid {
             g.node_stride_dof = nb_pixels;
             g.stencil_stride_dof = nb_pixels;
             Index_t expected{1};
-            for (Dim_t a{0}; a < Dim; ++a) {
+            // Pixel strides per grid axis, in pixels; the last axis is the
+            // contiguous one
+            std::array<Index_t, Dim> stride{};
+            for (Dim_t a{Dim - 1}; a >= 0; --a) {
                 if (pixel_strides[a] != expected) {
                     std::stringstream err{};
                     err << op << ": the collection must use dense "
-                        << "column-major pixel storage, but has pixel stride "
+                        << "row-major pixel storage, but has pixel stride "
                         << pixel_strides[a] << " on axis " << a;
                     throw RuntimeError{err.str()};
                 }
@@ -346,16 +353,20 @@ namespace muGrid {
                         << " right)";
                     throw RuntimeError{err.str()};
                 }
-                g.nb_interior[a] = interior[a];
-                g.node_stride[a] = expected * node_pixel;
-                g.stencil_stride[a] = expected * stencil_pixel;
+                stride[a] = expected;
+                // The loops of the kernels: their first axis is innermost,
+                // so it is the last grid axis
+                g.nb_interior[Dim - 1 - a] = interior[a];
+                g.node_stride[Dim - 1 - a] = expected * node_pixel;
+                g.stencil_stride[Dim - 1 - a] = expected * stencil_pixel;
                 expected *= with_ghosts[a];
             }
+            // The stored offsets are in grid axes
             for (const auto & s : variable_stencil::half_offsets<Dim>()) {
                 Index_t node{0}, sten{0};
                 for (Dim_t a{0}; a < Dim; ++a) {
-                    node += s[a] * g.node_stride[a];
-                    sten += s[a] * g.stencil_stride[a];
+                    node += s[a] * stride[a] * node_pixel;
+                    sten += s[a] * stride[a] * stencil_pixel;
                 }
                 g.node_offset.push_back(node);
                 g.stencil_offset.push_back(sten);
@@ -371,8 +382,9 @@ namespace muGrid {
                     field.get_collection());
             const auto & ghosts_left{fc.get_nb_ghosts_left()};
             Index_t offset{0};
+            // `strides` are per axis of the kernels: the grid axes reversed
             for (Dim_t a{0}; a < Dim; ++a) {
-                offset += ghosts_left[a] * strides[a];
+                offset += ghosts_left[a] * strides[Dim - 1 - a];
             }
             return offset;
         }

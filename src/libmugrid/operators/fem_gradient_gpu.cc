@@ -62,8 +62,8 @@ namespace muGrid {
 namespace fem_gradient_kernels {
 
     // Block sizes for GPU kernels: 16 x 16 = 256 threads in 2D, 8 x 8 x 8 = 512
-    // in 3D, multiples of the warp (32) / wavefront (64) width, with x (the
-    // unit-stride SoA axis) on threadIdx.x for coalesced loads.
+    // in 3D, multiples of the warp (32) / wavefront (64) width, with the last
+    // grid axis (the unit-stride one) on threadIdx.x for coalesced loads.
     // TODO: rationale for 16 x 16 / 8 x 8 x 8 over other shapes?
     constexpr int BLOCK_SIZE_2D = 16;
     constexpr int BLOCK_SIZE_3D = 8;
@@ -171,10 +171,11 @@ namespace fem_gradient_kernels {
         constexpr Index_t Dim = E::SpatialDim;
         constexpr Index_t NbNodes = E::NbNodes;
         Index_t c[Dim];
-        c[0] = global_thread_x();
-        c[1] = global_thread_y();
+        // The last axis is the contiguous one: on threadIdx.x
+        c[Dim - 1] = global_thread_x();
+        c[Dim - 2] = global_thread_y();
         if constexpr (Dim == 3) {
-            c[2] = global_thread_z();
+            c[0] = global_thread_z();
         }
         for (Index_t d = 0; d < Dim; ++d) {
             if (c[d] >= P.nb[d] - 1) return;  // need the +1 corner
@@ -196,8 +197,8 @@ namespace fem_gradient_kernels {
     }
 
     //! Divergence: one thread per node, gather from its 2^Dim adjacent
-    //! elements (no atomics). Element po (offset p_d = -((po>>d)&1)) has this
-    //! node as its local node po.
+    //! elements (no atomics). Element po, at c - kernel_node_offset(po), has
+    //! this node as its local node po.
     template <typename T, class E, Index_t po = 0>
     __device__ __forceinline__ T
     div_gather(const T * g, const Index_t * c, const DivParams<T, E> & P) {
@@ -210,8 +211,7 @@ namespace fem_gradient_kernels {
             // a left ghost layer.
             Index_t base = 0;
             for (Index_t d = 0; d < Dim; ++d) {
-                base += (c[d] - static_cast<Index_t>((po >> d) & 1)) *
-                        P.gstride[d];
+                base += (c[d] - kernel_node_offset<Dim>(po, d)) * P.gstride[d];
             }
             return div_node<T, E, po>(g, base, P.gsq, P.gsd, P.coeff) +
                    div_gather<T, E, po + 1>(g, c, P);
@@ -224,10 +224,11 @@ namespace fem_gradient_kernels {
                                           DivParams<T, E> P, bool increment) {
         constexpr Index_t Dim = E::SpatialDim;
         Index_t c[Dim];
-        c[0] = global_thread_x();
-        c[1] = global_thread_y();
+        // The last axis is the contiguous one: on threadIdx.x
+        c[Dim - 1] = global_thread_x();
+        c[Dim - 2] = global_thread_y();
         if constexpr (Dim == 3) {
-            c[2] = global_thread_z();
+            c[0] = global_thread_z();
         }
         // One thread per owned node; the ghost nodes are not written.
         for (Index_t d = 0; d < Dim; ++d) {
@@ -270,15 +271,15 @@ namespace fem_gradient_kernels {
         auto kern = fem_gradient_kernel<T, E>;
         if constexpr (Dim == 2) {
             dim3 block(BLOCK_SIZE_2D, BLOCK_SIZE_2D);
-            dim3 grid((nb[0] - 1 + block.x - 1) / block.x,
-                      (nb[1] - 1 + block.y - 1) / block.y);
+            dim3 grid((nb[1] - 1 + block.x - 1) / block.x,
+                      (nb[0] - 1 + block.y - 1) / block.y);
             GPU_LAUNCH_KERNEL(kern, grid, block, nodal,
                               grad, P, increment);
         } else {
             dim3 block(BLOCK_SIZE_3D, BLOCK_SIZE_3D, BLOCK_SIZE_3D);
-            dim3 grid((nb[0] - 1 + block.x - 1) / block.x,
+            dim3 grid((nb[2] - 1 + block.x - 1) / block.x,
                       (nb[1] - 1 + block.y - 1) / block.y,
-                      (nb[2] - 1 + block.z - 1) / block.z);
+                      (nb[0] - 1 + block.z - 1) / block.z);
             GPU_LAUNCH_KERNEL(kern, grid, block, nodal,
                               grad, P, increment);
         }
@@ -317,15 +318,15 @@ namespace fem_gradient_kernels {
         auto kern = fem_divergence_kernel<T, E>;
         if constexpr (Dim == 2) {
             dim3 block(BLOCK_SIZE_2D, BLOCK_SIZE_2D);
-            dim3 grid((nb[0] + block.x - 1) / block.x,
-                      (nb[1] + block.y - 1) / block.y);
+            dim3 grid((nb[1] + block.x - 1) / block.x,
+                      (nb[0] + block.y - 1) / block.y);
             GPU_LAUNCH_KERNEL(kern, grid, block, grad,
                               nodal, P, increment);
         } else {
             dim3 block(BLOCK_SIZE_3D, BLOCK_SIZE_3D, BLOCK_SIZE_3D);
-            dim3 grid((nb[0] + block.x - 1) / block.x,
+            dim3 grid((nb[2] + block.x - 1) / block.x,
                       (nb[1] + block.y - 1) / block.y,
-                      (nb[2] + block.z - 1) / block.z);
+                      (nb[0] + block.z - 1) / block.z);
             GPU_LAUNCH_KERNEL(kern, grid, block, grad,
                               nodal, P, increment);
         }
@@ -342,7 +343,7 @@ namespace fem_gradient_kernels {
     template void fem_gradient_gpu<E, T>(                                      \
         const T *, T *, const Index_t *, const Index_t *, const Index_t *,     \
         Index_t, Index_t, const T *, T, bool);                                 \
-    template void fem_divergence_gpu<E, T>(                                    \
+    template void fem_divergence_gpu<KernelElement<E>, T>(                     \
         const T *, T *, const Index_t *, const Index_t *, const Index_t *,     \
         const Index_t *, Index_t, Index_t, const T *, const T *, T, bool);
     MUGRID_INSTANTIATE_FEM_GPU(P1Tri2D, Real)

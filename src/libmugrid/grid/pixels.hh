@@ -62,7 +62,7 @@ namespace muGrid {
            public:
             Pixels();
 
-            //! Constructor with default strides (column-major pixel storage
+            //! Constructor with default strides (row-major pixel storage
             //! order)
             explicit Pixels(
                 const DynGridIndex & nb_subdomain_grid_pts,

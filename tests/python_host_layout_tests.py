@@ -48,12 +48,20 @@ def test_fields_are_structures_of_arrays(comm, nb_grid_pts, dtype):
     assert view.strides[2] == nb_buffer_pixels * item
     assert view.strides[1] == nb_sub_pts * nb_buffer_pixels * item
     assert view.strides[0] == 3 * nb_sub_pts * nb_buffer_pixels * item
-    # The pixels of a block: first index fastest, nothing in between
+    # The pixels of a block: last index fastest, nothing in between
     expected = item
-    for axis in range(dim):
+    for axis in reversed(range(dim)):
         assert view.strides[3 + axis] == expected
         expected *= pixels[axis]
-    assert view[0, 0, 0].flags.f_contiguous
+    assert view[0, 0, 0].flags.c_contiguous
+    # ... so the whole buffer is one C-ordered array, with its ghosts
+    assert view.flags.c_contiguous
+    assert field.pg.flags.c_contiguous
+    assert np.shares_memory(field.pg, view)
+    # Without the ghosts the views are strided, unless there are none
+    has_ghosts = field.s.shape != view.shape
+    assert field.s.flags.c_contiguous != has_ghosts
+    assert field.p.flags.c_contiguous != has_ghosts
 
     # One buffer, without gaps: the entries follow each other
     def address(array):
@@ -124,12 +132,16 @@ def test_fourier_fields_have_the_layout_too(comm):
     if nb_modes == 0:
         return
     assert view.strides[0] == nb_modes * view.itemsize
-    assert view.strides[2] == view.itemsize
+    assert view.strides[-1] == view.itemsize
+    # No ghosts in Fourier space: the array is C-ordered as a whole, with
+    # the half-complex axis last, as the output of numpy.fft.rfftn
+    assert view.flags.c_contiguous
+    assert engine.nb_fourier_grid_pts[-1] == engine.nb_domain_grid_pts[-1] // 2 + 1
 
 
-def test_stiffness_operator_refuses_last_axis_fastest_pixels():
+def test_stiffness_operator_refuses_first_axis_fastest_pixels():
     """A collection made directly can be given pixel strides. The kernels
-    would read fields with the last axis fastest at the wrong pixels."""
+    would read fields with the first axis fastest at the wrong pixels."""
 
     def collection(strides):
         return muGrid.GlobalFieldCollection(
@@ -137,7 +149,7 @@ def test_stiffness_operator_refuses_last_axis_fastest_pixels():
 
     operator = muGrid.IsotropicStiffnessOperator2D((1.0, 1.0))
     macro = [0.0] * 4
-    good, bad = collection([1, 7]), collection([6, 1])
+    good, bad = collection([6, 1]), collection([1, 7])
     fields = {name: (fc.real_field("u", (2,)), fc.real_field("f", (2,)),
                      fc.real_field("g_shear"), fc.real_field("g_vol"))
               for name, fc in (("good", good), ("bad", bad))}
@@ -145,7 +157,7 @@ def test_stiffness_operator_refuses_last_axis_fastest_pixels():
     operator.apply_uniform(u, 1.0, 1.0, f)
     operator.compute_sensitivity(u, macro, u, macro, g_shear, g_vol)
     u, f, g_shear, g_vol = fields["bad"]
-    with pytest.raises(RuntimeError, match="first axis fastest"):
+    with pytest.raises(RuntimeError, match="last axis fastest"):
         operator.apply_uniform(u, 1.0, 1.0, f)
-    with pytest.raises(RuntimeError, match="first axis fastest"):
+    with pytest.raises(RuntimeError, match="last axis fastest"):
         operator.compute_sensitivity(u, macro, u, macro, g_shear, g_vol)
