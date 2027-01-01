@@ -1241,6 +1241,43 @@ def test_host_layout_benchmark_measures_and_tabulates_both_layouts(
     assert os.path.getsize(tmp_path / "plot.png") > 0
 
 
+def test_host_layout_aggregate_takes_one_iteration_budget(monkeypatch,
+                                                          tmp_path):
+    """Points of several budgets in the cache are not one series: the page
+    compares the layouts on the same amount of work"""
+    pytest.importorskip("matplotlib")
+    import benchmark_host_layout as driver
+
+    cache = str(tmp_path / "cache")
+    path = str(tmp_path / "results.csv")
+    monkeypatch.setattr(driver.db, "run_provenance", lambda **kwargs: PROV)
+    monkeypatch.setattr(
+        driver, "run",
+        lambda n, nranks, layout, precision, maxiter: {
+            "npts": n ** 3, "iters": maxiter, "gbps": 1.0,
+            "secs": float(maxiter), "apply_secs": 1.0, "host_mem_gb": 0.1})
+
+    def main(*words):
+        monkeypatch.setattr(sys, "argv", [
+            "benchmark_host_layout.py", "--db", path, "--cache-dir", cache,
+            "--sizes", "16", "--mpi-cpu-ranks", "1", *words])
+        driver.main()
+
+    main("--collect-only", "--maxiter", "10")
+    main("--aggregate-only")  # one budget cached: no need to name it
+    assert {r["maxiter"] for r in db.load(path)} == {10}
+    main("--collect-only", "--maxiter", "50")
+    os.remove(path)
+    main("--aggregate-only", "--maxiter", "50")
+    rows = db.load(path)
+    assert sorted((r["host_layout"], r["maxiter"], r["secs"])
+                  for r in rows) == [("aos", 50, 50.0), ("soa", 50, 50.0)]
+    os.remove(path)
+    with pytest.raises(SystemExit, match=r"--maxiter \[10, 50\]"):
+        main("--aggregate-only", "--maxiter", "7")
+    assert not os.path.exists(path)
+
+
 @pytest.mark.parametrize("returncode, stderr, stdout, expected", [
     (1, "numpy._core._exceptions._ArrayMemoryError: Unable to allocate 9 GiB",
      "", "oom"),

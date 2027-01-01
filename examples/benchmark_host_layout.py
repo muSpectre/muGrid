@@ -286,6 +286,15 @@ def main():
         rows = db.cache_rows(BENCHMARK, [STUDY], prov, args.cache_dir)
         if not rows:
             sys.exit("Nothing cached for the current commit and build.")
+        # One iteration budget per run: the page compares the layouts on
+        # the same amount of work
+        budgets = sorted({int(row["maxiter"]) for row in rows})
+        if len(budgets) > 1:
+            rows = [row for row in rows
+                    if int(row["maxiter"]) == args.maxiter]
+            if not rows:
+                sys.exit(f"The cache holds points for --maxiter {budgets}: "
+                         "pass the one to aggregate.")
         db.append_rows(rows, args.db)
         sys.stderr.write(f"aggregated {len(rows)} cached points\n")
         return
