@@ -69,6 +69,7 @@
 #include "operators/fem_element.hh"
 #include "collection/field_collection_global.hh"
 
+#include <algorithm>
 #include <array>
 #include <initializer_list>
 #include <utility>
@@ -228,11 +229,28 @@ namespace muGrid {
          *
          * Each degree of freedom forms a block of its own, a whole buffer
          * of nodes apart (structure of arrays), and the nodes are ordered
-         * with the first axis fastest.
+         * with the kernels' x fastest, which is the last grid axis (see
+         * kernel_frame; `nx`, `ny` are in that frame).
          */
         struct NodalStrides {
             Index_t d, x, y, z;
         };
+
+        /**
+         * A per-axis grid quantity in the frame of the kernels. Pixels are
+         * stored with the last axis fastest, and the kernels sweep their x
+         * contiguously: their (x, y, z) are the grid axes in reverse order,
+         * so the kernels' x is the last grid axis and their last axis, the
+         * one apply_planes cuts, is the first grid axis. Components,
+         * derivative directions and strain or stress entries keep the order
+         * of the grid axes; only the positions are addressed in this frame.
+         */
+        template <class Coord>
+        inline Coord kernel_frame(const Coord & coord) {
+            Coord reversed{coord};
+            std::reverse(reversed.begin(), reversed.end());
+            return reversed;
+        }
 
         inline NodalStrides nodal_strides(const Field & field, Index_t nx,
                                           Index_t ny) {
@@ -250,6 +268,7 @@ namespace muGrid {
         struct StiffnessFieldInfo {
             const GlobalFieldCollection * disp_fc;
             const GlobalFieldCollection * mat_fc;
+            //! In the frame of the kernels (see kernel_frame)
             std::array<Index_t, Dim> nb_computable;
         };
 
@@ -343,6 +362,8 @@ namespace muGrid {
 
             check_ghosts(*mat_fc, "material fields (lambda, mu)");
 
+            // Handed out in the frame of the kernels
+            info.nb_computable = kernel_frame(info.nb_computable);
             return info;
         }
 
@@ -373,11 +394,10 @@ namespace muGrid {
                     throw RuntimeError(err.str());
                 }
             };
-            // The kernels address pixels with the first axis fastest and
-            // no gaps. A collection can be laid out otherwise (a host
-            // collection made directly in structure-of-arrays order has
-            // the last axis fastest unless told otherwise), and its fields
-            // would be read at the wrong pixels.
+            // The kernels address pixels with the last axis fastest and
+            // no gaps. A collection can be laid out otherwise (with pixel
+            // strides of its own), and its fields would be read at the
+            // wrong pixels.
             auto check_pixel_order = [&op](const Field & field) {
                 const auto * fc{dynamic_cast<const GlobalFieldCollection *>(
                     &field.get_collection())};
@@ -389,12 +409,12 @@ namespace muGrid {
                 const auto & nb_pts{
                     fc->get_nb_subdomain_grid_pts_with_ghosts()};
                 Index_t expected{1};
-                for (Dim_t i = 0; i < Dim; ++i) {
+                for (Dim_t i = Dim - 1; i >= 0; --i) {
                     if (strides[i] != expected) {
                         std::stringstream err{};
                         err << op << " requires the pixels of field '"
                             << field.get_name()
-                            << "' stored with the first axis fastest, but "
+                            << "' stored with the last axis fastest, but "
                             << "axis " << i << " has pixel stride "
                             << strides[i] << " where " << expected
                             << " was expected";
@@ -419,7 +439,7 @@ namespace muGrid {
         }
 
         /**
-         * The planes [begin, end) of the `nb` computable ones along the last
+         * The planes [begin, end) of the `nb` computable ones along the first
          * axis, as (first, count); `end < 0` stands for `nb`. Throws unless
          * 0 <= begin <= end <= nb. See IsotropicStiffnessOperator::
          * apply_planes.
@@ -435,7 +455,7 @@ namespace muGrid {
                     "IsotropicStiffnessOperator: plane range [" +
                     std::to_string(begin) + ", " + std::to_string(end) +
                     ") is not within the " + std::to_string(nb) +
-                    " computable planes of the last axis");
+                    " computable planes of the first axis");
             }
             return {begin, end - begin};
         }
@@ -944,7 +964,15 @@ namespace muGrid {
                 for (Index_t q = 0; q < T::NbQuad; ++q) {
                     for (Index_t d = 0; d < Dim; ++d) {
                         for (Index_t n = 0; n < NB_NODES; ++n) {
-                            this->elem_B[(q * Dim + d) * NB_NODES + n] =
+                            // The element numbers its corners with its
+                            // first axis as the lowest bit, the operator
+                            // with the last (see node_offset_table)
+                            Index_t corner{0};
+                            for (Index_t axis = 0; axis < Dim; ++axis) {
+                                corner |= ((n >> axis) & 1)
+                                          << (Dim - 1 - axis);
+                            }
+                            this->elem_B[(q * Dim + d) * NB_NODES + corner] =
                                 T::B[q][d][n];
                         }
                     }
@@ -1020,15 +1048,17 @@ namespace muGrid {
             }
         }
 
-        //! Node offsets within an element [node][dim] (binary indexing: bit d
-        //! of the node index is its offset along axis d); shared by the
-        //! affine-displacement constructions above.
+        //! Node offsets within an element [node][dim]. Binary indexing with
+        //! the last grid axis as the lowest bit, so that it is the kernels'
+        //! x: bit Dim - 1 - d of the node index is its offset along axis d.
+        //! Shared by the affine-displacement constructions above; G, V and
+        //! Dbar number the nodes the same way.
         static constexpr std::array<std::array<Index_t, Dim>, NB_NODES>
         node_offset_table() {
             std::array<std::array<Index_t, Dim>, NB_NODES> tbl{};
             for (Index_t n = 0; n < NB_NODES; ++n) {
                 for (Index_t d = 0; d < Dim; ++d) {
-                    tbl[n][d] = (n >> d) & 1;
+                    tbl[n][d] = (n >> (Dim - 1 - d)) & 1;
                 }
             }
             return tbl;

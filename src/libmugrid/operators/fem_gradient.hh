@@ -178,17 +178,18 @@ namespace muGrid {
                 }
             };
 
+            // The last axis is the contiguous one: innermost
             if constexpr (Dim == 2) {
-                for (Index_t iy = 0; iy < nb_grid_pts[1] - 1; ++iy) {
-                    for (Index_t ix = 0; ix < nb_grid_pts[0] - 1; ++ix) {
+                for (Index_t ix = 0; ix < nb_grid_pts[0] - 1; ++ix) {
+                    for (Index_t iy = 0; iy < nb_grid_pts[1] - 1; ++iy) {
                         pixel(ix * nodal_stride[0] + iy * nodal_stride[1],
                               ix * grad_stride[0] + iy * grad_stride[1]);
                     }
                 }
             } else {
-                for (Index_t iz = 0; iz < nb_grid_pts[2] - 1; ++iz) {
+                for (Index_t ix = 0; ix < nb_grid_pts[0] - 1; ++ix) {
                     for (Index_t iy = 0; iy < nb_grid_pts[1] - 1; ++iy) {
-                        for (Index_t ix = 0; ix < nb_grid_pts[0] - 1; ++ix) {
+                        for (Index_t iz = 0; iz < nb_grid_pts[2] - 1; ++iz) {
                             pixel(ix * nodal_stride[0] + iy * nodal_stride[1] +
                                       iz * nodal_stride[2],
                                   ix * grad_stride[0] + iy * grad_stride[1] +
@@ -261,9 +262,11 @@ namespace muGrid {
             // The scatter accumulates into shared nodes, so zero the owned
             // nodes first unless incrementing.
             if (!increment) {
-                for (Index_t iz = lo2; iz < node_hi[2]; ++iz) {
+                // The last axis is the contiguous one: innermost (in 2-D
+                // the z loop has one pass)
+                for (Index_t ix = lo[0]; ix < node_hi[0]; ++ix) {
                     for (Index_t iy = lo[1]; iy < node_hi[1]; ++iy) {
-                        for (Index_t ix = lo[0]; ix < node_hi[0]; ++ix) {
+                        for (Index_t iz = lo2; iz < node_hi[2]; ++iz) {
                             Index_t idx = ix * nodal_stride[0] +
                                           iy * nodal_stride[1];
                             if constexpr (Dim == 3) {
@@ -323,9 +326,9 @@ namespace muGrid {
             };
 
             const Index_t elem_lo2{Dim == 3 ? elem_lo[2] : 0};
-            for (Index_t iz = elem_lo2; iz < elem_hi[2]; ++iz) {
+            for (Index_t ix = elem_lo[0]; ix < elem_hi[0]; ++ix) {
                 for (Index_t iy = elem_lo[1]; iy < elem_hi[1]; ++iy) {
-                    for (Index_t ix = elem_lo[0]; ix < elem_hi[0]; ++ix) {
+                    for (Index_t iz = elem_lo2; iz < elem_hi[2]; ++iz) {
                         Index_t gb = ix * grad_stride[0] + iy * grad_stride[1];
                         Index_t nbase =
                             ix * nodal_stride[0] + iy * nodal_stride[1];
@@ -629,8 +632,8 @@ namespace muGrid {
                 throw RuntimeError(err_msg.str());
             }
 
-            // The traversal kernels hard-code dense column-major pixel
-            // addressing.
+            // The traversal kernels are given dense row-major pixel
+            // strides.
             this->check_pixel_storage_order(global_fc, operator_name());
 
             const Index_t nb_nodal_components = nodal_field.get_nb_components();
@@ -667,8 +670,9 @@ namespace muGrid {
             const Index_t nb_sub = this->get_nb_input_components();
             HostStrides strides{};
             Index_t span = 1;
-            for (Dim_t d = 0; d < Dim; ++d) {
-                // The axes fastest, then sub-points, then components
+            for (Dim_t d = Dim - 1; d >= 0; --d) {
+                // The axes fastest, the last one first, then sub-points,
+                // then components
                 strides.nodal[d] = span;
                 strides.grad[d] = span;
                 span *= nb_grid_pts[d];
@@ -780,7 +784,7 @@ namespace muGrid {
             std::array<Index_t, Dim> nbg{}, nstride{}, gstride{};
             std::array<T, Dim> h{};
             Index_t span = 1;
-            for (Dim_t d = 0; d < Dim; ++d) {
+            for (Dim_t d = Dim - 1; d >= 0; --d) {
                 nbg[d] = nb_grid_pts[d];
                 nstride[d] = span;
                 gstride[d] = span;
@@ -829,7 +833,7 @@ namespace muGrid {
             std::array<Index_t, Dim> nstride{}, gstride{}, lo{}, own{};
             std::array<T, Dim> h{};
             Index_t span = 1;
-            for (Dim_t d = 0; d < Dim; ++d) {
+            for (Dim_t d = Dim - 1; d >= 0; --d) {
                 lo[d] = nb_ghosts_left[d];
                 own[d] = nb_owned[d];
                 nstride[d] = span;

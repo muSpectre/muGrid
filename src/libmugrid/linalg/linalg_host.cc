@@ -98,9 +98,9 @@ inline bool has_ghosts(const GlobalFieldCollection& coll) {
  *
  * Each degree of freedom forms a block of its own (structure of arrays:
  * value `c` of pixel `p` is at `c * nb_buffer_pixels + p`), which is walked
- * block by block. With x as the fastest pixel index (`is_row`) a segment is
- * the interior of one grid row of one degree of freedom. Otherwise a segment
- * is a single value.
+ * block by block. With the last axis as the fastest pixel index (`is_row`)
+ * a segment is the interior of one grid row of one degree of freedom.
+ * Otherwise a segment is a single value.
  */
 template <typename Run>
 void for_interior_segments(const GlobalFieldCollection& coll,
@@ -120,10 +120,13 @@ void for_interior_segments(const GlobalFieldCollection& coll,
     Index_t start[3]{0, 0, 0};
     Index_t end[3]{1, 1, 1};
     Index_t stride[3]{0, 0, 0};
+    // The loops below have their first axis innermost, so that is the last
+    // grid axis, the contiguous one: the axes are taken in reverse order
     for (Dim_t d = 0; d < spatial_dim; ++d) {
-        start[d] = nb_ghosts_left[d];
-        end[d] = nb_pts[d] - nb_ghosts_right[d];
-        stride[d] = strides[d];
+        const Dim_t loop_axis{spatial_dim - 1 - d};
+        start[loop_axis] = nb_ghosts_left[d];
+        end[loop_axis] = nb_pts[d] - nb_ghosts_right[d];
+        stride[loop_axis] = strides[d];
     }
 
     // Structure of arrays: one block of all buffer pixels per component
@@ -989,8 +992,9 @@ namespace internal {
 
 /**
  * Call `run(offset, length)` for contiguous runs of buffer values that
- * together cover the interior of `f` exactly once. With ghosts and x as the
- * fastest index a run is the interior of one grid row; without ghosts it is
+ * together cover the interior of `f` exactly once. With ghosts and the last
+ * axis as the fastest index a run is the interior of one grid row; without
+ * ghosts it is
  * the whole buffer.
  */
 template <typename T, typename Run>

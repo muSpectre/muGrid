@@ -9,13 +9,13 @@ things at once, and they are easy to confuse:
 
 The second is the one that gets overlooked. ``muGrid.FFTEngine`` is not just a
 ``CartesianDecomposition`` with transforms bolted on — it also decides how the
-domain is split, and its split is a *slab*: ``[1, 1, P]``, with only the last
+domain is split, and its split is a *slab*: ``[P, 1, 1]``, with only the first
 axis ever distributed. Every halo exchange in the matvec pays for that, whether
 or not a transform is ever applied. Two consequences:
 
 - **Surface-to-volume degrades faster.** A 3D split shrinks all three extents
   together; a slab shrinks one. At 64³ on 8 ranks a Cartesian subdomain is
-  32x32x32 and a slab is 64x64x8, and the slab exchanges about 1.7x the halo.
+  32x32x32 and a slab is 8x64x64, and the slab exchanges about 1.7x the halo.
 - **There is a hard rank ceiling.** A slab cannot use more ranks than the grid
   has planes: 64 for a 64³ grid, and long before that each slab is a few planes
   thick and the halo is comparable to the interior. A 3D split at the same rank

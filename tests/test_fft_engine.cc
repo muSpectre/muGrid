@@ -116,8 +116,9 @@ TEST_CASE("test_fft_engine_2d_creation") {
   CHECK_EQ(engine.get_nb_domain_grid_pts()[0], 8);
   CHECK_EQ(engine.get_nb_domain_grid_pts()[1], 10);
 
-  CHECK_EQ(engine.get_nb_fourier_grid_pts()[0], 5);
-  CHECK_EQ(engine.get_nb_fourier_grid_pts()[1], 10);
+  // The last axis is the half-complex one
+  CHECK_EQ(engine.get_nb_fourier_grid_pts()[0], 8);
+  CHECK_EQ(engine.get_nb_fourier_grid_pts()[1], 6);
 
   CHECK_EQ(engine.normalisation(), RelApprox(1.0 / (8 * 10), 1e-12));
 }
@@ -131,16 +132,17 @@ TEST_CASE("test_fft_engine_3d_creation") {
   CHECK_EQ(engine.get_nb_domain_grid_pts()[1], 10);
   CHECK_EQ(engine.get_nb_domain_grid_pts()[2], 12);
 
-  CHECK_EQ(engine.get_nb_fourier_grid_pts()[0], 5);
+  CHECK_EQ(engine.get_nb_fourier_grid_pts()[0], 8);
   CHECK_EQ(engine.get_nb_fourier_grid_pts()[1], 10);
-  CHECK_EQ(engine.get_nb_fourier_grid_pts()[2], 12);
+  CHECK_EQ(engine.get_nb_fourier_grid_pts()[2], 7);
 
   CHECK_EQ(engine.normalisation(), RelApprox(1.0 / (8 * 10 * 12), 1e-12));
 }
 
 TEST_CASE("test_fft_engine_2d_small_roundtrip") {
-  // Small grid test to catch edge cases
-  DynGridIndex nb_grid_pts{4, 5};
+  // Small grid test to catch edge cases. The last axis is even, so that
+  // the engine adds no padding to it and the whole buffer is transformed.
+  DynGridIndex nb_grid_pts{5, 4};
   FFTEngineHost engine(nb_grid_pts);
 
   Field & real_field = engine.register_real_space_field("test_real");

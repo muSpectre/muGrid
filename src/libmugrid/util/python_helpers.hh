@@ -163,11 +163,11 @@ namespace muGrid {
             shape.push_back(n);
         }
 
-        // Use contiguous col-major strides for the numpy array.
+        // Use contiguous row-major strides for the numpy array.
         // pixels.get_strides() would return ghost-buffer strides for
         // pixels_without_ghosts, leaving the last dimension uninitialized.
         const auto contiguous_pixel_strides =
-            CcoordOps::get_col_major_strides(pixels.get_nb_subdomain_grid_pts());
+            CcoordOps::get_row_major_strides(pixels.get_nb_subdomain_grid_pts());
 
         std::vector<Index_t> strides;
         strides.push_back(sizeof(T));
@@ -187,13 +187,13 @@ namespace muGrid {
 
         for (auto && pix : iter_pixels.coordinates()) {
             for (Index_t i = 0; i < dim; ++i) {
-                // pix[i] is the global coordinate. Axis 0 is the half-complex
-                // (r2c) axis: its index *is* the frequency, as in numpy's
-                // rfftfreq and the C++ rfft_freq, so an even Nyquist mode is
-                // +0.5. fft_freqind would fold it to -0.5. The other axes
-                // follow fftfreq.
+                // pix[i] is the global coordinate. The last axis is the
+                // half-complex (r2c) axis: its index *is* the frequency, as
+                // in numpy's rfftfreq and the C++ rfft_freq, so an even
+                // Nyquist mode is +0.5. fft_freqind would fold it to -0.5.
+                // The other axes follow fftfreq.
                 Int freq_index =
-                    (i == 0) ? static_cast<Int>(pix[i])
+                    (i == dim - 1) ? static_cast<Int>(pix[i])
                              : fft_freqind(pix[i], nb_domain_grid_pts[i]);
                 ptr[i] = normalize_fftfreq<T>(freq_index, nb_domain_grid_pts[i]);
             }

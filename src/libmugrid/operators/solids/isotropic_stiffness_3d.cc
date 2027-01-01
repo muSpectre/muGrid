@@ -209,7 +209,8 @@ namespace muGrid {
         constexpr Index_t STENCIL_LEFT = 1;
 
         // Node dimensions (for displacement/force fields with ghosts)
-        auto nb_nodes = disp_global_fc->get_nb_subdomain_grid_pts_with_ghosts();
+        auto nb_nodes = internal::kernel_frame(
+            disp_global_fc->get_nb_subdomain_grid_pts_with_ghosts());
         Index_t nx = nb_nodes[0];
         Index_t ny = nb_nodes[1];
 
@@ -233,7 +234,8 @@ namespace muGrid {
 
         // Material field strides (with ghosts if present)
         auto mat_nb_pts_with_ghosts =
-            mat_global_fc->get_nb_subdomain_grid_pts_with_ghosts();
+            internal::kernel_frame(
+            mat_global_fc->get_nb_subdomain_grid_pts_with_ghosts());
         Index_t mat_nx = mat_nb_pts_with_ghosts[0];
         Index_t mat_ny = mat_nb_pts_with_ghosts[1];
         Index_t mat_stride_x = 1;
@@ -258,8 +260,9 @@ namespace muGrid {
                              mat_offset_y * mat_stride_y +
                              mat_offset_z * mat_stride_z;
 
-        // Only the planes [plane_begin, plane_end) of the last axis (see
-        // apply_planes): start that many planes in, compute fewer.
+        // Only the planes [plane_begin, plane_end) of the kernels' last axis,
+        // which is the first grid axis (see apply_planes): start that many
+        // planes in, compute fewer.
         const auto planes = internal::plane_range(nnz, plane_begin, plane_end);
         if (planes.second == 0) {
             return;
@@ -307,8 +310,10 @@ namespace muGrid {
                 "IsotropicStiffnessOperator3D requires GlobalFieldCollection");
         }
 
-        auto nb_ghosts_left = disp_global_fc->get_nb_ghosts_left();
-        auto nb_ghosts_right = disp_global_fc->get_nb_ghosts_right();
+        auto nb_ghosts_left = internal::kernel_frame(
+            disp_global_fc->get_nb_ghosts_left());
+        auto nb_ghosts_right = internal::kernel_frame(
+            disp_global_fc->get_nb_ghosts_right());
         if (nb_ghosts_left[0] < 1 || nb_ghosts_left[1] < 1 ||
             nb_ghosts_left[2] < 1 || nb_ghosts_right[0] < 1 ||
             nb_ghosts_right[1] < 1 || nb_ghosts_right[2] < 1) {
@@ -321,7 +326,8 @@ namespace muGrid {
         constexpr Index_t STENCIL_RIGHT = 1;
 
         auto nb_with_ghosts =
-            disp_global_fc->get_nb_subdomain_grid_pts_with_ghosts();
+            internal::kernel_frame(
+            disp_global_fc->get_nb_subdomain_grid_pts_with_ghosts());
         Index_t nnx = nb_with_ghosts[0] - STENCIL_LEFT - STENCIL_RIGHT;
         Index_t nny = nb_with_ghosts[1] - STENCIL_LEFT - STENCIL_RIGHT;
         Index_t nnz = nb_with_ghosts[2] - STENCIL_LEFT - STENCIL_RIGHT;
@@ -382,10 +388,12 @@ namespace muGrid {
         const Index_t nnz = info.nb_computable[2];
         constexpr Index_t STENCIL_LEFT = 1;
 
-        auto nb_nodes = node_global_fc->get_nb_subdomain_grid_pts_with_ghosts();
+        auto nb_nodes = internal::kernel_frame(
+            node_global_fc->get_nb_subdomain_grid_pts_with_ghosts());
         Index_t nx = nb_nodes[0];
         Index_t ny = nb_nodes[1];
-        auto mat_nb = mat_global_fc->get_nb_subdomain_grid_pts_with_ghosts();
+        auto mat_nb = internal::kernel_frame(
+            mat_global_fc->get_nb_subdomain_grid_pts_with_ghosts());
         Index_t mat_nx = mat_nb[0];
         Index_t mat_ny = mat_nb[1];
 
@@ -442,10 +450,12 @@ namespace muGrid {
         const Index_t nnz = info.nb_computable[2];
         constexpr Index_t STENCIL_LEFT = 1;
 
-        auto nb_nodes = node_global_fc->get_nb_subdomain_grid_pts_with_ghosts();
+        auto nb_nodes = internal::kernel_frame(
+            node_global_fc->get_nb_subdomain_grid_pts_with_ghosts());
         Index_t nx = nb_nodes[0];
         Index_t ny = nb_nodes[1];
-        auto mat_nb = mat_global_fc->get_nb_subdomain_grid_pts_with_ghosts();
+        auto mat_nb = internal::kernel_frame(
+            mat_global_fc->get_nb_subdomain_grid_pts_with_ghosts());
         Index_t mat_nx = mat_nb[0];
         Index_t mat_ny = mat_nb[1];
 
@@ -503,11 +513,16 @@ namespace muGrid {
         const auto * disp_fc = info.disp_fc;
         const auto * out_fc = info.mat_fc;
 
-        auto disp_gl = disp_fc->get_nb_ghosts_left();
-        auto disp_gr = disp_fc->get_nb_ghosts_right();
-        auto disp_wg = disp_fc->get_nb_subdomain_grid_pts_with_ghosts();
-        auto out_gl = out_fc->get_nb_ghosts_left();
-        auto out_wg = out_fc->get_nb_subdomain_grid_pts_with_ghosts();
+        auto disp_gl = internal::kernel_frame(
+            disp_fc->get_nb_ghosts_left());
+        auto disp_gr = internal::kernel_frame(
+            disp_fc->get_nb_ghosts_right());
+        auto disp_wg = internal::kernel_frame(
+            disp_fc->get_nb_subdomain_grid_pts_with_ghosts());
+        auto out_gl = internal::kernel_frame(
+            out_fc->get_nb_ghosts_left());
+        auto out_wg = internal::kernel_frame(
+            out_fc->get_nb_subdomain_grid_pts_with_ghosts());
 
         const Index_t nelx = disp_wg[0] - disp_gl[0] - disp_gr[0];
         const Index_t nely = disp_wg[1] - disp_gl[1] - disp_gr[1];
@@ -571,11 +586,16 @@ namespace muGrid {
         // include ghost/padding elements -- e.g. the FFTEngine real-space
         // collection pads one axis beyond the requested ghosts -- which carry
         // nonzero periodic material and would double-count into the integral.
-        auto disp_gl = disp_global_fc->get_nb_ghosts_left();
-        auto disp_gr = disp_global_fc->get_nb_ghosts_right();
-        auto disp_wg = disp_global_fc->get_nb_subdomain_grid_pts_with_ghosts();
-        auto mat_gl = mat_global_fc->get_nb_ghosts_left();
-        auto mat_wg = mat_global_fc->get_nb_subdomain_grid_pts_with_ghosts();
+        auto disp_gl = internal::kernel_frame(
+            disp_global_fc->get_nb_ghosts_left());
+        auto disp_gr = internal::kernel_frame(
+            disp_global_fc->get_nb_ghosts_right());
+        auto disp_wg = internal::kernel_frame(
+            disp_global_fc->get_nb_subdomain_grid_pts_with_ghosts());
+        auto mat_gl = internal::kernel_frame(
+            mat_global_fc->get_nb_ghosts_left());
+        auto mat_wg = internal::kernel_frame(
+            mat_global_fc->get_nb_subdomain_grid_pts_with_ghosts());
 
         const Index_t nelx = disp_wg[0] - disp_gl[0] - disp_gr[0];
         const Index_t nely = disp_wg[1] - disp_gl[1] - disp_gr[1];

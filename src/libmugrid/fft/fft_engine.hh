@@ -365,12 +365,11 @@ class FFTEngine : public FFTEngineBase {
           "transform_serial_nd requires a backend with N-dimensional "
           "support; callers fall back to the per-axis path otherwise");
     }
-    const DynGridIndex & nb_grid_pts = this->get_nb_domain_grid_pts();
+    const DynGridIndex nb_grid_pts = this->xyz_frame(this->get_nb_domain_grid_pts());
     const DynGridIndex local_real =
-        this->get_nb_subdomain_grid_pts_without_ghosts();
-    const DynGridIndex & local_with_ghosts =
-        this->get_nb_subdomain_grid_pts_with_ghosts();
-    const DynGridIndex & ghosts_left = this->get_nb_ghosts_left();
+        this->xyz_frame(this->get_nb_subdomain_grid_pts_without_ghosts());
+    const DynGridIndex local_with_ghosts = this->xyz_frame(this->get_nb_subdomain_grid_pts_with_ghosts());
+    const DynGridIndex ghosts_left = this->xyz_frame(this->get_nb_ghosts_left());
     const Dim_t dim = this->spatial_dim;
 
     // Serial only: this rank must hold the entire domain.
@@ -456,10 +455,9 @@ class FFTEngine : public FFTEngineBase {
 
   template <typename RT, typename CT>
   void fft_1d(const Field & input, Field & output) {
-    const DynGridIndex & nb_grid_pts = this->get_nb_domain_grid_pts();
-    const DynGridIndex & ghosts_left = this->get_nb_ghosts_left();
-    const DynGridIndex & local_with_ghosts =
-        this->get_nb_subdomain_grid_pts_with_ghosts();
+    const DynGridIndex nb_grid_pts = this->xyz_frame(this->get_nb_domain_grid_pts());
+    const DynGridIndex ghosts_left = this->xyz_frame(this->get_nb_ghosts_left());
+    const DynGridIndex local_with_ghosts = this->xyz_frame(this->get_nb_subdomain_grid_pts_with_ghosts());
 
     Index_t nb_dof{check_nb_dof(input, output)};
 
@@ -487,10 +485,9 @@ class FFTEngine : public FFTEngineBase {
 
   template <typename RT, typename CT>
   void ifft_1d(const Field & input, Field & output) {
-    const DynGridIndex & nb_grid_pts = this->get_nb_domain_grid_pts();
-    const DynGridIndex & ghosts_left = this->get_nb_ghosts_left();
-    const DynGridIndex & local_with_ghosts =
-        this->get_nb_subdomain_grid_pts_with_ghosts();
+    const DynGridIndex nb_grid_pts = this->xyz_frame(this->get_nb_domain_grid_pts());
+    const DynGridIndex ghosts_left = this->xyz_frame(this->get_nb_ghosts_left());
+    const DynGridIndex local_with_ghosts = this->xyz_frame(this->get_nb_subdomain_grid_pts_with_ghosts());
 
     Index_t nb_dof{check_nb_dof(input, output)};
 
@@ -518,11 +515,10 @@ class FFTEngine : public FFTEngineBase {
 
   template <typename RT, typename CT>
   void fft_2d(const Field & input, Field & output) {
-    const DynGridIndex & nb_grid_pts = this->get_nb_domain_grid_pts();
-    DynGridIndex local_real = this->get_nb_subdomain_grid_pts_without_ghosts();
-    const DynGridIndex & ghosts_left = this->get_nb_ghosts_left();
-    const DynGridIndex & local_with_ghosts =
-        this->get_nb_subdomain_grid_pts_with_ghosts();
+    const DynGridIndex nb_grid_pts = this->xyz_frame(this->get_nb_domain_grid_pts());
+    DynGridIndex local_real = this->xyz_frame(this->get_nb_subdomain_grid_pts_without_ghosts());
+    const DynGridIndex ghosts_left = this->xyz_frame(this->get_nb_ghosts_left());
+    const DynGridIndex local_with_ghosts = this->xyz_frame(this->get_nb_subdomain_grid_pts_with_ghosts());
 
     Index_t nb_dof{check_nb_dof(input, output)};
 
@@ -590,7 +586,7 @@ class FFTEngine : public FFTEngineBase {
       // MPI path: transpose to output, then c2c on output
       transpose->forward(work_ptr, output_ptr);
 
-      Index_t local_fx{this->nb_fourier_subdomain_grid_pts[0]};
+      Index_t local_fx{this->nb_fourier_subdomain_grid_pts_xyz[0]};
       Index_t local_fourier_pixels{local_fx * Ny};
 
       // Recalculate output strides for MPI path (different shape)
@@ -625,11 +621,10 @@ class FFTEngine : public FFTEngineBase {
 
   template <typename RT, typename CT>
   void fft_3d(const Field & input, Field & output) {
-    const DynGridIndex & nb_grid_pts = this->get_nb_domain_grid_pts();
-    DynGridIndex local_real = this->get_nb_subdomain_grid_pts_without_ghosts();
-    const DynGridIndex & ghosts_left = this->get_nb_ghosts_left();
-    const DynGridIndex & local_with_ghosts =
-        this->get_nb_subdomain_grid_pts_with_ghosts();
+    const DynGridIndex nb_grid_pts = this->xyz_frame(this->get_nb_domain_grid_pts());
+    DynGridIndex local_real = this->xyz_frame(this->get_nb_subdomain_grid_pts_without_ghosts());
+    const DynGridIndex ghosts_left = this->xyz_frame(this->get_nb_ghosts_left());
+    const DynGridIndex local_with_ghosts = this->xyz_frame(this->get_nb_subdomain_grid_pts_with_ghosts());
 
     Index_t nb_dof{check_nb_dof(input, output)};
 
@@ -676,8 +671,7 @@ class FFTEngine : public FFTEngineBase {
       // MPI path with transposes. Set up the Y-pencil layout [Fx/P2, Ny, Nz/P1]
       // and its work buffer (target of the X<->Y stage) first, so the slab fast
       // path can write straight into it.
-      const DynGridIndex & ypencil_shape =
-          this->work_ypencil->get_nb_subdomain_grid_pts_with_ghosts();
+      const DynGridIndex ypencil_shape = this->xyz_frame(this->work_ypencil->get_nb_subdomain_grid_pts_with_ghosts());
       Index_t local_yfx{ypencil_shape[0]};
       Index_t nb_ypencil_pixels{local_yfx * Ny * ypencil_shape[2]};
       Index_t ypencil_size{nb_ypencil_pixels * nb_dof};
@@ -769,7 +763,7 @@ class FFTEngine : public FFTEngineBase {
 
       // Step 3: Transpose Y<->Z (scatter Y across P1, gather Z) into the
       // final Fourier X-pencil layout [Fx/P2, Ny/P1, Nz]
-      const DynGridIndex & fourier_local = this->nb_fourier_subdomain_grid_pts;
+      const DynGridIndex & fourier_local = this->nb_fourier_subdomain_grid_pts_xyz;
       Index_t nb_fourier_pixels{fourier_local[0] * fourier_local[1] * fourier_local[2]};
       Index_t fourier_size{nb_fourier_pixels * nb_dof};
 
@@ -874,11 +868,10 @@ class FFTEngine : public FFTEngineBase {
 
   template <typename RT, typename CT>
   void ifft_2d(const Field & input, Field & output) {
-    const DynGridIndex & nb_grid_pts = this->get_nb_domain_grid_pts();
-    DynGridIndex local_real = this->get_nb_subdomain_grid_pts_without_ghosts();
-    const DynGridIndex & ghosts_left = this->get_nb_ghosts_left();
-    const DynGridIndex & local_with_ghosts =
-        this->get_nb_subdomain_grid_pts_with_ghosts();
+    const DynGridIndex nb_grid_pts = this->xyz_frame(this->get_nb_domain_grid_pts());
+    DynGridIndex local_real = this->xyz_frame(this->get_nb_subdomain_grid_pts_without_ghosts());
+    const DynGridIndex ghosts_left = this->xyz_frame(this->get_nb_ghosts_left());
+    const DynGridIndex local_with_ghosts = this->xyz_frame(this->get_nb_subdomain_grid_pts_with_ghosts());
 
     Index_t nb_dof{check_nb_dof(input, output)};
 
@@ -912,7 +905,7 @@ class FFTEngine : public FFTEngineBase {
 
     Transpose * transpose = this->get_transpose_xy(nb_dof, std::is_same_v<CT, Complex32>);
     if (transpose != nullptr) {
-      Index_t local_fx{this->nb_fourier_subdomain_grid_pts[0]};
+      Index_t local_fx{this->nb_fourier_subdomain_grid_pts_xyz[0]};
       Index_t local_fourier_pixels{local_fx * Ny};
       Index_t local_fourier_size{local_fourier_pixels * nb_dof};
 
@@ -989,11 +982,10 @@ class FFTEngine : public FFTEngineBase {
 
   template <typename RT, typename CT>
   void ifft_3d(const Field & input, Field & output) {
-    const DynGridIndex & nb_grid_pts = this->get_nb_domain_grid_pts();
-    DynGridIndex local_real = this->get_nb_subdomain_grid_pts_without_ghosts();
-    const DynGridIndex & ghosts_left = this->get_nb_ghosts_left();
-    const DynGridIndex & local_with_ghosts =
-        this->get_nb_subdomain_grid_pts_with_ghosts();
+    const DynGridIndex nb_grid_pts = this->xyz_frame(this->get_nb_domain_grid_pts());
+    DynGridIndex local_real = this->xyz_frame(this->get_nb_subdomain_grid_pts_without_ghosts());
+    const DynGridIndex ghosts_left = this->xyz_frame(this->get_nb_ghosts_left());
+    const DynGridIndex local_with_ghosts = this->xyz_frame(this->get_nb_subdomain_grid_pts_with_ghosts());
 
     Index_t nb_dof{check_nb_dof(input, output)};
 
@@ -1038,7 +1030,7 @@ class FFTEngine : public FFTEngineBase {
 
     if (need_mpi_path) {
       // MPI path with transposes
-      const DynGridIndex & fourier_local = this->nb_fourier_subdomain_grid_pts;
+      const DynGridIndex & fourier_local = this->nb_fourier_subdomain_grid_pts_xyz;
       Index_t nb_fourier_pixels{fourier_local[0] * fourier_local[1] *
                                 fourier_local[2]};
       Index_t fourier_size{nb_fourier_pixels * nb_dof};
@@ -1063,8 +1055,7 @@ class FFTEngine : public FFTEngineBase {
       }
 
       // Y-pencil work buffer [Fx/P2, Ny, Nz/P1]
-      const DynGridIndex & ypencil_shape =
-          this->work_ypencil->get_nb_subdomain_grid_pts_with_ghosts();
+      const DynGridIndex ypencil_shape = this->xyz_frame(this->work_ypencil->get_nb_subdomain_grid_pts_with_ghosts());
       Index_t local_yfx{ypencil_shape[0]};
       Index_t nb_ypencil_pixels{local_yfx * Ny * ypencil_shape[2]};
       Index_t ypencil_size{nb_ypencil_pixels * nb_dof};

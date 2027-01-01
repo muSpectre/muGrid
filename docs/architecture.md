@@ -17,19 +17,24 @@ A field with $C$ degrees of freedom per pixel on $M$ pixels (ghosts included)
 is stored as a structure of arrays (SoA) in every memory space (`HostSpace`,
 `CUDASpace`, `ROCmSpace`). Writing $c \in \{0, \dots, C-1\}$ for the degree
 of freedom and $p \in \{0, \dots, M-1\}$ for the linear pixel index
-(column-major, axis 0 fastest), the memory offset of entry $(c, p)$ is
+(row-major, the last axis fastest), the memory offset of entry $(c, p)$ is
 
 $$
 c\,M + p .
 $$
 
 For a pixel with grid index $(i_0, i_1, i_2)$ on a subdomain of
-$(n_0, n_1, n_2)$ points, $p = i_0 + n_0 i_1 + n_0 n_1 i_2$, so the stride
-between neighbours along axis 0 is $1$ and the offset between consecutive
-components is $M$. A degree of freedom is one component on one sub-point: with
+$(n_0, n_1, n_2)$ points, $p = (i_0 n_1 + i_1) n_2 + i_2$, so the stride
+between neighbours along the last axis is $1$ and the offset between
+consecutive components is $M$. The buffer is thus one C-ordered array of
+shape (components, sub-points, $n_0$, $n_1$, $n_2$), which is what the array
+views with ghosts hand out. A degree of freedom is one component on one sub-point: with
 $S$ sub-points, $c = c_\text{comp}\,S + s$, and several component indices
 are flattened with the last one fastest. Kernels are written against these
-strides.
+strides: they sweep the last grid axis in their innermost loop, or on
+`threadIdx.x`, and address positions in a frame whose axes are the grid axes
+in reverse order, so that the kernels' $x$ is the contiguous one. Components,
+derivative directions and element geometry keep the order of the grid axes.
 
 The order follows from the memory systems:
 
@@ -64,9 +69,10 @@ $$
 and its inverse without the factor $1/N$ (the engine exposes $1/N$ as
 `normalisation`). Because $u$ is real, $\hat u(-\mathbf{q}) =
 \overline{\hat u(\mathbf{q})}$, so only the half-complex range
-$q_0 \in [0, \tfrac12]$ of axis 0 is stored: the Fourier grid has
-$F_0 = \lfloor N_0/2 \rfloor + 1$ points along axis 0. The transform is
-separable: a real-to-complex (r2c) transform along axis 0 followed by
+$q \in [0, \tfrac12]$ of the last axis is stored: the Fourier grid has
+$F = \lfloor N/2 \rfloor + 1$ points along the last axis, as the output of
+`numpy.fft.rfftn`. The transform is separable: a real-to-complex (r2c)
+transform along the last axis, which is contiguous in memory, followed by
 complex-to-complex (c2c) transforms along the remaining axes. Each
 one-dimensional pass costs $\mathcal{O}(N \log N_\alpha)$, the full transform
 $\mathcal{O}(N \log N)$.
@@ -77,34 +83,37 @@ The $P$ ranks form a process grid $P = P_1 P_2$:
 
 | Space | Local block (3D) | Local block (2D) | Ghosts |
 |-------|------------------|------------------|--------|
-| Real | $N_0 \times N_1/P_2 \times N_2/P_1$ | $N_0 \times N_1/P_2$ | user-defined |
-| Fourier | $F_0/P_2 \times N_1/P_1 \times N_2$ | $F_0/P_2 \times N_1$ | none |
+| Real | $N_0/P_1 \times N_1/P_2 \times N_2$ | $N_0/P_2 \times N_1$ | user-defined |
+| Fourier | $N_0 \times N_1/P_1 \times F_2/P_2$ | $N_0 \times F_1/P_2$ | none |
 
-Axis 0 is always local in real space, so the r2c pass needs no communication.
+The last axis is always local in real space, so the r2c pass needs no
+communication, and real space is split along the first axes, whose slices
+are contiguous in memory.
 The real-space collection carries the user's ghost layers and doubles as the
 domain decomposition for stencil operators. The forward transform is
 
-1. r2c along axis 0;
-2. transpose axis 0 ↔ axis 1 within each row communicator (ranks with equal
-   $P_1$ coordinate; skipped if it has one rank), c2c along axis 1;
-3. (3D) transpose axis 1 ↔ axis 2 within each column communicator, c2c along
-   axis 2.
+1. r2c along the last axis;
+2. transpose the last axis ↔ the one before it within each row communicator
+   (ranks with equal $P_1$ coordinate; skipped if it has one rank), c2c along
+   that axis;
+3. (3D) transpose axis 1 ↔ axis 0 within each column communicator, c2c along
+   axis 0.
 
 The inverse runs the adjoint sequence with c2r last. Each transpose moves
 $\mathcal{O}(N/P)$ data per rank.
 
-- **Slab** ($P_1 = P$, $P_2 = 1$; requires $P \le N_2$). Axes 0 and 1 are both
+- **Slab** ($P_1 = P$, $P_2 = 1$; requires $P \le N_0$). Axes 1 and 2 are both
   local, so they are transformed together by one planned two-dimensional
-  transform and only the axis 1 ↔ axis 2 transpose is needed.
+  transform and only the axis 1 ↔ axis 0 transpose is needed.
 - **Pencil** (general $P_1 \times P_2$). Each axis is transformed separately
   between two transposes. The factorisation maximises a score that favours
-  $P_1 \approx P_2$ and $P_1 \mid N_2$, $P_2 \mid N_1$. Because two axes are
-  distributed, pencil can use more than $N_2$ ranks.
-- **auto** (default) uses slab when $P \le N_2$, otherwise pencil: slab
+  $P_1 \approx P_2$ and $P_1 \mid N_0$, $P_2 \mid N_1$. Because two axes are
+  distributed, pencil can use more than $N_0$ ranks.
+- **auto** (default) uses slab when $P \le N_0$, otherwise pencil: slab
   performs one transpose instead of two and so moves less data, and pencil is
   needed only when there are more ranks than planes.
 
-In 2D the decomposition is always a slab along axis 1 ($P_1 = 1$, $P_2 = P$).
+In 2D the decomposition is always a slab along axis 0 ($P_1 = 1$, $P_2 = P$).
 One-dimensional transforms are serial only.
 
 ### Execution paths

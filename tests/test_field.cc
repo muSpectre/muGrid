@@ -75,10 +75,10 @@ namespace muGrid {
     // check the strides returned by the field
     auto strides{field.get_strides(IterUnit::Pixel)};
     CHECK_EQ(strides.size(), 3);
-    // one block of all pixels per component, first axis fastest
+    // one block of all pixels per component, last axis fastest
     CHECK_EQ(strides[0], len * len);
-    CHECK_EQ(strides[1], 1);
-    CHECK_EQ(strides[2], len);
+    CHECK_EQ(strides[1], len);
+    CHECK_EQ(strides[2], 1);
   }
 
   /* ---------------------------------------------------------------------- */
@@ -196,13 +196,13 @@ namespace muGrid {
     CHECK_EQ(shape[2], len);
 
     // check the strides returned by the field, Pixel iterator: one block
-    // of all pixels per entry, the pixels with their first axis fastest
+    // of all pixels per entry, the pixels with their last axis fastest
     for (auto * field : {&pixel_field, &nodal_field, &quad_field}) {
       const auto strides{field->get_strides(IterUnit::Pixel)};
       CHECK_EQ(strides.size(), 3);
       CHECK_EQ(strides[0], nb_pix);
-      CHECK_EQ(strides[1], 1);
-      CHECK_EQ(strides[2], len);
+      CHECK_EQ(strides[1], len);
+      CHECK_EQ(strides[2], 1);
     }
 
     // check the shape returned by the field, SubPt iterator
@@ -234,8 +234,8 @@ namespace muGrid {
       CHECK_EQ(strides.size(), 4);
       CHECK_EQ(strides[0], nb_sub * nb_pix);
       CHECK_EQ(strides[1], nb_pix);
-      CHECK_EQ(strides[2], 1);
-      CHECK_EQ(strides[3], len);
+      CHECK_EQ(strides[2], len);
+      CHECK_EQ(strides[3], 1);
     }
 
     // check element size option
@@ -244,8 +244,8 @@ namespace muGrid {
     CHECK_EQ(strides.size(), 4);
     CHECK_EQ(strides[0], NbQuad * nb_pix * elsize);
     CHECK_EQ(strides[1], nb_pix * elsize);
-    CHECK_EQ(strides[2], elsize);
-    CHECK_EQ(strides[3], len * elsize);
+    CHECK_EQ(strides[2], len * elsize);
+    CHECK_EQ(strides[3], elsize);
   }
 
   TEST_CASE("TypedField_local_sizes") {
@@ -358,9 +358,9 @@ namespace muGrid {
   }
 
   /* ---------------------------------------------------------------------- */
-  //! Global fields: the pixels of a block are ordered with the first axis
+  //! Global fields: the pixels of a block are ordered with the last axis
   //! fastest, and a field with several component axes is flattened with
-  //! the last of them fastest
+  //! the last of them fastest: the buffer is one C-ordered array
   TEST_CASE("global_fields_are_structures_of_arrays") {
     const DynGridIndex nb_grid_pts{3, 2};
     GlobalFieldCollection fc{nb_grid_pts, nb_grid_pts, DynGridIndex{0, 0},
@@ -373,8 +373,8 @@ namespace muGrid {
     CHECK_EQ(strides[0], 3 * 2 * nb_pixels);
     CHECK_EQ(strides[1], 2 * nb_pixels);
     CHECK_EQ(strides[2], nb_pixels);
-    CHECK_EQ(strides[3], 1);
-    CHECK_EQ(strides[4], 3);
+    CHECK_EQ(strides[3], 2);
+    CHECK_EQ(strides[4], 1);
     CHECK_EQ(field.get_buffer_size(), 2 * 3 * 2 * nb_pixels);
   }
 

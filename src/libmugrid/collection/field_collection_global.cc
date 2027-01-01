@@ -214,9 +214,9 @@ namespace muGrid {
                 ? nb_domain_grid_pts + _nb_ghosts_left + _nb_ghosts_right
                 : nb_subdomain_grid_pts_with_ghosts
         };
-        // Pixels are stored with the first axis fastest
+        // Pixels are stored with the last axis fastest
         auto pixel_strides{
-            CcoordOps::get_col_major_strides(_nb_subdomain_grid_pts)};
+            CcoordOps::get_row_major_strides(_nb_subdomain_grid_pts)};
         // Calls the other initialise with pixel strides
         this->initialise(nb_domain_grid_pts, _nb_subdomain_grid_pts,
                          subdomain_locations_with_ghosts, pixel_strides,

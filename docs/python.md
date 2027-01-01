@@ -231,30 +231,32 @@ Fields are stored as a structure of arrays, on the CPU and on a GPU: each
 entry of a field (one component on one sub-point) is a block of all pixels of
 its own. The blocks follow each other with the sub-points fastest and the
 component indices after them, the last component index fastest. Within a
-block the pixels are ordered with their first index fastest.
+block the pixels are ordered with their last index fastest.
 
-The array views of a field (`.s`, `.p`, `.sg`, `.pg`) index (components,
-sub-point, pixels) whatever the layout; the layout is in their strides. The
-views are therefore not contiguous NumPy arrays: each block is
-Fortran-contiguous, the whole array is neither C- nor Fortran-contiguous.
-Code that needs one flat view of a whole buffer can reverse the pixel axes of
-the view with ghosts (the view without them has gaps once there are ghosts):
+The whole buffer is therefore one C-ordered array, which is what NumPy and
+CuPy make by default: the views with ghosts, `.sg` and `.pg`, are
+C-contiguous arrays of the buffer, and `.sg.reshape(-1)` is the buffer as a
+flat view. The views without ghosts, `.s` and `.p`, are strided views of the
+same memory that skip the ghost layers; without ghosts they are contiguous
+too.
 
 ```python
 a = field.sg
-nb_entry_axes = a.ndim - len(nb_grid_pts)  # component and sub-point axes
-axes = tuple(range(nb_entry_axes)) + tuple(range(a.ndim - 1, nb_entry_axes - 1, -1))
-flat = a.transpose(axes).reshape(-1)
+assert a.flags.c_contiguous
+flat = a.reshape(-1)
 assert np.shares_memory(flat, a)
 ```
 
-This holds while pixels are stored with their first index fastest.
+A collection made with pixel strides of its own is laid out as those strides
+say; the operators refuse such fields.
 
-Host fields were arrays of structures (components of a pixel next to each
-other) up to version 1.7. Results, array shapes and NetCDF files are the
-same; what changed is the memory behind the views, the order of the folded
-`p` axis (see above) and how several component indices are flattened in the
-buffer.
+Two things changed since version 1.7. Host fields were arrays of structures
+(components of a pixel next to each other), and the pixels of all fields were
+ordered with their first index fastest. Results, array shapes and NetCDF
+files are the same; what changed is the memory behind the views, the order
+of the folded `p` axis (see above), how several component indices are
+flattened in the buffer, and the half-complex axis of Fourier fields, which
+moved from the first to the last (see the FFT engine).
 
 ### Kokkos
 
@@ -626,11 +628,11 @@ Attributes:
 | `normalisation` | $1/\prod_\alpha N_\alpha$ (`float`). |
 | `spatial_dim` | $d$ (`int`). |
 | `nb_domain_grid_pts`, `nb_subdomain_grid_pts` | Global and local real-space grid size. |
-| `nb_fourier_grid_pts`, `nb_fourier_subdomain_grid_pts` | Global and local Fourier grid size; axis 0 has $\lfloor N_1/2 \rfloor + 1$ points. |
+| `nb_fourier_grid_pts`, `nb_fourier_subdomain_grid_pts` | Global and local Fourier grid size; the last axis has $\lfloor N/2 \rfloor + 1$ points, as the output of `numpy.fft.rfftn`. |
 | `process_grid` | Process grid $(P_1, P_2)$; slab has $P_2 = 1$. |
 | `communicator` | The wrapped communicator the engine was built with. |
 | `real_space_collection`, `fourier_space_collection` | The two field collections. |
-| `fftfreq` | Frequencies $q$ in cycles per grid point of the local Fourier subdomain, shape `[dim, *local]`; axis 0 holds $[0, \tfrac12]$ (an even-$N$ Nyquist mode is $+\tfrac12$), the other axes $[-\tfrac12, \tfrac12)$. |
+| `fftfreq` | Frequencies $q$ in cycles per grid point of the local Fourier subdomain, shape `[dim, *local]`; the last axis holds $[0, \tfrac12]$ (an even-$N$ Nyquist mode is $+\tfrac12$), the other axes $[-\tfrac12, \tfrac12)$. |
 | `ifftfreq` | Integer frequency indices $q N_\alpha$ of the local Fourier subdomain. |
 | `coords` | Fractional real-space coordinates $x_\alpha / (N_\alpha h_\alpha) \in [0, 1)$ of the local subdomain, no ghosts. |
 | `icoords` | Integer real-space indices of the local subdomain, no ghosts. |
@@ -645,7 +647,7 @@ $k_\alpha = 2\pi q_\alpha / h_\alpha$.
 
 ```python
 muGrid.fft_normalization(nb_grid_pts)      # -> 1 / prod(nb_grid_pts)
-muGrid.get_hermitian_grid_pts(nb_grid_pts) # -> half-complex grid size
+muGrid.get_hermitian_grid_pts(nb_grid_pts) # -> half-complex grid size (last axis halved)
 ```
 
 ## File I/O

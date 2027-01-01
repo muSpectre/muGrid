@@ -72,17 +72,26 @@ FFTEngineBase::FFTEngineBase(const DynGridIndex & nb_domain_grid_pts,
     throw RuntimeError("FFTEngine supports 1D, 2D, and 3D grids");
   }
 
+  // The engine works in a frame (X, Y, Z) of its own, in which X is the
+  // contiguous axis of the buffers and carries the real<->complex
+  // transform. Pixels are stored with the last grid axis fastest, so
+  // (X, Y, Z) are the grid axes in reverse order: X is the last grid axis.
+  // Everything named *_xyz, and all of the transform code, is in that
+  // frame; what the engine takes and hands out is in grid axes.
+  const DynGridIndex nb_domain_xyz{xyz_frame(nb_domain_grid_pts)};
+
   // Set up the process grid (auto / pencil / slab)
   int num_ranks{comm.size()};
-  select_process_grid(num_ranks, nb_domain_grid_pts, this->proc_grid_p1,
+  select_process_grid(num_ranks, nb_domain_xyz, this->proc_grid_p1,
                       this->proc_grid_p2, decomposition);
 
   // Compute this rank's position in the process grid
-  // The CartesianDecomposition uses subdivisions [1, P2, P1], which means
-  // Z varies fastest in the rank ordering: rank = Y_idx * P1 + Z_idx
+  // The CartesianDecomposition uses subdivisions [P1, P2, 1] in grid axes
+  // ([P2, 1] in 2D), in which the last axis varies fastest in the rank
+  // ordering: rank = Z_idx * P2 + Y_idx
   int rank{comm.rank()};
-  this->proc_coord_p1 = rank % this->proc_grid_p1;  // Z index (varies fastest)
-  this->proc_coord_p2 = rank / this->proc_grid_p1;  // Y index
+  this->proc_coord_p1 = rank / this->proc_grid_p2;  // Z index
+  this->proc_coord_p2 = rank % this->proc_grid_p2;  // Y index (varies fastest)
 
 #ifdef WITH_MPI
   // Create row and column subcommunicators
@@ -123,6 +132,9 @@ FFTEngineBase::FFTEngineBase(const DynGridIndex & nb_domain_grid_pts,
   if (effective_ghosts_right.get_dim() == 0) {
     effective_ghosts_right = DynGridIndex(spatial_dim, 0);
   }
+  // In the frame of the engine from here on
+  effective_ghosts_left = xyz_frame(effective_ghosts_left);
+  effective_ghosts_right = xyz_frame(effective_ghosts_right);
 
   // GPU FFT backends (cuFFT) require the real array of a real<->complex
   // transform to be aligned like a complex array (16 bytes). The base
@@ -138,18 +150,19 @@ FFTEngineBase::FFTEngineBase(const DynGridIndex & nb_domain_grid_pts,
   // layouts (e.g. for deep_copy). X is never subdivided, so the padding
   // is identical on all ranks.
   effective_ghosts_left[0] += effective_ghosts_left[0] % 2;
-  effective_ghosts_right[0] += (nb_domain_grid_pts[0] +
+  effective_ghosts_right[0] += (nb_domain_xyz[0] +
                                 effective_ghosts_left[0] +
                                 effective_ghosts_right[0]) %
                                2;
 
-  Parent_t::initialise(nb_domain_grid_pts, nb_subdivisions,
-                       effective_ghosts_left, effective_ghosts_right);
+  Parent_t::initialise(nb_domain_grid_pts, xyz_frame(nb_subdivisions),
+                       xyz_frame(effective_ghosts_left),
+                       xyz_frame(effective_ghosts_right));
 
   // Compute Fourier-space dimensions and distribution
   // Fourier space has X as the half-complex dimension (Nx/2+1)
   // and is distributed as X-pencils: X across P2, Y across P1 (3D)
-  this->nb_fourier_grid_pts = get_hermitian_grid_pts(nb_domain_grid_pts, 0);
+  this->nb_fourier_grid_pts_xyz = get_hermitian_grid_pts(nb_domain_xyz, 0);
 
   // Compute local Fourier subdomain
   Index_t local_fx{0}, offset_fx{0};
@@ -158,54 +171,60 @@ FFTEngineBase::FFTEngineBase(const DynGridIndex & nb_domain_grid_pts,
 
   if (spatial_dim == 1) {
     // 1D: X is the only dimension, no distribution
-    local_fx = this->nb_fourier_grid_pts[0];
+    local_fx = this->nb_fourier_grid_pts_xyz[0];
     offset_fx = 0;
   } else if (spatial_dim == 2) {
     // 2D: After transpose, X is distributed across P2, Y is full
-    distribute_dimension(this->nb_fourier_grid_pts[0], this->proc_grid_p2,
+    distribute_dimension(this->nb_fourier_grid_pts_xyz[0], this->proc_grid_p2,
                          this->proc_coord_p2, local_fx, offset_fx);
-    local_fy = nb_domain_grid_pts[1];  // Full Y
+    local_fy = nb_domain_xyz[1];  // Full Y
     offset_fy = 0;
   } else {
     // 3D: The X<->Y transpose (row communicator) scatters X across P2, and
     // the Y<->Z transpose (column communicator) scatters Y across P1. The
     // final Fourier layout is therefore [Fx/P2, Ny/P1, Nz] (X-pencils).
-    distribute_dimension(this->nb_fourier_grid_pts[0], this->proc_grid_p2,
+    distribute_dimension(this->nb_fourier_grid_pts_xyz[0], this->proc_grid_p2,
                          this->proc_coord_p2, local_fx, offset_fx);
-    distribute_dimension(nb_domain_grid_pts[1], this->proc_grid_p1,
+    distribute_dimension(nb_domain_xyz[1], this->proc_grid_p1,
                          this->proc_coord_p1, local_fy, offset_fy);
     // Z is fully local in Fourier space (X-pencils)
-    local_fz = nb_domain_grid_pts[2];
+    local_fz = nb_domain_xyz[2];
     offset_fz = 0;
   }
 
-  this->nb_fourier_subdomain_grid_pts = DynGridIndex(spatial_dim);
-  this->nb_fourier_subdomain_grid_pts[0] = local_fx;
+  this->nb_fourier_subdomain_grid_pts_xyz = DynGridIndex(spatial_dim);
+  this->nb_fourier_subdomain_grid_pts_xyz[0] = local_fx;
   if (spatial_dim >= 2) {
-    this->nb_fourier_subdomain_grid_pts[1] = local_fy;
+    this->nb_fourier_subdomain_grid_pts_xyz[1] = local_fy;
     if (spatial_dim == 3) {
-      this->nb_fourier_subdomain_grid_pts[2] = local_fz;
+      this->nb_fourier_subdomain_grid_pts_xyz[2] = local_fz;
     }
   }
 
-  this->fourier_subdomain_locations = DynGridIndex(spatial_dim);
-  this->fourier_subdomain_locations[0] = offset_fx;
+  this->fourier_subdomain_locations_xyz = DynGridIndex(spatial_dim);
+  this->fourier_subdomain_locations_xyz[0] = offset_fx;
   if (spatial_dim >= 2) {
-    this->fourier_subdomain_locations[1] = offset_fy;
+    this->fourier_subdomain_locations_xyz[1] = offset_fy;
     if (spatial_dim == 3) {
-      this->fourier_subdomain_locations[2] = offset_fz;
+      this->fourier_subdomain_locations_xyz[2] = offset_fz;
     }
   }
 
   // Initialize the Fourier collection (no ghosts in Fourier space)
   DynGridIndex fourier_no_ghosts(spatial_dim, 0);
+  // In grid axes, for the collection and for the callers
+  this->nb_fourier_grid_pts = xyz_frame(this->nb_fourier_grid_pts_xyz);
+  this->nb_fourier_subdomain_grid_pts =
+      xyz_frame(this->nb_fourier_subdomain_grid_pts_xyz);
+  this->fourier_subdomain_locations =
+      xyz_frame(this->fourier_subdomain_locations_xyz);
   this->fourier_collection = std::make_unique<GlobalFieldCollection>(
       this->nb_fourier_grid_pts, this->nb_fourier_subdomain_grid_pts,
       this->fourier_subdomain_locations, nb_sub_pts, fourier_no_ghosts,
       fourier_no_ghosts, device);
 
   // Compute normalization factor
-  this->norm_factor = fft_normalization(nb_domain_grid_pts);
+  this->norm_factor = fft_normalization(nb_domain_xyz);
 
   // Initialize FFT infrastructure (work buffer collections and transposes)
   this->initialise_fft_base();
@@ -217,11 +236,16 @@ void FFTEngineBase::initialise_fft_base() {
     return;
   }
 
-  const DynGridIndex & nb_grid_pts = this->get_nb_domain_grid_pts();
+  // All geometry in this function is in the frame of the engine (X, Y, Z),
+  // the grid axes in reverse order; the collections are made in grid axes
+  const DynGridIndex nb_grid_pts{xyz_frame(this->get_nb_domain_grid_pts())};
   auto device = this->get_device();
 
   // Get local real-space dimensions (without ghosts)
-  DynGridIndex local_real = this->get_nb_subdomain_grid_pts_without_ghosts();
+  DynGridIndex local_real{
+      xyz_frame(this->get_nb_subdomain_grid_pts_without_ghosts())};
+  const DynGridIndex real_loc{
+      xyz_frame(this->get_subdomain_locations_without_ghosts())};
 
   // Work buffer 1: After first FFT (r2c along X), Z-pencil layout
   // Shape: [Nx/2+1, Ny/P2, Nz/P1] - same Y,Z distribution as real space
@@ -234,15 +258,16 @@ void FFTEngineBase::initialise_fft_base() {
 
   DynGridIndex zpencil_loc(this->spatial_dim);
   zpencil_loc[0] = 0;
-  zpencil_loc[1] = this->get_subdomain_locations_without_ghosts()[1];
+  zpencil_loc[1] = real_loc[1];
   if (this->spatial_dim == 3) {
-    zpencil_loc[2] = this->get_subdomain_locations_without_ghosts()[2];
+    zpencil_loc[2] = real_loc[2];
   }
 
   DynGridIndex no_ghosts(this->spatial_dim, 0);
   this->work_zpencil = std::make_unique<GlobalFieldCollection>(
-      get_hermitian_grid_pts(nb_grid_pts, 0), zpencil_shape, zpencil_loc,
-      SubPtMap_t{}, no_ghosts, no_ghosts, device);
+      xyz_frame(get_hermitian_grid_pts(nb_grid_pts, 0)),
+      xyz_frame(zpencil_shape), xyz_frame(zpencil_loc), SubPtMap_t{},
+      no_ghosts, no_ghosts, device);
 
   if (this->spatial_dim == 3) {
     // For 3D, we need an additional work buffer for the Y-FFT step
@@ -257,18 +282,18 @@ void FFTEngineBase::initialise_fft_base() {
     ypencil_global[2] = nb_grid_pts[2];
 
     DynGridIndex ypencil_shape(3);
-    ypencil_shape[0] = this->nb_fourier_subdomain_grid_pts[0];  // Fx/P2
+    ypencil_shape[0] = this->nb_fourier_subdomain_grid_pts_xyz[0];  // Fx/P2
     ypencil_shape[1] = nb_grid_pts[1];                          // Full Y
     ypencil_shape[2] = local_real[2];                           // Nz/P1
 
     DynGridIndex ypencil_loc(3);
-    ypencil_loc[0] = this->fourier_subdomain_locations[0];
+    ypencil_loc[0] = this->fourier_subdomain_locations_xyz[0];
     ypencil_loc[1] = 0;  // Full Y starts at 0
     ypencil_loc[2] = zpencil_loc[2];  // Same Z offset as Z-pencil
 
     this->work_ypencil = std::make_unique<GlobalFieldCollection>(
-        ypencil_global, ypencil_shape, ypencil_loc, SubPtMap_t{}, no_ghosts,
-        no_ghosts, device);
+        xyz_frame(ypencil_global), xyz_frame(ypencil_shape),
+        xyz_frame(ypencil_loc), SubPtMap_t{}, no_ghosts, no_ghosts, device);
 
 #ifdef WITH_MPI
     // X<->Y transpose (within row communicator): gather Y (distributed in
@@ -278,7 +303,7 @@ void FFTEngineBase::initialise_fft_base() {
       this->need_transpose_xy = true;
       this->transpose_xy_config = {
           zpencil_shape, ypencil_shape,
-          nb_grid_pts[1], this->nb_fourier_grid_pts[0], 1, 0,
+          nb_grid_pts[1], this->nb_fourier_grid_pts_xyz[0], 1, 0,
           true  // use row_comm
       };
     }
@@ -289,7 +314,7 @@ void FFTEngineBase::initialise_fft_base() {
     if (this->col_comm.size() > 1) {
       this->need_transpose_yz = true;
       this->transpose_yz_config = {
-          ypencil_shape, this->nb_fourier_subdomain_grid_pts,
+          ypencil_shape, this->nb_fourier_subdomain_grid_pts_xyz,
           nb_grid_pts[2], nb_grid_pts[1], 2, 1,
           false  // use col_comm
       };
@@ -301,8 +326,8 @@ void FFTEngineBase::initialise_fft_base() {
     if (this->row_comm.size() > 1) {
       this->need_transpose_xy = true;
       this->transpose_xy_config = {
-          zpencil_shape, this->nb_fourier_subdomain_grid_pts,
-          nb_grid_pts[1], this->nb_fourier_grid_pts[0], 1, 0,
+          zpencil_shape, this->nb_fourier_subdomain_grid_pts_xyz,
+          nb_grid_pts[1], this->nb_fourier_grid_pts_xyz[0], 1, 0,
           true  // use row_comm
       };
     }

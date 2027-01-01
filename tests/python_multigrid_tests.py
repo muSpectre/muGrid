@@ -529,7 +529,7 @@ def _slab_setup(comm, dim, n, lam=1.3, mu=0.7, dtype=np.float64):
     nb_ranks = 1 if comm is None else comm.size
     spacing = (1.0 / n,) * dim
     decomp = muGrid.CartesianDecomposition(
-        comm, [n] * dim, nb_subdivisions=[1] * (dim - 1) + [nb_ranks],
+        comm, [n] * dim, nb_subdivisions=[nb_ranks] + [1] * (dim - 1),
         nb_ghosts_left=(1,) * dim, nb_ghosts_right=(1,) * dim)
     op = IsotropicStiffnessOperator(dim, spacing, muGrid.FEMElement.q1)
     prec = HybridFourierTridiagonalPreconditioner(
@@ -539,8 +539,9 @@ def _slab_setup(comm, dim, n, lam=1.3, mu=0.7, dtype=np.float64):
 
 def _slab_slice(decomposition, glob):
     """This rank's slab of a global (dim, *nb_grid_pts) array."""
-    start = int(decomposition.subdomain_locations[-1])
-    return glob[..., start:start + int(decomposition.nb_subdomain_grid_pts[-1])]
+    # Slabs along the first grid axis; the leading axis is the component
+    start = int(decomposition.subdomain_locations[0])
+    return glob[:, start:start + int(decomposition.nb_subdomain_grid_pts[0])]
 
 
 def _zero_mean_global(dim, n, seed):
@@ -1122,7 +1123,7 @@ def test_hybrid_runs_on_its_own_gpu(comm, dim, n):
 
     cp.cuda.Device(0).use()
     dev_decomp = muGrid.CartesianDecomposition(
-        comm, [n] * dim, nb_subdivisions=[1] * (dim - 1) + [nb_ranks],
+        comm, [n] * dim, nb_subdivisions=[nb_ranks] + [1] * (dim - 1),
         nb_ghosts_left=(1,) * dim, nb_ghosts_right=(1,) * dim,
         device=muGrid.Device.gpu(gpu))
     from muGrid.Preconditioners import HybridFourierTridiagonalPreconditioner
@@ -1170,7 +1171,7 @@ def test_hybrid_pcr_kernel_matches_the_products(comm, dim, n, dtype, tol):
     gpu = comm.rank % _nb_gpus()
     cp.cuda.Device(gpu).use()
     decomp = muGrid.CartesianDecomposition(
-        comm, [n] * dim, nb_subdivisions=[1] * (dim - 1) + [nb_ranks],
+        comm, [n] * dim, nb_subdivisions=[nb_ranks] + [1] * (dim - 1),
         nb_ghosts_left=(1,) * dim, nb_ghosts_right=(1,) * dim,
         device=muGrid.Device.gpu(gpu))
     from muGrid.Preconditioners import HybridFourierTridiagonalPreconditioner

@@ -527,13 +527,13 @@ namespace muGrid {
 
     /**
      * @brief Throws if the collection's pixels are not stored densely in
-     *        column-major (first index fastest) order.
+     *        row-major (last index fastest) order.
      *
      * All stencil traversal code in the concrete operators addresses pixels
-     * as ix + iy * nx + iz * nx * ny over the ghost-padded subdomain. A
-     * collection constructed with row-major pixel storage order (or custom
-     * pixel strides) is laid out differently and would silently produce
-     * wrong results, so it must be rejected.
+     * of an (n0, n1, n2) buffer, ghosts included, as (i0 * n1 + i1) * n2 +
+     * i2. A collection constructed with custom pixel strides is laid out
+     * differently and would silently produce wrong results, so it must be
+     * rejected.
      *
      * @param collection The field collection holding the operator's fields.
      * @param operator_name Name used in the error message.
@@ -546,19 +546,18 @@ namespace muGrid {
       const auto & nb_pts{
           collection.get_nb_subdomain_grid_pts_with_ghosts()};
       Index_t expected_stride{1};
-      for (Dim_t direction{0}; direction < collection.get_spatial_dim();
-           ++direction) {
+      for (Dim_t direction{collection.get_spatial_dim() - 1}; direction >= 0;
+           --direction) {
         if (pixel_strides[direction] != expected_stride) {
           std::stringstream err_msg{};
           err_msg << operator_name
-                  << " requires dense column-major (first index fastest) "
+                  << " requires dense row-major (last index fastest) "
                      "pixel storage, but the field collection has pixel "
                      "stride "
                   << pixel_strides[direction] << " on axis " << direction
                   << " where " << expected_stride
-                  << " was expected. (Collections constructed with row-major "
-                     "pixel storage order or custom pixel strides are not "
-                     "supported by this operator.)";
+                  << " was expected. (Collections constructed with custom "
+                     "pixel strides are not supported by this operator.)";
           throw RuntimeError{err_msg.str()};
         }
         expected_stride *= nb_pts[direction];

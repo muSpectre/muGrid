@@ -40,7 +40,7 @@ namespace muGrid {
      * slices are then relayed over several sendrecv steps through the
      * intermediate ranks (see recv_right_sequence).
      *
-     * The ghost exchange requires column-major pixel storage (first axis
+     * The ghost exchange requires row-major pixel storage (last axis
      * fastest).
      */
     //! State of a ghost exchange in flight (cartesian_decomposition.cc)
@@ -89,7 +89,7 @@ namespace muGrid {
 
         //! initialise with known subdomains (e.g. as dictated by an FFT
         //! library). Locations and sizes exclude ghosts. An empty
-        //! `subdomain_strides` selects column-major pixel strides (first
+        //! `subdomain_strides` selects row-major pixel strides (last
         //! axis fastest). Collective: negotiates the ghost
         //! exchange schedule with the neighbours.
         void initialise(const DynGridIndex & nb_domain_grid_pts,
@@ -117,20 +117,21 @@ namespace muGrid {
         void communicate_ghosts(const std::string & field_name) const override;
 
         /**
-         * Start communicate_ghosts(field) without waiting for the last axis.
+         * Start communicate_ghosts(field) without waiting for the first axis.
          *
-         * The ghosts along every axis but the last are filled before this
-         * returns; the exchange along the last axis -- the one a slab
-         * decomposition distributes over ranks -- is posted as non-blocking
-         * messages. Work that reads none of the last axis's ghosts can run
+         * The ghosts along every axis but the first are filled before this
+         * returns; the exchange along the first axis -- the slowest in memory, whose
+         * slices are contiguous, and the one a slab decomposition
+         * distributes over ranks -- is posted as non-blocking
+         * messages. Work that reads none of the first axis's ghosts can run
          * while they are in flight; end_communicate_ghosts(field) completes
          * the exchange, after which the ghosts are exactly what
          * communicate_ghosts(field) gives. Until then `field` must not be
-         * written and its last-axis ghosts are undefined. One exchange can be
+         * written and its first-axis ghosts are undefined. One exchange can be
          * in flight per decomposition.
          *
          * Where there is nothing to overlap -- no MPI, a single rank along the
-         * last axis, or ghosts wider than a neighbour's interior (several
+         * first axis, or ghosts wider than a neighbour's interior (several
          * relay steps) -- this simply calls communicate_ghosts and the end is
          * a no-op. Collective over the communicator.
          */
@@ -140,7 +141,7 @@ namespace muGrid {
         void end_communicate_ghosts(const Field & field) const;
 
         //! Whether begin_communicate_ghosts overlaps anything, i.e. leaves the
-        //! last axis's exchange in flight (see there)
+        //! first axis's exchange in flight (see there)
         bool overlaps_ghost_communication() const;
 
         //! accumulate ghost buffer contributions back to the interior domain,
@@ -256,7 +257,7 @@ namespace muGrid {
         void check_field_is_of_this_collection(
             const Field & field, const std::string & operation) const;
 
-        //! Throw unless the field's pixels are column-major (first axis
+        //! Throw unless the field's pixels are row-major (last axis
         //! fastest, possibly padded), the layout the ghost exchange slices.
         void check_ghost_layout(const Field & field,
                                 const std::string & operation) const;

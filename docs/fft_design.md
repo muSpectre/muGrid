@@ -6,10 +6,21 @@ arrays and the choice between slab and pencil decomposition — is
 `docs/fft.md`. This document describes how the engine lays out data, which
 transform path it takes, and how the MPI transposes are implemented.
 
-Notation: grid $N_0 \times N_1 [\times N_2]$, half-complex extent
-$F_0 = \lfloor N_0/2 \rfloor + 1$, $n_c$ components per pixel, process grid
-$P = P_1 \times P_2$ (3D: axis 1 split over $P_2$, axis 2 over $P_1$; 2D:
-axis 1 split over $P_2 = P$).
+**Frame.** The engine works in a frame $(X, Y, Z)$ of its own, in which $X$
+is the contiguous axis of the buffers and carries the real-to-complex
+transform. Pixels are stored with the last grid axis fastest, so $(X, Y, Z)$
+are the grid axes in reverse order: $X$ is the last grid axis and $Z$ the
+first. The transform code, the transposes and this document are in that
+frame: *axis 0, 1, 2 below are $X, Y, Z$*, and a shape written
+$F_0 \times N_1 \times N_2$ here is the array shape
+$N_2 \times N_1 \times F_0$ that the field views show. What the engine takes
+and hands out (grid sizes, subdomain locations, subdivisions, the shapes of
+its collections) is in grid axes; `FFTEngineBase::xyz_frame` converts.
+
+Notation, in the frame of the engine: grid $N_0 \times N_1 [\times N_2]$,
+half-complex extent $F_0 = \lfloor N_0/2 \rfloor + 1$, $n_c$ components per
+pixel, process grid $P = P_1 \times P_2$ (3D: axis 1 split over $P_2$, axis 2
+over $P_1$; 2D: axis 1 split over $P_2 = P$).
 
 ## Storage order
 
@@ -113,7 +124,8 @@ The 1D engine is serial; it issues one batched 1D R2C transform per component.
 
 The row communicator contains the ranks with equal $P_1$ coordinate and the
 column communicator the ranks with equal $P_2$ coordinate; ranks are numbered
-$r = p_2 P_1 + p_1$.
+$r = p_1 P_2 + p_2$, which is the order of a Cartesian communicator with
+$(P_1, P_2, 1)$ subdivisions of the grid axes.
 
 ### Component batching
 

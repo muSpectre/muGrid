@@ -162,8 +162,11 @@ void distribute_dimension(Index_t global_size, int comm_size, int rank,
 /**
  * Select the 2D process grid P1 x P2 = num_ranks for the FFT decomposition.
  *
- * Real space is split as Y across P2 and Z across P1 (X is never split);
- * Fourier space as the half-complex X across P2 and Y across P1.
+ * In the frame (X, Y, Z) of the FFT engine, which is the grid axes in
+ * reverse order (see FFTEngineBase::xyz_frame): X is the last grid axis and
+ * Z the first. Real space is split as Y across P2 and Z across P1 (X is
+ * never split); Fourier space as the half-complex X across P2 and Y across
+ * P1.
  *
  * - 1D: only num_ranks = 1 is supported (throws otherwise); P1 = P2 = 1.
  * - 2D: P1 = 1, P2 = num_ranks (a slab along Y; all modes coincide).
@@ -180,8 +183,9 @@ void distribute_dimension(Index_t global_size, int comm_size, int rank,
  *   the smaller P1. Cost O(num_ranks).
  *
  * @param num_ranks    Total number of MPI ranks
- * @param nb_grid_pts  Global grid dimensions (enter the divisibility and fit
- *                     terms of the score)
+ * @param nb_grid_pts  Global grid dimensions (Nx, Ny, Nz) in the frame of
+ *                     the engine (enter the divisibility and fit terms of
+ *                     the score)
  * @param p1           Output: first dimension of process grid (splits Z in
  *                     real space, Y in Fourier space)
  * @param p2           Output: second dimension of process grid (splits Y in

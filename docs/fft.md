@@ -36,9 +36,10 @@ symmetrically) can be implemented on top.
 
 Because $u$ is real, $\hat{u}(-\mathbf{m}) = \overline{\hat{u}(\mathbf{m})}$
 (Hermitian symmetry). The engine therefore stores only
-$0 \le m_0 \le \lfloor N_0/2 \rfloor$ along axis 0 (the *half-complex* axis):
-the Fourier grid has $F_0 = \lfloor N_0/2 \rfloor + 1$ points along axis 0 and
-$N_\alpha$ along the other axes. This halves memory and work compared with a
+$0 \le m \le \lfloor N/2 \rfloor$ along the last axis (the *half-complex*
+axis): the Fourier grid has $F = \lfloor N/2 \rfloor + 1$ points along the
+last axis and $N_\alpha$ along the other axes, and a transform is
+`numpy.fft.rfftn` of the field. This halves memory and work compared with a
 complex transform. On the other axes, $m_\alpha$ follows NumPy's `fftfreq`
 convention, $m_\alpha \in [-\lfloor N_\alpha/2 \rfloor, \lceil N_\alpha/2 \rceil)$.
 
@@ -201,13 +202,14 @@ np.testing.assert_allclose(fourier_field.p.ravel(), np.fft.rfft(data))
 ## Utility functions
 
 ```python
-muGrid.get_hermitian_grid_pts([64, 64, 64])   # (33, 64, 64)
-muGrid.get_hermitian_grid_pts([64, 64], r2c_axis=1)
+muGrid.get_hermitian_grid_pts([64, 64, 64])   # (64, 64, 33)
+muGrid.get_hermitian_grid_pts([64, 64], r2c_axis=0)
 muGrid.fft_normalization([16, 20])            # 1/320
 ```
 
-`get_hermitian_grid_pts(nb_grid_pts, r2c_axis=0)` returns the Fourier grid
-for a half-complex transform along `r2c_axis`; `fft_normalization(nb_grid_pts)`
+`get_hermitian_grid_pts(nb_grid_pts, r2c_axis=-1)` returns the Fourier grid
+for a half-complex transform along `r2c_axis` (the last axis by default, as
+the engine); `fft_normalization(nb_grid_pts)`
 returns $1/\prod_\alpha N_\alpha$.
 
 ## Frequency and coordinate arrays
@@ -223,8 +225,8 @@ subdomain, so code that uses them is identical in serial and MPI runs.
 | `icoords` | same | $n_\alpha$ (integer) |
 | `coordsg`, `icoordsg` | `(d, *local grid with ghosts)` | as above, including ghost cells |
 
-Along the half-complex axis 0, `fftfreq` follows NumPy's `rfftfreq`
-($q_0 \in [0, 1/2]$, with an even Nyquist mode at $+1/2$); along the other
+Along the half-complex last axis, `fftfreq` follows NumPy's `rfftfreq`
+($q \in [0, 1/2]$, with an even Nyquist mode at $+1/2$); along the other
 axes it follows `fftfreq` ($q_\alpha \in [-1/2, 1/2)$).
 
 ```python
@@ -269,39 +271,40 @@ laplacian_hat = -(kx**2 + ky**2) * u_hat.p
 
 ## MPI decomposition
 
-In real space, axis 0 is never distributed. The Fourier-space layout is the
-transpose of the real-space layout, so every transform involves an all-to-all
-exchange. With $F_0 = \lfloor N_0/2 \rfloor + 1$ and a process grid
-$P = P_1 \times P_2$:
+In real space, the last axis is never distributed; the first axes are, whose
+slices are contiguous in memory. The Fourier-space layout is the transpose of
+the real-space layout, so every transform involves an all-to-all exchange.
+With $F = \lfloor N/2 \rfloor + 1$ points along the last axis and a process
+grid $P = P_1 \times P_2$:
 
 | | Real space (local) | Fourier space (local) |
 |---|---|---|
-| 2D | $N_0 \times N_1/P$ | $F_0/P \times N_1$ |
-| 3D | $N_0 \times N_1/P_2 \times N_2/P_1$ | $F_0/P_2 \times N_1/P_1 \times N_2$ |
+| 2D | $N_0/P \times N_1$ | $N_0 \times F_1/P$ |
+| 3D | $N_0/P_1 \times N_1/P_2 \times N_2$ | $N_0 \times N_1/P_1 \times F_2/P_2$ |
 
 (Extents that do not divide evenly differ by at most one grid point between
 ranks.)
 `engine.process_grid` returns $(P_1, P_2)$ and `engine.process_coords` the
 rank's coordinates in it.
 
-**2D.** Axis 1 is split over all $P$ ranks ($P_1 = 1$, $P_2 = P$). The forward
-transform is a real-to-complex transform along axis 0, one all-to-all that
-redistributes the half-complex axis 0 and gathers axis 1, and a
-complex-to-complex transform along axis 1. The `decomposition` argument has no
+**2D.** Axis 0 is split over all $P$ ranks ($P_1 = 1$, $P_2 = P$). The forward
+transform is a real-to-complex transform along axis 1, one all-to-all that
+redistributes the half-complex axis 1 and gathers axis 0, and a
+complex-to-complex transform along axis 0. The `decomposition` argument has no
 effect in 2D.
 
-**3D slab** ($P_1 = P$, $P_2 = 1$, requires $P \le N_2$). Each rank holds
-complete $(x, y)$ planes. The forward transform is one planned 2D
+**3D slab** ($P_1 = P$, $P_2 = 1$, requires $P \le N_0$). Each rank holds
+complete planes of axes 1 and 2. The forward transform is one planned 2D
 real-to-complex transform of the local planes, one all-to-all over all $P$
-ranks that scatters axis 1 and gathers axis 2, and a complex-to-complex
-transform along axis 2.
+ranks that scatters axis 1 and gathers axis 0, and a complex-to-complex
+transform along axis 0.
 
 **3D pencil** ($P_1 P_2 = P$, $P_2 > 1$). The forward transform is a
-real-to-complex transform along axis 0; an all-to-all within each row
-communicator (the $P_2$ ranks sharing a $P_1$ coordinate) that scatters axis 0
+real-to-complex transform along axis 2; an all-to-all within each row
+communicator (the $P_2$ ranks sharing a $P_1$ coordinate) that scatters axis 2
 and gathers axis 1; a complex-to-complex transform along axis 1; an all-to-all
 within each column communicator ($P_1$ ranks) that scatters axis 1 and gathers
-axis 2; and a complex-to-complex transform along axis 2. The inverse
+axis 0; and a complex-to-complex transform along axis 0. The inverse
 transform runs the same steps in reverse order.
 
 ### Communication cost
@@ -328,19 +331,19 @@ $\min(N_1, N_2)\cdot\min(N_1, F_0)$ ranks instead of $N_2$.
 engine = muGrid.FFTEngine(nb_grid_pts, comm, decomposition="auto")
 ```
 
-- `"slab"` — $P_1 = P$, $P_2 = 1$. Raises if $P > N_2$.
+- `"slab"` — $P_1 = P$, $P_2 = 1$. Raises if $P > N_0$.
 - `"pencil"` — the factorisation $P = P_1 P_2$ chosen by the heuristic below.
-- `"auto"` (default) — slab whenever $P \le N_2$, pencil otherwise. The slab
+- `"auto"` (default) — slab whenever $P \le N_0$, pencil otherwise. The slab
   moves half the data of the pencil (one transpose instead of two) and
   transforms the two local axes with a single planned 2D transform, so it is
   preferred whenever it can use all ranks.
 
 The pencil factorisation maximises
 $s = 1 - \frac{|P_1 - P_2|}{P_1 + P_2}
- + \tfrac{1}{2}\big([N_2 \bmod P_1 = 0] + [N_1 \bmod P_2 = 0]\big)
+ + \tfrac{1}{2}\big([N_0 \bmod P_1 = 0] + [N_1 \bmod P_2 = 0]\big)
  + 10\,[\text{every rank holds data}]$,
 i.e. it prefers factorisations in which every rank owns data in both spaces
-($P_1 \le \min(N_1, N_2)$, $P_2 \le \min(N_1, F_0)$), then balanced process
+($P_1 \le \min(N_0, N_1)$, $P_2 \le \min(N_1, F_2)$), then balanced process
 grids (which minimise the latency term above), then even divisibility of the
 grid.
 
@@ -389,14 +392,14 @@ Passing an operator (or a list of operators) as `ghosts` sizes the ghost
 layers from the operators' reported `ghost_requirement`.
 
 !!! note
-    The engine pads the ghost layers along axis 0 so that the left ghost count
+    The engine pads the ghost layers along the last axis so that the left ghost count
     and the stored row width (interior plus ghosts) are even. GPU
     real-to-complex transforms need the real rows aligned like complex ones
     (16 bytes); host engines are padded identically so that host and device
     fields of the same engine parameters share a layout. With one requested
-    ghost layer on each side, axis 0 gets 2 + 2. The extra layers hold valid,
+    ghost layer on each side, the last axis gets 2 + 2. The extra layers hold valid,
     communicated ghost data, so stencils see at least the ghosts they asked
-    for, but `.sg`/`.pg` and `coordsg` are wider than requested along axis 0.
+    for, but `.sg`/`.pg` and `coordsg` are wider than requested along the last axis.
     Read the actual counts from
     `engine.real_space_collection.nb_ghosts_left`/`nb_ghosts_right`.
 

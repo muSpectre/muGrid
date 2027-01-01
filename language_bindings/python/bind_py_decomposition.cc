@@ -204,11 +204,11 @@ void add_cartesian_decomposition(py::module & mod) {
         .def("begin_communicate_ghosts",
              &CartesianDecomposition::begin_communicate_ghosts, "field"_a,
              R"pbdoc(
-             Start ``communicate_ghosts(field)`` without waiting for the last
+             Start ``communicate_ghosts(field)`` without waiting for the first
              axis.
 
-             The ghosts along every axis but the last are filled on return; the
-             exchange along the last axis -- the one a slab decomposition
+             The ghosts along every axis but the first are filled on return; the
+             exchange along the first axis -- the one a slab decomposition
              distributes -- is left in flight, so work that reads none of its
              ghosts can overlap it. ``end_communicate_ghosts(field)`` completes
              it. Where there is nothing to overlap this is
@@ -221,7 +221,7 @@ void add_cartesian_decomposition(py::module & mod) {
         .def_property_readonly(
             "overlaps_ghost_communication",
             &CartesianDecomposition::overlaps_ghost_communication,
-            "Whether begin_communicate_ghosts leaves the last axis's exchange "
+            "Whether begin_communicate_ghosts leaves the first axis's exchange "
             "in flight (False: it does the whole exchange itself).")
         .def_property_readonly("nb_subdivisions",
                                [](const CartesianDecomposition & self) {

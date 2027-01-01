@@ -955,11 +955,11 @@ template <class Op>
 static void add_stiffness_apply_planes(py::class_<Op> & cls) {
     const char * doc{
         "apply() for the nodes in planes [plane_begin, plane_end) of the "
-        "last axis only, counted within the computable region (plane_end "
+        "first axis only, counted within the computable region (plane_end "
         "-1: to its end); other nodes of `force` are left untouched. The "
         "stencil reads displacement planes plane_begin - 1 .. plane_end, so "
         "a range off the first and last computable plane reads none of the "
-        "last axis's ghosts and can overlap their exchange (see "
+        "first axis's ghosts and can overlap their exchange (see "
         "CartesianDecomposition.begin_communicate_ghosts)."};
     auto bind = [&cls, doc](auto field_tag) {
         using F = typename decltype(field_tag)::type;
@@ -1122,14 +1122,18 @@ void add_isotropic_stiffness_operator_2d(py::module & mod) {
                     const auto & G = op.get_G();
                     return py::array_t<Real>({8, 8}, G.data());
                 },
-                "Precomputed G matrix (shear stiffness geometry)")
+                "Precomputed G matrix (shear stiffness geometry). Rows and "
+                "columns are (corner, component); the corners of an element "
+                "are numbered with the last axis as the lowest bit.")
             .def_property_readonly(
                 "V",
                 [](const IsotropicStiffnessOperator2D & op) {
                     const auto & V = op.get_V();
                     return py::array_t<Real>({8, 8}, V.data());
                 },
-                "Precomputed V matrix (volumetric stiffness geometry)")
+                "Precomputed V matrix (volumetric stiffness geometry). Rows and "
+                "columns are (corner, component); the corners of an element "
+                "are numbered with the last axis as the lowest bit.")
             .def_property_readonly(
                 "apply_ghost_requirement",
                 [](const IsotropicStiffnessOperator2D & op) {
@@ -1329,14 +1333,18 @@ void add_isotropic_stiffness_operator_3d(py::module & mod) {
                     const auto & G = op.get_G();
                     return py::array_t<Real>({24, 24}, G.data());
                 },
-                "Precomputed G matrix (shear stiffness geometry)")
+                "Precomputed G matrix (shear stiffness geometry). Rows and "
+                "columns are (corner, component); the corners of an element "
+                "are numbered with the last axis as the lowest bit.")
             .def_property_readonly(
                 "V",
                 [](const IsotropicStiffnessOperator3D & op) {
                     const auto & V = op.get_V();
                     return py::array_t<Real>({24, 24}, V.data());
                 },
-                "Precomputed V matrix (volumetric stiffness geometry)")
+                "Precomputed V matrix (volumetric stiffness geometry). Rows and "
+                "columns are (corner, component); the corners of an element "
+                "are numbered with the last axis as the lowest bit.")
             .def_property_readonly(
                 "apply_ghost_requirement",
                 [](const IsotropicStiffnessOperator3D & op) {

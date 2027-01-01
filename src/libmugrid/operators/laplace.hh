@@ -489,9 +489,11 @@ namespace muGrid {
         //! The per-axis weights times alpha, in the field precision
         template <typename T>
         std::array<T, Dim> effective_weights(T alpha) const {
+            // In the frame of the kernels, whose x is the last, contiguous
+            // grid axis: the axes are reversed
             std::array<T, Dim> w{};
             for (Dim_t d = 0; d < Dim; ++d) {
-                w[d] = alpha * static_cast<T>(this->weights[d]);
+                w[d] = alpha * static_cast<T>(this->weights[Dim - 1 - d]);
             }
             return w;
         }
@@ -503,7 +505,7 @@ namespace muGrid {
 
         /**
          * @brief Common validation for the apply paths. The traversal
-         *        addresses one scalar per pixel with dense column-major
+         *        addresses one scalar per pixel with dense row-major
          *        pixel strides, so both fields must be scalar (a
          *        multi-component field would silently mix components with
          *        spatial neighbours) and the pixel layout must match.
@@ -548,17 +550,19 @@ namespace muGrid {
             T * output = output_field.data();
             const auto w = this->effective_weights<T>(alpha);
 
-            // Scalar field (one value per pixel) with column-major pixels: stride_x = 1, stride_y = nx,
-            // stride_z = nx*ny, ghosts included.
+            // Scalar field (one value per pixel) with the last axis fastest.
+            // The kernels' x is the contiguous axis, so they get the axes
+            // reversed: stride_x = 1, stride_y = nx, stride_z = nx * ny in
+            // their frame, ghosts included.
             if constexpr (Dim == 2) {
                 laplace_kernels::laplace_2d_host<T>(
-                    input, output, nb_grid_pts[0], nb_grid_pts[1], 1,
-                    nb_grid_pts[0], w.data(), increment);
+                    input, output, nb_grid_pts[1], nb_grid_pts[0], 1,
+                    nb_grid_pts[1], w.data(), increment);
             } else {
                 laplace_kernels::laplace_3d_host<T>(
-                    input, output, nb_grid_pts[0], nb_grid_pts[1],
-                    nb_grid_pts[2], 1, nb_grid_pts[0],
-                    nb_grid_pts[0] * nb_grid_pts[1], w.data(), increment);
+                    input, output, nb_grid_pts[2], nb_grid_pts[1],
+                    nb_grid_pts[0], 1, nb_grid_pts[2],
+                    nb_grid_pts[2] * nb_grid_pts[1], w.data(), increment);
             }
         }
 
@@ -580,13 +584,13 @@ namespace muGrid {
 
             if constexpr (Dim == 2) {
                 laplace_kernels::laplace_2d_gpu<T>(
-                    input, output, nb_grid_pts[0], nb_grid_pts[1], 1,
-                    nb_grid_pts[0], w.data(), increment);
+                    input, output, nb_grid_pts[1], nb_grid_pts[0], 1,
+                    nb_grid_pts[1], w.data(), increment);
             } else {
                 laplace_kernels::laplace_3d_gpu<T>(
-                    input, output, nb_grid_pts[0], nb_grid_pts[1],
-                    nb_grid_pts[2], 1, nb_grid_pts[0],
-                    nb_grid_pts[0] * nb_grid_pts[1], w.data(), increment);
+                    input, output, nb_grid_pts[2], nb_grid_pts[1],
+                    nb_grid_pts[0], 1, nb_grid_pts[2],
+                    nb_grid_pts[2] * nb_grid_pts[1], w.data(), increment);
             }
         }
 #endif

@@ -53,7 +53,7 @@ namespace muGrid {
         namespace {
 
             //! The global collection of a field, with its pixels stored
-            //! first axis fastest and without gaps
+            //! last axis fastest and without gaps
             const GlobalFieldCollection &
             dense_global_collection(const Field & field, const char * name) {
                 const auto * collection{
@@ -69,12 +69,13 @@ namespace muGrid {
                 const auto & nb_pts{
                     collection->get_nb_subdomain_grid_pts_with_ghosts()};
                 Index_t expected{1};
-                for (Dim_t d{0}; d < collection->get_spatial_dim(); ++d) {
+                for (Dim_t d{collection->get_spatial_dim() - 1}; d >= 0;
+                     --d) {
                     if (strides[d] != expected) {
                         throw RuntimeError(
                             std::string(name) + ": the pixels of field '" +
                             field.get_name() +
-                            "' must be stored with the first axis fastest");
+                            "' must be stored with the last axis fastest");
                     }
                     expected *= nb_pts[d];
                 }
@@ -274,8 +275,10 @@ namespace muGrid {
                 // device of the fields
                 const ScopedUse use{device_of(input)};
 
-                const Index_t nx{nb_pts[0]}, ny{nb_pts[1]};
-                const Index_t nz{dim == 3 ? nb_pts[2] : Index_t{1}};
+                // x, y, z are the axes of the loops below, x the contiguous
+                // one: the grid axes in reverse order
+                const Index_t nx{nb_pts[dim - 1]}, ny{nb_pts[dim - 2]};
+                const Index_t nz{dim == 3 ? nb_pts[0] : Index_t{1}};
                 const std::size_t size{
                     static_cast<std::size_t>(nx * ny * nz)};
                 Unmanaged<const T, MemorySpace> in{input.view().data(), size};
@@ -344,9 +347,12 @@ namespace muGrid {
                 const auto & right{collection.get_nb_ghosts_right()};
                 std::array<Index_t, 3> n{1, 1, 1}, lo{0, 0, 0}, hi{1, 1, 1};
                 for (Dim_t d{0}; d < dim; ++d) {
-                    n[d] = nb_pts[d];
-                    lo[d] = left[d];
-                    hi[d] = nb_pts[d] - right[d];
+                    // The loop axes are the grid axes in reverse order, so
+                    // that the first of them is the contiguous one
+                    const Dim_t loop_axis{dim - 1 - d};
+                    n[loop_axis] = nb_pts[d];
+                    lo[loop_axis] = left[d];
+                    hi[loop_axis] = nb_pts[d] - right[d];
                 }
                 const Index_t nb_pixels{n[0] * n[1] * n[2]};
                 // Value `dof` of pixel `p` sits in the block of its own

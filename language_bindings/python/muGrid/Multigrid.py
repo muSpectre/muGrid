@@ -2008,20 +2008,19 @@ def _invert_in_place(field):
 
 def _contiguous_view(field, dim):
     """The whole buffer of a device field (ghosts included) as a C-contiguous
-    array, or None if there is no such view (host fields keep the components
-    of a node together).
+    array, or None if there is no such view.
 
-    On a device muGrid stores a field component by component with the grid
-    points innermost, x fastest: reversing the spatial axes of ``field.sg``
-    gives a C-contiguous array ``[components..., sub-points, z, y, x]``.
-    Elementwise kernels on it run at memory bandwidth; use it for pointwise
-    operations whose result on the ghosts does not matter."""
+    muGrid stores a field component by component with the grid points
+    innermost and the last axis fastest, so ``field.sg`` is a C-contiguous
+    array ``[components..., sub-points, *grid]`` unless the collection was
+    given pixel strides of its own. Elementwise kernels on it run at memory
+    bandwidth; use it for pointwise operations whose result on the ghosts
+    does not matter."""
+    del dim  # the view is contiguous as it is
     values = field.sg
     if _array_module(field) is np:
         return None
-    lead = values.ndim - dim
-    view = values.transpose(*range(lead), *reversed(range(lead, values.ndim)))
-    return view if view.flags.c_contiguous else None
+    return values if values.flags.c_contiguous else None
 
 
 def _copy_cast(source, target):

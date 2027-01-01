@@ -120,7 +120,7 @@ Fields are stored as a structure of arrays in every memory space: each entry
 (one component on one sub-point) is a block of all buffer pixels, the blocks
 follow each other with the sub-points fastest and the component indices after
 them (last index fastest), and the pixels of a block are ordered with their
-first index fastest. `Field::get_strides(IterUnit)` gives the strides of the
+last index fastest, so that the buffer is one C-ordered array. `Field::get_strides(IterUnit)` gives the strides of the
 (components, sub-point, pixels) axes, and the value of flattened component
 `c` on sub-point `s` of buffer pixel `p` is
 

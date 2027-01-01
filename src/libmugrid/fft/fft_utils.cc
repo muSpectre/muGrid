@@ -162,7 +162,7 @@ void select_process_grid(int num_ranks, const DynGridIndex & nb_grid_pts, int & 
       throw RuntimeError(
           "slab decomposition requires the number of MPI ranks (" +
           std::to_string(num_ranks) +
-          ") to not exceed the last grid dimension Nz (" +
+          ") to not exceed the first grid dimension (" +
           std::to_string(Nz) + ")");
     }
     p1 = num_ranks;

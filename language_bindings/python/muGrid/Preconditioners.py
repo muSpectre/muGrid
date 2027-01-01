@@ -925,7 +925,7 @@ class AnalyticReferencePreconditioner(Preconditioner):
     ValueError
         If `dtype` is not float32/float64, the stencil shape is not
         ``(3,) * dim + (dim, dim)`` with dim 2 or 3, or the Fourier work
-        field is not laid out axis-0-fastest.
+        field is not laid out with the last axis fastest.
     RuntimeError
         If the fields live on a device but this build has no device kernel.
     """
@@ -959,14 +959,22 @@ class AnalyticReferencePreconditioner(Preconditioner):
         # there the low-frequency phase sum cancels to O(S q^2) and loses the
         # long-wavelength modes this preconditioner exists for (relative error
         # ~ eps * N^2).
-        self._stencil = np.ascontiguousarray(stencil.ravel(), dtype=np.float64)
+        #
+        # The kernel decomposes the flat mode index with its first axis
+        # fastest, and the buffer has the last Fourier axis fastest: the
+        # kernel's axes are the grid axes in reverse order. It is handed the
+        # stencil, the frequency tables and the shape in its own order; the
+        # two component indices of the stencil are not touched.
+        kernel_axes = tuple(range(dim - 1, -1, -1)) + (dim, dim + 1)
+        self._stencil = np.ascontiguousarray(
+            stencil.transpose(kernel_axes).ravel(), dtype=np.float64)
 
         self._fourier_shape = tuple(engine.nb_fourier_subdomain_grid_pts)
         # One frequency table per axis rather than one frequency per mode: the
         # per-mode form would be 809 MB at 512³ in single precision, which is
         # most of what not storing the symbol saves. Read off the engine's own
-        # meshgrid so the convention cannot drift -- muGrid makes axis 0 the
-        # half-complex one, unlike numpy.fft.rfftn. Double, like the stencil;
+        # meshgrid so the convention cannot drift -- the last axis is the
+        # half-complex one, as in numpy.fft.rfftn. Double, like the stencil;
         # the device kernel reads these through raw addresses, so the dtype
         # is load-bearing.
         #
@@ -986,6 +994,10 @@ class AnalyticReferencePreconditioner(Preconditioner):
             index[d] = slice(None)
             self._q.append(
                 np.ascontiguousarray(q[d][tuple(index)], dtype=np.float64))
+
+        # In the order of the kernel's axes (see the stencil above)
+        self._kernel_q = self._q[::-1]
+        self._kernel_shape = list(self._fourier_shape)[::-1]
 
         self._work = engine.fourier_space_field(
             f"{name}-work", components=(dim,), dtype=complex_dtype)
@@ -1007,27 +1019,27 @@ class AnalyticReferencePreconditioner(Preconditioner):
                 raise RuntimeError(
                     "the work field lives on a device but this muGrid build "
                     "has no device kernel for the evaluated symbol")
-            self._q_device = [cupy.asarray(qd) for qd in self._q]
+            self._q_device = [cupy.asarray(qd) for qd in self._kernel_q]
             self._q_ptrs = [qd.data.ptr for qd in self._q_device]
         else:
             self._kernel = getattr(linalg, f"apply_green_symbol_{dim}d{suffix}")
 
-        # Element strides of the component and first Fourier axes, read off
+        # Element strides of the component and last Fourier axes, read off
         # the view rather than assumed. The buffer is a structure of arrays
-        # (strides nb_modes and 1) and must have the Fourier axes
-        # Fortran-ordered, axis 0 fastest, which is how the kernel decomposes
-        # the flat mode index.
+        # (strides nb_modes and 1) and must have the Fourier axes C-ordered,
+        # the last axis fastest: the kernel's first axis, along which it
+        # decomposes the flat mode index.
         itemsize = sample.dtype.itemsize
         shape, strides = sample.shape, sample.strides
         if shape[1] != 1:
             raise ValueError(
                 f"expected one sub-point per Fourier mode, got {shape[1]}")
         self._stride_component = strides[0] // itemsize
-        self._stride_mode = strides[2] // itemsize
+        self._stride_mode = strides[-1] // itemsize
         for d in range(dim - 1):
-            if self._nb_modes and strides[3 + d] != strides[2 + d] * shape[2 + d]:
+            if self._nb_modes and strides[2 + d] != strides[3 + d] * shape[3 + d]:
                 raise ValueError(
-                    f"Fourier work field is not axis-0-fastest over its "
+                    f"Fourier work field is not last-axis-fastest over its "
                     f"modes: shape {shape}, strides {strides}")
 
     def _timed(self, label):
@@ -1054,23 +1066,22 @@ class AnalyticReferencePreconditioner(Preconditioner):
                 with cupy.cuda.Device(work.device.id):
                     self._kernel(work.data.ptr, self._stride_component,
                                  self._stride_mode, self._stencil,
-                                 self._q_ptrs, list(self._fourier_shape),
+                                 self._q_ptrs, self._kernel_shape,
                                  self._normalisation)
             else:
                 # The buffer holds one block of modes per component, each
-                # with Fourier axis 0 fastest. With the Fourier axes reversed
-                # the view is C-ordered, so its reshape is a contiguous
-                # *view* in exactly the layout the kernel indexes. Nothing is
-                # copied and the kernel writes back through it.
+                # with the last Fourier axis fastest and no ghosts: the view
+                # is C-ordered, so its reshape is a contiguous *view* in
+                # exactly the layout the kernel indexes. Nothing is copied
+                # and the kernel writes back through it.
                 work = np.asarray(self._work.s)
-                flat = work.transpose(
-                    (0, 1) + tuple(range(work.ndim - 1, 1, -1))).reshape(-1)
+                flat = work.reshape(-1)
                 # A copy here would take the result and leave the field
                 # unchanged without an error.
                 assert np.shares_memory(flat, work)
                 self._kernel(flat, self._stride_component, self._stride_mode,
-                             self._stencil, self._q,
-                             list(self._fourier_shape), self._normalisation)
+                             self._stencil, self._kernel_q,
+                             self._kernel_shape, self._normalisation)
         with self._timed("ifft"):
             engine.ifft(self._work, z)
         return z
@@ -1767,8 +1778,8 @@ class MultigridReferencePreconditioner(Preconditioner):
     that trades the fine-grid FFT for a V-cycle. The motivation is parallel
     scaling: an FFT-based apply costs two all-to-all transposes per transform
     (four per apply), each a full barrier across all ranks, and it forces the
-    solver onto the FFT engine's slab decomposition, ``[1, 1, P]``, in which
-    only the last axis is ever distributed -- so every rank holds the full
+    solver onto the FFT engine's slab decomposition, ``[P, 1, 1]``, in which
+    only the first axis is ever distributed -- so every rank holds the full
     extent of the other two, and no run can use more ranks than the grid has
     planes. A V-cycle needs only nearest-neighbour halo exchange at every level
     plus one small collective at the bottom, and it leaves the solver free to
@@ -2228,21 +2239,21 @@ def _z_coupling_blocks(dim, grid_spacing, element, lambda_ref, mu_ref,
     operator along the distributed axis is
     ``(T v)[k] = A[0] v[k+1] + A[1] v[k] + A[2] v[k-1]``.
 
-    The modes are laid out in *memory* order: the rank-local axes reversed,
-    ``(..., y, x)``, with the first of them, ``x``, the real (halved)
-    transform -- ``numpy.fft.rfftn`` over the reversed axes. ``x`` varies
-    fastest in both of muGrid's storage orders, so this is the order in which
-    the field already lies, and transforming in it needs no transposition of
-    the spatial axes (see `HybridFourierTridiagonalPreconditioner._layout`).
+    The distributed axis is the first grid axis, the rank-local ones the
+    others, in grid order, which is the order they lie in memory: the modes
+    are those of ``numpy.fft.rfftn`` over the local axes, with the last of
+    them, the fastest in memory, the real (halved) transform. Transforming in
+    this order needs no transposition of the spatial axes (see
+    `HybridFourierTridiagonalPreconditioner._layout`).
     """
     # The stencil probe is a tiny host computation whatever the target is; only
     # the per-mode blocks are big enough to want to live on the device.
     S = reference_stencil(dim, grid_spacing, element, lambda_ref, mu_ref)
     qs = [2 * xp.pi * xp.fft.fftfreq(n) for n in local_shape]
-    qs[0] = 2 * xp.pi * xp.fft.rfftfreq(local_shape[0])
-    # Grids indexed (..., y, x), handed over in axis order (x, y, ...).
-    grids = xp.meshgrid(*reversed(qs), indexing="ij")[::-1]
-    return stencil_symbol(S, grids, offset_axis=dim - 1, cdtype=cdtype, xp=xp,
+    qs[-1] = 2 * xp.pi * xp.fft.rfftfreq(local_shape[-1])
+    # One grid per local axis, indexed by the modes of all of them
+    grids = xp.meshgrid(*qs, indexing="ij")
+    return stencil_symbol(S, grids, offset_axis=0, cdtype=cdtype, xp=xp,
                           angular=True)
 
 
@@ -2262,12 +2273,12 @@ def stencil_symbol(S, q, offset_axis=None, cdtype=complex, xp=np,
     243 numbers in 3D and determines the symbol everywhere.
 
     The caller supplies the frequencies, because the two users of this
-    function do not share a convention: muGrid's FFT engine makes **axis 0**
-    the half-complex one (``engine.fftfreq``), while the hybrid preconditioner
-    transforms its rank-local axes in memory order with ``numpy.fft.rfftn``
-    semantics, which halve the **last** of them -- the fastest-varying axis,
-    ``x`` (see :func:`_z_coupling_blocks`). Owning the phase algebra here and
-    the convention at the call site keeps both honest.
+    function do not transform the same axes: muGrid's FFT engine transforms
+    all of them (``engine.fftfreq``), while the hybrid preconditioner
+    transforms its rank-local axes only and leaves the distributed first axis
+    as an offset (see :func:`_z_coupling_blocks`). Both halve the last axis,
+    as ``numpy.fft.rfftn`` does. Owning the phase algebra here and the axes
+    at the call site keeps both honest.
 
     Parameters
     ----------
@@ -2370,7 +2381,7 @@ class HybridFourierTridiagonalPreconditioner(Preconditioner):
     per mode in each direction per exchange -- against an all-to-all of the
     entire field.
 
-    In formulas: let ``z`` be the last axis (distributed over ``P`` ranks,
+    In formulas: let ``z`` be the first axis (distributed over ``P`` ranks,
     ``N_z`` planes, ``n_z = N_z / P`` per rank) and ``q`` the frequencies of
     the other, rank-local axes. After the real FFT over those axes, the
     reference operator for each ``q`` is the periodic block-tridiagonal
@@ -2498,31 +2509,33 @@ class HybridFourierTridiagonalPreconditioner(Preconditioner):
         dim = len(tuple(decomposition.nb_domain_grid_pts))
         self.dim = dim
         subdivisions = tuple(int(x) for x in decomposition.nb_subdivisions)
-        if subdivisions[:-1] != (1,) * (dim - 1):
+        if subdivisions[1:] != (1,) * (dim - 1):
             raise ValueError(
                 "the hybrid preconditioner needs a slab decomposition -- one "
-                "subdivision in every axis but the last -- but got "
+                "subdivision in every axis but the first -- but got "
                 f"{list(subdivisions)}. That is the split muGrid.FFTEngine "
                 "chooses; build the solver's CartesianDecomposition with "
-                f"nb_subdivisions={[1] * (dim - 1) + [comm.size]}.")
+                f"nb_subdivisions={[comm.size] + [1] * (dim - 1)}.")
 
+        # ``z`` is the distributed axis throughout: the first grid axis, the
+        # slowest in memory, along which a rank's planes are contiguous
         self.decomposition = decomposition
-        self.nb_ranks = subdivisions[-1]
+        self.nb_ranks = subdivisions[0]
         self.rank = comm.rank
         interior = tuple(int(x) for x in decomposition.nb_subdomain_grid_pts)
-        self.local_shape = interior[:-1]
-        self.nz_local = interior[-1]
+        self.local_shape = interior[1:]
+        self.nz_local = interior[0]
         self._cdtype = (np.complex64 if np.dtype(dtype) == np.dtype(np.float32)
                         else np.complex128)
 
-        nz_global = tuple(decomposition.nb_domain_grid_pts)[-1]
+        nz_global = tuple(decomposition.nb_domain_grid_pts)[0]
         if nz_global % self.nb_ranks:
             raise ValueError(
                 f"the distributed axis ({nz_global} points) must divide evenly "
                 f"among {self.nb_ranks} ranks: the interface exchange and the "
                 "zero-mode gather both assume every rank holds the same number "
                 "of planes.")
-        if int(decomposition.subdomain_locations[-1]) != self.rank * self.nz_local:
+        if int(decomposition.subdomain_locations[0]) != self.rank * self.nz_local:
             raise ValueError(
                 "ranks are not laid out in order along the distributed axis, "
                 "which the zero-mode gather assumes.")
@@ -2530,7 +2543,7 @@ class HybridFourierTridiagonalPreconditioner(Preconditioner):
             raise ValueError(
                 "each rank needs at least two planes of the distributed axis, "
                 f"but rank {comm.rank} has {self.nz_local}. The slab caps at "
-                f"{tuple(decomposition.nb_domain_grid_pts)[-1] // 2} ranks.")
+                f"{tuple(decomposition.nb_domain_grid_pts)[0] // 2} ranks.")
 
         self.A = _z_coupling_blocks(dim, grid_spacing, element, lambda_ref,
                                     mu_ref, self.local_shape, self._cdtype, xp)
@@ -3357,33 +3370,24 @@ class HybridFourierTridiagonalPreconditioner(Preconditioner):
             self._apply(r, z)
 
     def _layout(self, field):
-        """How to lay a ``(dim, *local, nz)`` field view out for the transforms.
+        """How to lay a ``(dim, nz, *local)`` field view out for the transforms.
 
         Returns ``(perm, axes, components_first)``: ``field.transpose(perm)``
-        orders the axes as they lie in memory but with the distributed one
-        first, ``axes`` are the rank-local axes in that order (to transform,
-        the last of them ``x``, halved), and ``components_first`` says whether
-        the components sit *before* the local axes in it.
+        has the distributed axis first, ``axes`` are the rank-local axes in
+        it (to transform, the last of them halved), and ``components_first``
+        says whether the components sit *before* the local axes in it.
 
-        muGrid stores fields component-fastest on the host (``(nz, ..., y, x,
-        dim)`` in memory) and component-slowest on a device (``(dim, nz, ...,
-        y, x)``); either way ``x`` varies fastest of the spatial axes.
-        Transforming in the logical ``(x, y)`` order instead runs over axes
-        that are neither trailing nor contiguous, which no single batched plan
-        describes (measured on MI300A at 256^3: twice the cost of the reference
-        preconditioner's full 3D transform). Following memory order, the copy
-        into the transform buffer moves at most whole planes (the device
-        layout's component and ``z`` blocks change places), and on the host
-        nothing at all but the ghost layers it drops.
+        muGrid stores a field component by component, each with the grid
+        axes in order and the last fastest. Transforming the local axes in
+        that order is one batched plan over trailing, contiguous axes; the
+        copy into the transform buffer moves whole planes only (the
+        component and ``z`` blocks change places) and drops the ghost
+        layers.
         """
+        del field  # one layout for host and device fields
         dim = self.dim
-        local_reversed = tuple(range(dim - 1, 0, -1))
-        if field.strides[0] <= field.strides[1]:
-            # host: (nz, ..., y, x, dim); the result is already z-major
-            return ((dim,) + local_reversed + (0,),
-                    tuple(range(1, dim)), False)
-        # device: (nz, dim, ..., y, x)
-        return (dim, 0) + local_reversed, tuple(range(2, dim + 1)), True
+        # (nz, dim, *local)
+        return (1, 0) + tuple(range(2, dim + 1)), tuple(range(2, dim + 1)), True
 
     def _apply(self, r, z):
         xp = self._xp
@@ -3448,14 +3452,9 @@ class HybridFourierTridiagonalPreconditioner(Preconditioner):
             # again follows memory order on both sides of the assignment.
             if components_first:
                 sol = xp.ascontiguousarray(xp.moveaxis(sol, -1, 1))
-            out = xp.fft.irfftn(sol, axes=axes,
-                                s=tuple(reversed(self.local_shape)))
+            out = xp.fft.irfftn(sol, axes=axes, s=self.local_shape)
             # irfftn already returns a real array, so no xp.real() copy is
             # needed; the assignment does any cast. It goes through z's view
-            # in the same memory order as `out`: an elementwise copy walks its
-            # output in logical order, and z's logical order (dim, x, y, z) is
-            # the opposite of its memory order, so `z.p[...] = out.transpose()`
-            # would put neighbouring threads far apart on both sides (measured:
-            # 8 ms per apply at 256^3 on MI300A, three times the inverse FFT
-            # itself).
+            # permuted like `out`, so that the elementwise copy walks both
+            # sides plane by plane.
             xp.asarray(z.p).transpose(perm)[...] = out

@@ -299,8 +299,10 @@ namespace muGrid {
                         op + " requires at least 1 ghost cell on each side of "
                              "every axis"};
                 }
-                nb_with_ghosts[d] = with_ghosts[d];
-                interior[d] = with_ghosts[d] - 2;
+                // Handed out per axis of the kernels: the grid axes in
+                // reverse order, so that their x is the contiguous last one
+                nb_with_ghosts[Dim - 1 - d] = with_ghosts[d];
+                interior[Dim - 1 - d] = with_ghosts[d] - 2;
             }
             auto check_components = [&op](const TypedFieldBase<T, Space> & f,
                                           const std::string & what) {
@@ -331,7 +333,8 @@ namespace muGrid {
          *        field.
          *
          * Fields are stored as a structure of arrays in every memory space:
-         * spatial stride 1 along the first axis, one component a whole
+         * spatial stride 1 along the first axis of the kernels (the last
+         * grid axis; `nb_with_ghosts` is per kernel axis), one component a whole
          * (ghosted) grid apart, which is what makes a warp's access to one
          * component contiguous on a device.
          */

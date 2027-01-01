@@ -60,15 +60,18 @@ class FFTUtilsTest(unittest.TestCase):
     def test_get_hermitian_grid_pts_2d(self):
         """Test hermitian grid dimensions for 2D."""
         fourier = muGrid.get_hermitian_grid_pts([8, 10])
-        self.assertEqual(fourier[0], 5)  # 8/2 + 1
-        self.assertEqual(fourier[1], 10)
+        self.assertEqual(fourier[0], 8)
+        self.assertEqual(fourier[1], 6)  # 10/2 + 1
+        # Another axis on request
+        self.assertEqual(
+            tuple(muGrid.get_hermitian_grid_pts([8, 10], 0)), (5, 10))
 
     def test_get_hermitian_grid_pts_3d(self):
         """Test hermitian grid dimensions for 3D."""
         fourier = muGrid.get_hermitian_grid_pts([8, 10, 12])
-        self.assertEqual(fourier[0], 5)  # 8/2 + 1
+        self.assertEqual(fourier[0], 8)
         self.assertEqual(fourier[1], 10)
-        self.assertEqual(fourier[2], 12)
+        self.assertEqual(fourier[2], 7)  # 12/2 + 1
 
     def test_fft_normalization(self):
         """Test FFT normalization factor."""
@@ -91,8 +94,9 @@ class FFTEngineCreationTest(unittest.TestCase):
         self.assertEqual(engine.nb_domain_grid_pts[1], 20)
 
         # Check Fourier space dimensions (r2c transform)
-        self.assertEqual(engine.nb_fourier_grid_pts[0], 9)  # 16/2 + 1
-        self.assertEqual(engine.nb_fourier_grid_pts[1], 20)
+        # The last axis is the half-complex one, as in numpy.fft.rfftn
+        self.assertEqual(engine.nb_fourier_grid_pts[0], 16)
+        self.assertEqual(engine.nb_fourier_grid_pts[1], 11)  # 20/2 + 1
 
     def test_create_3d_engine(self):
         """Test creating a 3D FFT engine."""
@@ -102,9 +106,9 @@ class FFTEngineCreationTest(unittest.TestCase):
         self.assertEqual(engine.nb_domain_grid_pts[1], 10)
         self.assertEqual(engine.nb_domain_grid_pts[2], 12)
 
-        self.assertEqual(engine.nb_fourier_grid_pts[0], 5)  # 8/2 + 1
+        self.assertEqual(engine.nb_fourier_grid_pts[0], 8)
         self.assertEqual(engine.nb_fourier_grid_pts[1], 10)
-        self.assertEqual(engine.nb_fourier_grid_pts[2], 12)
+        self.assertEqual(engine.nb_fourier_grid_pts[2], 7)  # 12/2 + 1
 
     def test_normalization(self):
         """Test normalization factor."""
@@ -220,8 +224,8 @@ class FFTFieldTest(unittest.TestCase):
         """Test creating Fourier-space field."""
         field = self.engine_2d.fourier_space_field("test_fourier")
         self.assertEqual(field.name, "test_fourier")
-        # Scalar fields have shape (sub_pts, spatial) = (1, nx_fourier, ny)
-        self.assertEqual(field.s.shape, (1, 9, 20))  # Half-complex
+        # Scalar fields have shape (sub_pts, spatial) = (1, nx, ny_fourier)
+        self.assertEqual(field.s.shape, (1, 16, 11))  # Half-complex
 
     def test_field_data_types(self):
         """Test field data types."""
@@ -248,7 +252,7 @@ class FFTFieldTest(unittest.TestCase):
 
         # Scalar fields have shape (sub_pts, nx, ny, nz)
         self.assertEqual(real_field.s.shape, (1, 8, 10, 12))
-        self.assertEqual(fourier_field.s.shape, (1, 5, 10, 12))
+        self.assertEqual(fourier_field.s.shape, (1, 8, 10, 7))
 
     def test_field_write_access(self):
         """Test that field data can be written."""
@@ -580,8 +584,10 @@ class FFTFrequencyTest(unittest.TestCase):
         freq_ref = np.array(
             np.meshgrid(*(np.fft.fftfreq(n) for n in nb_grid_pts), indexing="ij")
         )
-        # Slice for half-complex (r2c) transform
-        freq_ref = freq_ref[:, : nx // 2 + 1, :]
+        # Slice for half-complex (r2c) transform along the last axis
+        freq_ref = freq_ref[:, :, : ny // 2 + 1]
+        # rfftfreq: the Nyquist mode of an even axis is +0.5
+        freq_ref[1] = np.abs(freq_ref[1])
 
         assert_allclose(engine.fftfreq, freq_ref)
 
@@ -598,7 +604,8 @@ class FFTFrequencyTest(unittest.TestCase):
                 indexing="ij",
             )
         )
-        freq_ref = freq_ref[:, : nx // 2 + 1, :]
+        freq_ref = freq_ref[:, :, : ny // 2 + 1]
+        freq_ref[1] = np.abs(freq_ref[1])
 
         assert_allclose(engine.ifftfreq, freq_ref)
 
@@ -608,11 +615,11 @@ class FFTFrequencyTest(unittest.TestCase):
         nx, ny, nz = nb_grid_pts
         engine = muGrid.FFTEngine(nb_grid_pts)
 
-        # Build reference from numpy: rfftfreq on the half-complex axis 0
+        # Build reference from numpy: rfftfreq on the half-complex last axis
         # (an even Nyquist mode is +0.5), fftfreq on the others
         freq_ref = np.array(
-            np.meshgrid(np.fft.rfftfreq(nx), np.fft.fftfreq(ny),
-                        np.fft.fftfreq(nz), indexing="ij")
+            np.meshgrid(np.fft.fftfreq(nx), np.fft.fftfreq(ny),
+                        np.fft.rfftfreq(nz), indexing="ij")
         )
 
         assert_allclose(engine.fftfreq, freq_ref)
@@ -658,17 +665,17 @@ class FFTFrequencyTest(unittest.TestCase):
                         err_msg="y-coords broken (last column likely uninitialized)")
 
         # --- coordsg (with ghosts) ---
-        # The engine pads the ghost buffers in x so that GPU FFT base
-        # pointers stay 16-byte aligned: the left ghost count and the
-        # x-storage width must be even. Requested ghosts (1, 1) in x thus
-        # become (2, 2): shape [2, nx+4, ny+2].
+        # The engine pads the ghost buffers along the last axis so that GPU
+        # FFT base pointers stay 16-byte aligned: the left ghost count and
+        # the storage width of that axis must be even. Requested ghosts
+        # (1, 1) along it thus become (2, 2): shape [2, nx+2, ny+4].
         coordsg = engine.coordsg
-        assert_array_equal(coordsg.shape, [2, nx + 4, ny + 2])
+        assert_array_equal(coordsg.shape, [2, nx + 2, ny + 4])
 
         # Ghost indices wrap around periodically.
         # Axis-0 ghost positions: -1 → (nx-1)/nx, 0..nx-1 → i/nx, nx → 0
-        x_ghost_indices = np.array([-2, -1] + list(range(nx)) + [nx, nx + 1])
-        y_ghost_indices = np.array([-1] + list(range(ny)) + [ny])
+        x_ghost_indices = np.array([-1] + list(range(nx)) + [nx])
+        y_ghost_indices = np.array([-2, -1] + list(range(ny)) + [ny, ny + 1])
         xgref, ygref = np.meshgrid(
             x_ghost_indices % nx / nx,
             y_ghost_indices % ny / ny,
@@ -850,27 +857,28 @@ class TestFFTGhostAlignment:
         assert_allclose(result, original, atol=1e-14)
 
     def test_engine_layout_is_padded(self, device):
-        """The padding invariant itself: the storage row width in x (incl.
-        ghosts) and the left ghost count of an engine's real-space fields
-        must be even so that GPU FFT base pointers stay 16-byte aligned.
+        """The padding invariant itself: the storage row width along the
+        last axis (incl. ghosts) and the left ghost count of an engine's
+        real-space fields must be even so that GPU FFT base pointers stay
+        16-byte aligned.
         Host engines are padded identically so host/device engine twins
         keep identical buffer layouts (e.g. for deep_copy)."""
         skip_if_gpu_unavailable(device)
 
         engine = muGrid.FFTEngine(
-            [7, 9, 11],
-            nb_ghosts_left=(1, 0, 0),
+            [11, 9, 7],
+            nb_ghosts_left=(0, 0, 1),
             nb_ghosts_right=(0, 0, 0),
             device=_get_device_string(device),
         )
         real_field = engine.real_space_field("real")
-        # Scalar fields have no leading component axis; x is axis 0
-        storage_x = real_field.pg.shape[0]
-        interior_x = real_field.p.shape[0]
+        # Scalar fields have no leading component axis
+        storage = real_field.pg.shape[-1]
+        interior = real_field.p.shape[-1]
 
-        assert interior_x == 7
-        # gl0: 1 -> 2, then Sx = 2 + 7 + 0 -> padded right to 10
-        assert storage_x == 10
+        assert interior == 7
+        # left ghosts: 1 -> 2, then the row 2 + 7 + 0 -> padded right to 10
+        assert storage == 10
 
 
 class TestFFTSubPointFields:
@@ -894,9 +902,8 @@ class TestFFTSubPointFields:
 
     def fourier_reference(self, real_slice):
         """muGrid convention: transform over all axes, half-complex along
-        the (first) x axis."""
-        nx = real_slice.shape[0]
-        return np.fft.fftn(real_slice)[: nx // 2 + 1, ...]
+        the last axis, as numpy.fft.rfftn."""
+        return np.fft.rfftn(real_slice)
 
     @pytest.mark.parametrize("components", [(), (3,)])
     def test_forward_matches_numpy(self, components):
@@ -1139,12 +1146,12 @@ if __name__ == "__main__":
 
 
 def test_half_complex_axis_follows_rfftfreq():
-    """The half-complex axis 0 reports rfftfreq, so an even Nyquist mode is
-    +0.5 as in numpy and the C++ rfft_freq; it used to be folded to -0.5
+    """The half-complex last axis reports rfftfreq, so an even Nyquist mode
+    is +0.5 as in numpy and the C++ rfft_freq; it used to be folded to -0.5
     (audit finding F6). The other axes follow fftfreq."""
-    engine = muGrid.FFTEngine([8, 6])
+    engine = muGrid.FFTEngine([6, 8])
     qx, qy = engine.fftfreq
-    np.testing.assert_array_equal(qx[:, 0], np.fft.rfftfreq(8))
-    np.testing.assert_array_equal(qy[0, :], np.fft.fftfreq(6))
-    iqx, _ = engine.ifftfreq
-    np.testing.assert_array_equal(iqx[:, 0], np.arange(5))
+    np.testing.assert_array_equal(qx[:, 0], np.fft.fftfreq(6))
+    np.testing.assert_array_equal(qy[0, :], np.fft.rfftfreq(8))
+    _, iqy = engine.ifftfreq
+    np.testing.assert_array_equal(iqy[0, :], np.arange(5))

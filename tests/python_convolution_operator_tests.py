@@ -1109,9 +1109,9 @@ def test_several_components_on_host():
     np.testing.assert_allclose(quad.s, expected, rtol=1e-14, atol=1e-14)
 
 
-def test_rejects_row_major_pixel_storage():
-    """The stencil traversal hard-codes column-major (first index fastest)
-    pixel addressing; a collection with row-major pixel strides must be
+def test_rejects_column_major_pixel_storage():
+    """The stencil traversal hard-codes row-major (last index fastest)
+    pixel addressing; a collection with column-major pixel strides must be
     rejected instead of silently producing wrong results."""
     stencil = np.array([[[1.0, 0.0], [0.0, 1.0]]])
     conv_op = muGrid.GenericLinearOperator([0, 0], stencil)
@@ -1119,7 +1119,7 @@ def test_rejects_row_major_pixel_storage():
         [5, 4],
         [6, 5],
         [0, 0],
-        [5, 1],  # pixels: last index fastest
+        [1, 6],  # pixels: first index fastest
         {"quad": 1},
         [0, 0],
         [1, 1],

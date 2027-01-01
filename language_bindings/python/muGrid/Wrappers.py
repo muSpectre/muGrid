@@ -869,10 +869,10 @@ class CartesianDecomposition(FieldCollectionMixin):
 
     def begin_communicate_ghosts(self, field: Field) -> None:
         """
-        Start :meth:`communicate_ghosts` without waiting for the last axis.
+        Start :meth:`communicate_ghosts` without waiting for the first axis.
 
-        The ghosts along every axis but the last are filled on return; the
-        exchange along the last axis -- the one a slab decomposition
+        The ghosts along every axis but the first are filled on return; the
+        exchange along the first axis -- the one a slab decomposition
         distributes -- is left in flight, so work that reads none of its
         ghosts can overlap it. :meth:`end_communicate_ghosts` completes it;
         until then the field must not be written. Where there is nothing to
@@ -887,7 +887,7 @@ class CartesianDecomposition(FieldCollectionMixin):
 
     @property
     def overlaps_ghost_communication(self) -> bool:
-        """Whether :meth:`begin_communicate_ghosts` leaves the last axis's
+        """Whether :meth:`begin_communicate_ghosts` leaves the first axis's
         exchange in flight (False: it does the whole exchange itself)."""
         return self._cpp.overlaps_ghost_communication
 
@@ -933,16 +933,18 @@ class FFTEngine:
     The FFTEngine provides distributed real-to-complex FFTs on structured
     grids. Transforms are unnormalised; ``normalisation = 1/∏N_α`` restores
     the identity after ``ifft(fft(x))``. The Fourier grid is half-complex
-    along axis 0 (``N_0//2 + 1`` points). Under MPI a 2D grid is split along
-    its last axis; a 3D grid is split as a slab (last axis only) when the
-    number of ranks ``P ≤ N_z`` and as a pencil (two axes) otherwise, see
-    `decomposition`. The real-space collection doubles as a ghosted
+    along the last axis (``N//2 + 1`` points there), so a transform is
+    ``numpy.fft.rfftn`` of the field. Under MPI a 2D grid is split along
+    its first axis; a 3D grid is split as a slab (first axis only) when the
+    number of ranks ``P ≤ N_0`` and as a pencil (first two axes) otherwise,
+    see `decomposition`. In Fourier space the ranks share the last,
+    half-complex axis (and the second one of a pencil). The real-space collection doubles as a ghosted
     Cartesian decomposition for stencil operators.
 
     Parameters
     ----------
     nb_domain_grid_pts : Sequence[int]
-        Global grid dimensions [Nx, Ny] or [Nx, Ny, Nz].
+        Global grid dimensions [N0, N1] or [N0, N1, N2].
     communicator : Communicator, optional
         MPI communicator. Default is serial execution.
     nb_ghosts_left : Sequence[int], optional
@@ -968,14 +970,14 @@ class FFTEngine:
         of every dimension; a (left, right) pair gives explicit per-side
         counts.
     decomposition : {"auto", "slab", "pencil"}, optional
-        MPI process grid for 3D transforms. "slab" splits only the last axis
-        (requires ``P ≤ N_z``): the local (x, y) plane is transformed by one
-        batched N-D transform and only one transpose is needed. "pencil"
-        splits the last two axes over a near-square factorisation of ``P``
-        (preferring factors that divide the grid) and needs two transposes,
-        but admits more than ``N_z`` ranks.
-        "auto" (default) uses slab when ``P ≤ N_z``, else pencil. 2D grids
-        are always split along their last axis.
+        MPI process grid for 3D transforms. "slab" splits only the first
+        axis (requires ``P ≤ N_0``): the local plane of the last two axes is
+        transformed by one batched N-D transform and only one transpose is
+        needed. "pencil" splits the first two axes over a near-square
+        factorisation of ``P`` (preferring factors that divide the grid) and
+        needs two transposes, but admits more than ``N_0`` ranks.
+        "auto" (default) uses slab when ``P ≤ N_0``, else pencil. 2D grids
+        are always split along their first axis.
 
     Examples
     --------
@@ -1136,10 +1138,10 @@ class FFTEngine:
 
     def begin_communicate_ghosts(self, field: Field) -> None:
         """
-        Start :meth:`communicate_ghosts` without waiting for the last axis.
+        Start :meth:`communicate_ghosts` without waiting for the first axis.
 
-        The ghosts along every axis but the last are filled on return; the
-        exchange along the last axis -- the one a slab decomposition
+        The ghosts along every axis but the first are filled on return; the
+        exchange along the first axis -- the one a slab decomposition
         distributes -- is left in flight, so work that reads none of its
         ghosts can overlap it. :meth:`end_communicate_ghosts` completes it;
         until then the field must not be written. Where there is nothing to
@@ -1154,7 +1156,7 @@ class FFTEngine:
 
     @property
     def overlaps_ghost_communication(self) -> bool:
-        """Whether :meth:`begin_communicate_ghosts` leaves the last axis's
+        """Whether :meth:`begin_communicate_ghosts` leaves the first axis's
         exchange in flight (False: it does the whole exchange itself)."""
         return self._cpp.overlaps_ghost_communication
 
@@ -1872,13 +1874,13 @@ class IsotropicStiffnessOperator:
         plane_end: int = -1,
     ) -> None:
         """:meth:`apply` for the nodes in planes ``[plane_begin, plane_end)``
-        of the last axis only, counted within the computable region
+        of the first axis only, counted within the computable region
         (``plane_end=-1``: to its end); other nodes of `force` are left
         untouched.
 
         The stencil reads displacement planes ``plane_begin - 1`` to
         ``plane_end``, so a range that keeps off the first and the last
-        computable plane reads none of the last axis's ghosts. That is what
+        computable plane reads none of the first axis's ghosts. That is what
         lets it run while those ghosts are still being exchanged::
 
             decomposition.begin_communicate_ghosts(u)
