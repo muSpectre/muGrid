@@ -768,8 +768,11 @@ namespace {
         MPI_Init(nullptr, nullptr);
         int provided{0};
         MPI_Query_thread(&provided);
-        const bool threaded{kokkos::get_backend() != "Serial"};
+        // The host backend decides: a device backend does not compute on
+        // other threads of this process
+        const bool threaded{kokkos::get_host_backend() != "Serial"};
         std::cout << "lifecycle: backend " << kokkos::get_backend()
+                  << ", host backend " << kokkos::get_host_backend()
                   << ", MPI thread level " << provided << std::endl;
         try {
             kokkos::ensure_initialized();

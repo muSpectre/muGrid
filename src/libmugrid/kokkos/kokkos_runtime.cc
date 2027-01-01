@@ -36,6 +36,7 @@
 #include "mpi/mpi_environment.hh"
 
 #include <algorithm>
+#include <cstdlib>
 #include <mutex>
 #include <shared_mutex>
 #include <sstream>
@@ -199,6 +200,13 @@ namespace muGrid {
 #endif
             }
 
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+            //! `std::atexit` handler of a device build, see `start`
+            void teardown_before_device_runtime() {
+                Runtime::get().teardown("atexit");
+            }
+#endif
+
             /**
              * Starts Kokkos unless it runs. When it throws, `token` is the
              * teardown registration that the caller cancels, once it holds
@@ -296,6 +304,19 @@ namespace muGrid {
                 (void)device_id;
 #endif
                 Kokkos::initialize(settings);
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+                // 5. A program that just ends: the device runtime unloads
+                // itself in an exit handler of its own, registered when it
+                // was first used, and Kokkos cannot be finalised after
+                // that. Exit handlers run newest first, so one registered
+                // now, with the device runtime up, runs before it. (The
+                // Runtime's own handler is older and would come too late.)
+                static bool exit_handler_registered{false};
+                if (!exit_handler_registered) {
+                    exit_handler_registered = true;
+                    std::atexit(&teardown_before_device_runtime);
+                }
+#endif
             }
         }  // namespace
 
