@@ -167,6 +167,8 @@ if(MUGRID_ENABLE_MPI)
         "thread_level_too_low checked, failed=0")
     mugrid_add_lifecycle_test(thread_level_raised_too_late 1
         "thread_level_raised_too_late checked, failed=0")
+    mugrid_add_lifecycle_test(funneled_other_thread 1
+        "funneled_other_thread checked, failed=0")
 endif()
 
 # Kokkos inside muGrid (kokkos/kokkos_runtime.hh): started at its first use,

@@ -281,6 +281,8 @@ namespace muGrid {
 
         /* ---------------------------------------------------------------- */
         int get_concurrency() {
+            // Not finalised between the check and the query
+            std::lock_guard<std::mutex> lock{start_mutex()};
             if (!Kokkos::is_initialized()) {
                 throw RuntimeError("Kokkos is not running");
             }

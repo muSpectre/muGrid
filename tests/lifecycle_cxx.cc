@@ -341,6 +341,67 @@ namespace {
         }
         MPI_Finalize();
     }
+
+    /* ------------------------------------------------------------------ */
+    //! An MPI below 'serialized' takes calls only from the thread that
+    //! initialised it. The first use of muGrid with such an MPI from
+    //! another thread is refused instead of calling MPI there; afterwards
+    //! the first thread can still attach.
+    void funneled_other_thread() {
+        int provided{0};
+        MPI_Init_thread(nullptr, nullptr, MPI_THREAD_FUNNELED, &provided);
+        std::cout << "lifecycle: MPI thread level " << provided << std::endl;
+        const bool restricted{provided < MPI_THREAD_SERIALIZED};
+        std::string message{};
+        bool registered{false}, attached{false};
+        std::thread other{[&]() {
+            try {
+                const auto token{
+                    Runtime::get().on_teardown("other thread", []() {})};
+                registered = token != 0;
+                Runtime::get().cancel(token);
+            } catch (const muGrid::RuntimeError & error) {
+                message = error.what();
+            }
+            attached = Runtime::get().is_attached_to_mpi();
+        }};
+        other.join();
+        if (restricted) {
+            check(!registered && !attached, "not attached from there");
+            check(message.find("only the thread that initialised MPI") !=
+                      std::string::npos,
+                  "refused: " + message);
+#ifdef MUGRID_WITH_KOKKOS
+            // The first use of Kokkos registers with the runtime
+            message.clear();
+            std::thread kernel{[&]() {
+                try {
+                    const muGrid::kokkos::ScopedUse use{};
+                } catch (const muGrid::RuntimeError & error) {
+                    message = error.what();
+                }
+            }};
+            kernel.join();
+            check(message.find("only the thread that initialised MPI") !=
+                      std::string::npos,
+                  "Kokkos refused: " + message);
+            check(muGrid::kokkos::get_state() ==
+                      muGrid::kokkos::State::NotStarted,
+                  "Kokkos not started");
+#endif
+        } else {
+            check(registered && attached, "attached from any thread");
+        }
+        const auto token{Runtime::get().on_teardown("first thread", []() {})};
+        check(token != 0 && Runtime::get().is_attached_to_mpi(),
+              "attached from the first thread");
+#ifdef MUGRID_WITH_KOKKOS
+        muGrid::kokkos::ensure_initialized();
+        check(muGrid::kokkos::get_state() == muGrid::kokkos::State::Running,
+              "Kokkos started from the first thread");
+#endif
+        MPI_Finalize();
+    }
 #endif  // WITH_MPI
 
 }  // namespace
@@ -784,6 +845,8 @@ int main(int argc, char * argv[]) {
         thread_level_too_low();
     } else if (mode == "thread_level_raised_too_late") {
         thread_level_raised_too_late();
+    } else if (mode == "funneled_other_thread") {
+        funneled_other_thread();
 #endif  // WITH_MPI
     } else {
         std::cout << "lifecycle: unknown mode '" << mode << "'" << std::endl;
