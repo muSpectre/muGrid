@@ -528,6 +528,38 @@ namespace {
     }
 
     /* ------------------------------------------------------------------ */
+    //! A teardown on another thread waits for a kernel in flight, and a
+    //! kernel that comes afterwards is refused
+    void kokkos_teardown_waits_for_use() {
+        std::atexit(&report_kokkos_at_exit);
+        std::atomic<bool> in_use{false}, released{false};
+        std::thread kernel{[&]() {
+            const kokkos::ScopedUse use{};
+            in_use = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            check(kokkos::get_state() == kokkos::State::Running,
+                  "Kokkos is up for as long as it is in use");
+            released = true;
+        }};
+        while (!in_use) {
+            std::this_thread::yield();
+        }
+        Runtime::get().teardown();
+        check(released, "the teardown waited for the kernel");
+        check(kokkos::get_state() == kokkos::State::Finalized,
+              "finalised once the kernel was through");
+        kernel.join();
+        try {
+            const kokkos::ScopedUse use{};
+            check(false, "Kokkos in use after the teardown");
+        } catch (const muGrid::RuntimeError & error) {
+            check(std::string(error.what()).find("finalised") !=
+                      std::string::npos,
+                  "says that Kokkos is finalised");
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
     //! Not started into a runtime that is already torn down
     void kokkos_not_started_after_teardown() {
         Runtime::get().teardown();
@@ -636,6 +668,8 @@ int main(int argc, char * argv[]) {
         kokkos_started_by_first_use();
     } else if (mode == "kokkos_not_restarted") {
         kokkos_not_restarted();
+    } else if (mode == "kokkos_teardown_waits_for_use") {
+        kokkos_teardown_waits_for_use();
     } else if (mode == "kokkos_not_started_after_teardown") {
         kokkos_not_started_after_teardown();
     } else if (mode == "kokkos_refuses_second_copy") {

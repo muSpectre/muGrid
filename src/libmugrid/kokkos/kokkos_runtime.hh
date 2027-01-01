@@ -82,6 +82,23 @@ namespace muGrid {
          */
         void ensure_initialized(int device_id = -1);
 
+        /**
+         * Kokkos in use: started if need be (`ensure_initialized`) and not
+         * torn down while this object lives. Every kernel holds one from
+         * before it wraps memory in views until its last result is read:
+         * a teardown on another thread waits for it, and a kernel that
+         * comes after the teardown is refused instead of dispatched into
+         * a finalised Kokkos. Any number of kernels may hold one at a
+         * time.
+         */
+        class ScopedUse {
+           public:
+            explicit ScopedUse(int device_id = -1);
+            ~ScopedUse();
+            ScopedUse(const ScopedUse &) = delete;
+            ScopedUse & operator=(const ScopedUse &) = delete;
+        };
+
         //! Name of the default execution space ("Serial", "OpenMP", ...);
         //! empty without Kokkos
         std::string get_backend();
@@ -94,10 +111,11 @@ namespace muGrid {
         int get_concurrency();
 
         /**
-         * Paths of loaded libraries, other than muGrid itself, that
-         * export Kokkos: a second copy, whose start-up and teardown muGrid
-         * does not control. A copy with hidden symbols cannot be seen,
-         * and one loaded later is not.
+         * Paths of what is loaded in the process, other than muGrid
+         * itself, and exports Kokkos: a second copy, whose start-up and
+         * teardown muGrid does not control. Each copy is named once, by
+         * the library, or the program, that holds it. A copy with hidden
+         * symbols cannot be seen, and one loaded later is not.
          */
         std::vector<std::string> find_foreign_kokkos();
 

@@ -96,6 +96,11 @@ namespace muGrid {
                                        ": both fields must live on the "
                                        "same field collection");
                 }
+                if (input.data() == output.data()) {
+                    throw RuntimeError(
+                        std::string(name) +
+                        ": input and output must be different fields");
+                }
                 for (const Field * field : {
                          static_cast<const Field *>(&input),
                          static_cast<const Field *>(&output)}) {
@@ -122,7 +127,8 @@ namespace muGrid {
                     }
                 }
 
-                ensure_initialized();
+                // Kokkos is up from here to the end of the kernel
+                const ScopedUse use{};
 
                 const Index_t nx{nb_pts[0]}, ny{nb_pts[1]};
                 const Index_t nz{dim == 3 ? nb_pts[2] : Index_t{1}};
@@ -175,8 +181,8 @@ namespace muGrid {
             }
 
             template <typename T>
-            T vecdot_impl(const TypedFieldBase<T> & a,
-                          const TypedFieldBase<T> & b) {
+            Real vecdot_impl(const TypedFieldBase<T> & a,
+                             const TypedFieldBase<T> & b) {
                 const char * name{"muGrid::kokkos::vecdot"};
                 const auto & collection{dense_global_collection(a, name)};
                 if (&b.get_collection() != &a.get_collection()) {
@@ -197,7 +203,8 @@ namespace muGrid {
                                        " supports 1, 2 and 3 dimensions");
                 }
 
-                ensure_initialized();
+                // Kokkos is up from here to the end of the kernel
+                const ScopedUse use{};
 
                 const auto & nb_pts{
                     collection.get_nb_subdomain_grid_pts_with_ghosts()};
@@ -222,18 +229,20 @@ namespace muGrid {
                 Unmanaged<const T> vb{b.data(), size};
                 const Index_t nx{n[0]}, nxy{n[0] * n[1]};
 
-                T result{0};
+                // In double also for single precision, as linalg::vecdot
+                Real result{0};
                 Kokkos::parallel_reduce(
                     "muGrid::vecdot",
                     Kokkos::MDRangePolicy<Kokkos::Rank<3>>(
                         {lo[2], lo[1], lo[0]}, {hi[2], hi[1], hi[0]}),
                     KOKKOS_LAMBDA(const Index_t iz, const Index_t iy,
-                                  const Index_t ix, T & sum) {
+                                  const Index_t ix, Real & sum) {
                         const Index_t base{(ix + nx * iy + nxy * iz) *
                                            pixel_stride};
                         for (Index_t dof{0}; dof < nb_dof; ++dof) {
                             const Index_t i{base + dof * dof_stride};
-                            sum += va(i) * vb(i);
+                            sum += static_cast<Real>(va(i)) *
+                                   static_cast<Real>(vb(i));
                         }
                     },
                     result);
@@ -250,11 +259,11 @@ namespace muGrid {
             }
 
             template <typename T>
-            T vecdot_impl(const TypedFieldBase<T> & a,
-                          const TypedFieldBase<T> &) {
+            Real vecdot_impl(const TypedFieldBase<T> & a,
+                             const TypedFieldBase<T> &) {
                 dense_global_collection(a, "muGrid::kokkos::vecdot");
                 ensure_initialized();  // throws: built without Kokkos
-                return T{};
+                return Real{};
             }
 
 #endif  // MUGRID_WITH_KOKKOS
@@ -280,8 +289,8 @@ namespace muGrid {
             return vecdot_impl<Real>(a, b);
         }
 
-        Real32 vecdot(const TypedFieldBase<Real32> & a,
-                      const TypedFieldBase<Real32> & b) {
+        Real vecdot(const TypedFieldBase<Real32> & a,
+                    const TypedFieldBase<Real32> & b) {
             return vecdot_impl<Real32>(a, b);
         }
 

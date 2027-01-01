@@ -188,6 +188,8 @@ if(MUGRID_ENABLE_KOKKOS)
     endforeach()
     mugrid_add_lifecycle_test(kokkos_not_restarted 1
         "kokkos_not_restarted checked, failed=0.*at exit kokkos=finalized")
+    mugrid_add_lifecycle_test(kokkos_teardown_waits_for_use 1
+        "kokkos_teardown_waits_for_use checked, failed=0.*at exit kokkos=finalized")
     mugrid_add_lifecycle_test(kokkos_not_started_after_teardown 1
         "kokkos_not_started_after_teardown checked, failed=0")
     mugrid_add_lifecycle_test(kokkos_refuses_second_copy 1

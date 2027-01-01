@@ -54,7 +54,8 @@ namespace muGrid {
          * - 2 Dim input[i])` on every point that has all its neighbours in
          * the buffer, ghosts included. Both fields are scalar fields of one
          * global collection in 2 or 3 dimensions with the first axis
-         * fastest.
+         * fastest, and two different fields: a point's result would
+         * overwrite a value its neighbours still read.
          */
         void laplace(const TypedFieldBase<Real> & input,
                      TypedFieldBase<Real> & output, Real scale = 1,
@@ -66,12 +67,15 @@ namespace muGrid {
         /**
          * Sum of a[i] b[i] over the interior (ghosts excluded) of this
          * process and over all components and sub-points. The fields live
-         * on one global collection, in either host layout.
+         * on one global collection, in either host layout. Single
+         * precision is multiplied and summed in double and returned so,
+         * like linalg::vecdot: the sum of a large grid leaves the range of
+         * a float.
          */
         Real vecdot(const TypedFieldBase<Real> & a,
                     const TypedFieldBase<Real> & b);
-        Real32 vecdot(const TypedFieldBase<Real32> & a,
-                      const TypedFieldBase<Real32> & b);
+        Real vecdot(const TypedFieldBase<Real32> & a,
+                    const TypedFieldBase<Real32> & b);
 
     }  // namespace kokkos
 }  // namespace muGrid

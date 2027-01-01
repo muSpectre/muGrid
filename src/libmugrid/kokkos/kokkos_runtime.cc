@@ -35,7 +35,9 @@
 #include "core/runtime.hh"
 #include "mpi/mpi_environment.hh"
 
+#include <algorithm>
 #include <mutex>
+#include <shared_mutex>
 #include <sstream>
 
 #ifdef MUGRID_WITH_KOKKOS
@@ -63,6 +65,13 @@ namespace muGrid {
                 return *mutex;
             }
 
+            //! Held shared by every kernel in flight (ScopedUse) and
+            //! exclusively by the teardown while it finalises Kokkos
+            std::shared_mutex & use_mutex() {
+                static auto * mutex{new std::shared_mutex{}};  // leaked
+                return *mutex;
+            }
+
             //! `Kokkos::is_initialized()`: every copy of Kokkos that can
             //! be seen from outside exports it
             constexpr const char * KOKKOS_SYMBOL{"_ZN6Kokkos14is_initializedEv"};
@@ -74,28 +83,46 @@ namespace muGrid {
             }
 
 #if defined(__linux__) || defined(__APPLE__)
-            //! Whether the loaded library `path` exports Kokkos (its own
-            //! or that of a library it depends on)
-            bool exports_foreign_kokkos(const char * path) {
-                if (path == nullptr || path[0] == '\0') {
-                    return false;  // the program itself
-                }
-                void * handle{dlopen(path, RTLD_LAZY | RTLD_NOLOAD)};
+            /**
+             * Look for Kokkos in what is loaded under `path` (empty or
+             * null: the program itself) and note who holds it. A lookup in
+             * a library also searches what that library depends on, and
+             * one in the program searches everything loaded for all to
+             * see, so the holder is asked for by the address that was
+             * found; each copy is noted once.
+             */
+            void note_foreign_kokkos(const char * path,
+                                     std::vector<std::string> & found) {
+                const bool program{path == nullptr || path[0] == '\0'};
+                void * handle{dlopen(program ? nullptr : path,
+                                     RTLD_LAZY | RTLD_NOLOAD)};
                 if (handle == nullptr) {
-                    return false;
+                    return;
                 }
                 void * symbol{dlsym(handle, KOKKOS_SYMBOL)};
                 dlclose(handle);
-                return symbol != nullptr && symbol != own_symbol();
+                if (symbol == nullptr || symbol == own_symbol()) {
+                    return;
+                }
+                Dl_info holder{};
+                std::string name{program ? "the program itself" : path};
+                if (dladdr(symbol, &holder) != 0 &&
+                    holder.dli_fname != nullptr &&
+                    holder.dli_fname[0] != '\0') {
+                    name = holder.dli_fname;
+                }
+                if (std::find(found.begin(), found.end(), name) ==
+                    found.end()) {
+                    found.push_back(name);
+                }
             }
 #endif
 
 #if defined(__linux__)
             int collect_library(struct dl_phdr_info * info, size_t, void * data) {
-                auto & found{*static_cast<std::vector<std::string> *>(data)};
-                if (exports_foreign_kokkos(info->dlpi_name)) {
-                    found.emplace_back(info->dlpi_name);
-                }
+                note_foreign_kokkos(
+                    info->dlpi_name,
+                    *static_cast<std::vector<std::string> *>(data));
                 return 0;
             }
 #endif
@@ -121,10 +148,7 @@ namespace muGrid {
 #elif defined(__APPLE__)
             const auto nb_images{_dyld_image_count()};
             for (uint32_t image{0}; image < nb_images; ++image) {
-                const char * path{_dyld_get_image_name(image)};
-                if (exports_foreign_kokkos(path)) {
-                    found.emplace_back(path);
-                }
+                note_foreign_kokkos(_dyld_get_image_name(image), found);
             }
 #endif
             return found;
@@ -188,6 +212,9 @@ namespace muGrid {
             // so whatever is registered from now on is released before
             // Kokkos goes.
             const auto token{runtime.on_teardown("Kokkos", []() {
+                // Waits for the kernels in flight; those that come later
+                // find Kokkos finalised
+                std::unique_lock<std::shared_mutex> lock{use_mutex()};
                 Kokkos::fence("muGrid teardown");
                 Kokkos::finalize();
             })};
@@ -198,6 +225,19 @@ namespace muGrid {
                     "muGrid was torn down while Kokkos was starting");
             }
         }
+
+        /* ---------------------------------------------------------------- */
+        ScopedUse::ScopedUse(int device_id) {
+            use_mutex().lock_shared();
+            try {
+                ensure_initialized(device_id);
+            } catch (...) {
+                use_mutex().unlock_shared();
+                throw;
+            }
+        }
+
+        ScopedUse::~ScopedUse() { use_mutex().unlock_shared(); }
 
         /* ---------------------------------------------------------------- */
         std::string get_backend() {
@@ -233,6 +273,10 @@ namespace muGrid {
                 "muGrid was built without Kokkos (configure with "
                 "-DMUGRID_ENABLE_KOKKOS=ON)");
         }
+
+        ScopedUse::ScopedUse(int device_id) { ensure_initialized(device_id); }
+
+        ScopedUse::~ScopedUse() = default;
 
         std::string get_backend() { return ""; }
 

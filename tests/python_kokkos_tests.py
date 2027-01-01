@@ -123,6 +123,26 @@ def test_vecdot_gives_what_the_reduction_gives(nb_grid_pts, dof_order,
 
 
 @with_kokkos
+def test_single_precision_vecdot_is_summed_in_double():
+    """The square of a float32 value can leave the float32 range; the sum
+    is formed and returned in double, as by the hand-written reduction"""
+    collection = muGrid.GlobalFieldCollection(
+        [6, 4], nb_ghosts_left=[1, 1], nb_ghosts_right=[1, 1])
+    a = muGrid.wrap_field(collection._cpp.register_real32_field("a", 1))
+    a.s[...] = 1.0
+    a.s[0, 0, 2, 1] = 1e20
+    got = muGrid.kokkos.vecdot(a, a)
+    assert np.isfinite(got)
+    assert got == pytest.approx(1e40, rel=1e-6)
+    assert got == pytest.approx(float(linalg.vecdot(a, a)), rel=1e-12)
+    # ... and keeps what a float32 sum would lose next to the large term
+    small = muGrid.wrap_field(collection._cpp.register_real32_field("s", 1))
+    small.s[...] = 1.0
+    small.s[0, 0, 0, 0] = 3e4
+    assert muGrid.kokkos.vecdot(small, small) == 9e8 + 23
+
+
+@with_kokkos
 def test_vecdot_sums_over_the_ranks_like_the_reduction(comm):
     decomposition = _decomposition(comm, (6, 4))
     u = decomposition.real_field("u", (2,))
@@ -142,6 +162,9 @@ def test_kernels_check_their_fields(comm):
     other = _decomposition(comm, (6, 4)).real_field("other")
     with pytest.raises(RuntimeError, match="scalar field"):
         muGrid.kokkos.laplace(vector, scalar)
+    # In place, a point's result would overwrite what its neighbours read
+    with pytest.raises(RuntimeError, match="different fields"):
+        muGrid.kokkos.laplace(scalar, scalar)
     with pytest.raises(RuntimeError, match="same field collection"):
         muGrid.kokkos.laplace(scalar, other)
     with pytest.raises(RuntimeError, match="same field collection"):
