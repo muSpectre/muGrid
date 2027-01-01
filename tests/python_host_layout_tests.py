@@ -335,36 +335,40 @@ subprocess_ok = pytest.mark.skipif(
 
 
 @subprocess_ok
-@pytest.mark.parametrize("nb_grid_pts", ["12,12", "8,8,8"])
-def test_homogenization_gives_the_same_in_both_layouts(tmp_path, nb_grid_pts):
+@pytest.mark.parametrize("nb_grid_pts, options", [
+    ("12,12", ["-k", "fused", "-P", "none"]),
+    ("8,8,8", ["-k", "fused", "-P", "none"]),
+    # With the FFT engine as the decomposition
+    ("12,12", ["-k", "fused", "-P", "reference"]),
+    ("8,8,8", ["-k", "fused", "-P", "reference"]),
+    ("8,8,8", ["-k", "fused", "-P", "reference", "--precision", "single"]),
+    ("12,12", ["-k", "fused", "-P", "green-jacobi"]),
+    ("8,8,8", ["-k", "fused", "-P", "heterogeneous-multigrid"]),
+    ("64,64", ["-k", "fused", "-P", "multigrid"]),
+    # Gradient, stress and divergence as separate operators
+    ("12,12", ["-k", "generic", "-P", "none"]),
+    ("8,8,8", ["-k", "generic", "-P", "reference"])])
+def test_homogenization_gives_the_same_in_both_layouts(tmp_path, nb_grid_pts,
+                                                       options):
+    """The whole solve: operators, preconditioners, transforms, reductions"""
     pytest.importorskip("muTimer")
     results = {}
     for layout in LAYOUTS:
         out_path = str(tmp_path / f"{layout}.json")
         out = subprocess.run(
             [sys.executable, os.path.join(EXAMPLES, "homogenization.py"),
-             "-n", nb_grid_pts, "-d", "cpu", "-k", "fused", "-i", "500",
+             "-n", nb_grid_pts, "-d", "cpu", "-i", "600", *options,
              "--host-layout", layout, "--json-out", out_path],
             capture_output=True, text=True, timeout=600,
             env=dict(os.environ), cwd=str(tmp_path))
         assert out.returncode == 0, out.stderr[-2000:]
         with open(out_path) as fh:
             results[layout] = json.load(fh)
+        # What the example reports is how its fields are laid out
         assert results[layout]["config"]["host_layout"] == layout
         assert results[layout]["results"]["converged"]
     # Two solves to a tolerance, with reductions summed in another order
+    single = "single" in options
     np.testing.assert_allclose(results["soa"]["results"]["C_eff"],
                                results["aos"]["results"]["C_eff"],
-                               rtol=1e-5, atol=1e-7)
-
-
-@subprocess_ok
-def test_host_layout_needs_the_cartesian_decomposition(tmp_path):
-    pytest.importorskip("muTimer")
-    out = subprocess.run(
-        [sys.executable, os.path.join(EXAMPLES, "homogenization.py"),
-         "-n", "8,8", "-d", "cpu", "-P", "reference", "--host-layout", "soa"],
-        capture_output=True, text=True, timeout=600, env=dict(os.environ),
-        cwd=str(tmp_path))
-    assert out.returncode != 0
-    assert "--host-layout soa needs the Cartesian decomposition" in out.stderr
+                               rtol=1e-3 if single else 1e-5, atol=1e-7)

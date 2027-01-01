@@ -113,9 +113,10 @@ class FFTEngine : public FFTEngineBase {
             const DynGridIndex & nb_ghosts_right = DynGridIndex{},
             const SubPtMap_t & nb_sub_pts = {},
             Device device = memory_space_to_device<MemorySpace>(),
-            const std::string & decomposition = "auto")
+            const std::string & decomposition = "auto",
+            StorageOrder storage_order = StorageOrder::ArrayOfStructures)
       : Parent_t{nb_domain_grid_pts, comm, nb_ghosts_left, nb_ghosts_right,
-                 nb_sub_pts, device, decomposition},
+                 nb_sub_pts, device, decomposition, storage_order},
         backend{create_fft_backend<MemorySpace>()} {
     // Only a decomposed engine hands transform output to MPI, which is not
     // ordered against the FFT stream; see FFT1DBackend::set_nd_host_sync.

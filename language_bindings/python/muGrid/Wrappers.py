@@ -1010,6 +1010,10 @@ class FFTEngine:
         the operators report. An int n means n ghost layers on both sides
         of every dimension; a (left, right) pair gives explicit per-side
         counts.
+    storage_order : StorageOrder or str, optional
+        Where the components of a pixel sit in host memory: ``"aos"`` (next
+        to each other, the default) or ``"soa"`` (each component a block of
+        its own). Device memory is always structure of arrays.
     decomposition : {"auto", "slab", "pencil"}, optional
         MPI process grid for 3D transforms. "slab" splits only the last axis
         (requires ``P ≤ N_z``): the local (x, y) plane is transformed by one
@@ -1046,6 +1050,7 @@ class FFTEngine:
         device: Optional[Union[DeviceStr, "_muGrid.Device"]] = None,
         ghosts: Any = None,
         decomposition: str = "auto",
+        storage_order: Any = None,
     ) -> None:
         from .Parallel import Communicator as CommFactory
 
@@ -1103,6 +1108,7 @@ class FFTEngine:
                 list(nb_ghosts_right),
                 nb_sub_pts,
                 decomposition,
+                _parse_storage_order(storage_order),
             )
 
         # Keep the (wrapped) communicator: consumers such as the
