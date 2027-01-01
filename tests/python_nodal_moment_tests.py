@@ -250,7 +250,6 @@ class NodalMomentCheck(unittest.TestCase):
             fd = (total(up)[0] - total(dn)[0]) / (2 * eps)
             np.testing.assert_allclose(grad[:, flat], fd, rtol=1e-6, atol=1e-8)
 
-    @unittest.skipUnless(muGrid.has_gpu, "no GPU backend in this build")
     def test_refuses_first_axis_fastest_pixels(self):
         """A collection made with pixel strides of its own is not laid out
         as the kernels address it"""
@@ -269,6 +268,7 @@ class NodalMomentCheck(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "last index fastest"):
                 Op([1.0] * dim).compute(rho, mom, grd)
 
+    @unittest.skipUnless(muGrid.has_gpu, "no GPU backend in this build")
     def test_device_matches_host(self):
         """The device kernel must agree with the host kernel bit-for-bit up to
         round-off: they are the same arithmetic in a different traversal."""
