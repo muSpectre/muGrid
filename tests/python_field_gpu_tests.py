@@ -439,9 +439,8 @@ if __name__ == "__main__":
 @unittest.skipUnless(GPU_AVAILABLE, "GPU backend not available")
 class PixelLayoutPortabilityTests(unittest.TestCase):
     """The pixel layout (.p) folds sub-points into the last component axis.
-    Host and device fields have the same layout, so they agree wherever .p
-    is given; where the order of the fold changed with the host layout (see
-    Field._check_pixel_layout_is_portable) both refuse it."""
+    Host and device fields have the same layout, so they agree: the folded
+    axis runs sub-point fastest on both."""
 
     def _fields(self, components, nb_quad):
         out = []
@@ -460,15 +459,20 @@ class PixelLayoutPortabilityTests(unittest.TestCase):
         host, device = self._fields((2,), 3)
         np.testing.assert_array_equal(host.s, cp.asnumpy(device.s))
 
-    def test_pixel_layout_refused_where_the_order_changed(self):
+    def test_pixel_layout_counts_the_sub_points_fastest(self):
         host, device = self._fields((2,), 3)
-        for field in (host, device):
-            with self.assertRaises(ValueError):
-                field.p
-            with self.assertRaises(ValueError):
-                field.pg
+        np.testing.assert_array_equal(host.p, cp.asnumpy(device.p))
+        np.testing.assert_array_equal(host.pg, cp.asnumpy(device.pg))
+        for c in range(2):
+            for s in range(3):
+                np.testing.assert_array_equal(
+                    host.p[c * 3 + s], host.s[c, s])
+                np.testing.assert_array_equal(
+                    cp.asnumpy(device.p[c * 3 + s]),
+                    cp.asnumpy(device.s[c, s]))
 
-    def test_pixel_layout_agrees_where_orders_coincide(self):
-        for components, nb_quad in (((1,), 3), ((), 4), ((3,), 1)):
+    def test_pixel_layout_agrees_for_other_shapes(self):
+        for components, nb_quad in (((1,), 3), ((), 4), ((3,), 1),
+                                    ((2, 3), 2)):
             host, device = self._fields(components, nb_quad)
             np.testing.assert_array_equal(host.p, cp.asnumpy(device.p))

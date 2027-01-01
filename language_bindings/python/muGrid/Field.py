@@ -131,43 +131,18 @@ class Field:
         slices = self._make_slice(offsets, shape)
         return buf[slices]
 
-    def _check_pixel_layout_is_portable(self):
-        """Refuse the pixel layout where its order changed with the layout.
-
-        The pixel layout folds the sub-points into the last component axis.
-        Fields are stored as a structure of arrays, in which that axis runs
-        sub-point-fastest, ``j = c * S + s``. Host fields used to be arrays
-        of structures, in which it ran component-fastest, ``j = c + C * s``,
-        so ``.p[j]`` of the same data would now name a different (component,
-        sub-point) pair than it did, and code written for the old order
-        would read and write other entries without an error. A copy in the
-        old order is not an option: writes to ``.p`` would go into the copy
-        and be lost. The orders agree when the last component axis or the
-        sub-point count is 1, so only the other case is refused;
-        ``.s``/``.sg`` index components and sub-points separately.
-        """
-        components = tuple(self._cpp.components_shape)
-        if (self._cpp.nb_sub_pts > 1 and components
-                and components[-1] > 1):
-            raise ValueError(
-                f"The pixel layout (.p/.pg) of field '{self._cpp.name}' "
-                f"(components {components}, {self._cpp.nb_sub_pts} "
-                "sub-points) would merge components and sub-points in "
-                "another order than it did when host fields were arrays of "
-                "structures. Use .s/.sg, which index them separately.")
-
     def _pixel_view(self):
         """
         Pixel-layout view of the full buffer (components and sub-points
         merged into one axis).
 
-        Built from the C++ pixel shape and strides so it is always a
-        zero-copy view with the C++ Pixel element order. A plain
-        ``reshape`` cannot do this: merging the component and sub-point
-        axes of the buffer in C order would silently copy and permute
-        elements whenever both counts exceed one.
+        The merged axis runs sub-point fastest, ``j = c * S + s`` for the
+        last component index ``c`` and sub-point ``s`` of ``S``: that is the
+        order of the entries in memory, so the view is the ``.sg`` array
+        with two adjacent axes merged, never a copy. (Up to version 1.7
+        host fields ran component fastest, ``j = c + C * s``.) Built from
+        the C++ pixel shape and strides.
         """
-        self._check_pixel_layout_is_portable()
         buf = self._get_buffer()
         shape = tuple(self._cpp.shape_pg)
         strides = tuple(s * buf.itemsize for s in self._cpp.strides_p)
@@ -190,13 +165,8 @@ class Field:
         component axis (a scalar field has a leading ``nb_sub_pts`` axis if
         ``nb_sub_pts > 1`` and none otherwise).
 
-        Raises
-        ------
-        ValueError
-            In structure-of-arrays storage (device fields) when there are
-            several sub-points and the last component axis is longer than 1,
-            because the folded order then differs from the host's; use
-            :attr:`sg` instead.
+        The folded axis runs sub-point fastest: entry ``c * nb_sub_pts +
+        s`` is component ``c``, sub-point ``s``.
         """
         return self._pixel_view()
 
@@ -205,8 +175,8 @@ class Field:
         """
         Pixel layout array excluding ghost regions.
 
-        Shape: as :attr:`pg` without the ghost layers. Raises
-        :class:`ValueError` in the same case as :attr:`pg`.
+        Shape: as :attr:`pg` without the ghost layers; a strided view of
+        the same memory.
         """
         pixel_buf = self._pixel_view()
         offsets = self._cpp.offsets_p

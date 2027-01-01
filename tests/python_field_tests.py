@@ -119,9 +119,7 @@ class FieldCheck(unittest.TestCase):
         # Four components
         f2_cpp = fc.register_real_field("test-field2", 3, "quad")
         f2 = wrap_field(f2_cpp)
-        # Several components on several sub-points have no pixel layout
-        with self.assertRaises(ValueError):
-            f2.p
+        self.assertEqual(f2.p.shape, (3 * 4,) + self.nb_grid_pts)
         self.assertEqual(f2.s.shape, (3, 4) + self.nb_grid_pts)
         # Check that we get those fields back
         self.assertEqual(fc.get_field("test-field"), f_cpp)
@@ -280,9 +278,8 @@ class FieldCheck(unittest.TestCase):
 
     def test_pixel_view_multicomponent_subpts(self):
         """Fields where both the last component count and the sub-point
-        count exceed one have no pixel layout: it would merge the two in
-        another order than it did when host fields were arrays of
-        structures. .sg/.s index them separately and keep working."""
+        count exceed one: the pixel layout merges the two with the
+        sub-points fastest, as a view."""
         fc = muGrid.GlobalFieldCollection(
             self.nb_grid_pts, sub_pts={"quad": 2}
         )
@@ -291,10 +288,14 @@ class FieldCheck(unittest.TestCase):
         values = np.random.default_rng(42).standard_normal(sg.shape)
         sg[...] = values
         np.testing.assert_array_equal(field.sg, values)
-        with self.assertRaises(ValueError):
-            field.pg
-        with self.assertRaises(ValueError):
-            field.p
+        self.assertTrue(np.shares_memory(field.pg, field.sg))
+        self.assertEqual(field.pg.shape, (3, 6) + tuple(self.nb_grid_pts))
+        for c in range(3):
+            for s in range(2):
+                np.testing.assert_array_equal(
+                    field.pg[:, c * 2 + s], values[:, c, s])
+                np.testing.assert_array_equal(
+                    field.p[:, c * 2 + s], values[:, c, s])
         # A single last component: the pixel layout is a view, with the
         # sub-points counted fastest
         vector = wrap_field(fc.register_real_field("vec", (3, 1), "quad"))

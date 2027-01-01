@@ -78,10 +78,26 @@ def test_pixel_layout_counts_the_sub_points_fastest(comm):
     assert np.shares_memory(field.pg, field.sg)
     for s in range(2):
         np.testing.assert_array_equal(field.pg[:, s], field.sg[:, 0, s])
-    # Several last components on several sub-points: refused, see Field.py
-    tensor = decomposition.real_field("t", (3, 3), "quad")
-    with pytest.raises(ValueError, match="arrays of structures"):
-        tensor.p
+    # Several last components on several sub-points: the same rule,
+    # j = c * S + s, with and without ghosts
+    tensor = decomposition.real_field("t", (2, 3), "quad")
+    tensor.sg[...] = np.random.default_rng(2).standard_normal(tensor.sg.shape)
+    assert tensor.pg.shape == (2, 6) + tensor.sg.shape[3:]
+    assert tensor.p.shape == (2, 6) + tensor.s.shape[3:]
+    assert np.shares_memory(tensor.pg, tensor.sg)
+    assert np.shares_memory(tensor.p, tensor.sg)
+    for c in range(3):
+        for s in range(2):
+            np.testing.assert_array_equal(
+                tensor.pg[:, c * 2 + s], tensor.sg[:, c, s])
+            np.testing.assert_array_equal(
+                tensor.p[:, c * 2 + s], tensor.s[:, c, s])
+    # The pixel view is the sub-point view with two axes merged
+    np.testing.assert_array_equal(
+        tensor.pg, tensor.sg.reshape(tensor.pg.shape))
+    # Writes through the pixel view land in the field
+    tensor.p[1, 5] = 7.0
+    assert np.all(tensor.s[1, 2, 1] == 7.0)
 
 
 def test_there_is_no_choice_of_layout(comm):

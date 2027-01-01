@@ -145,11 +145,14 @@ scalar on the same points `s.shape == (1, 2, 11, 12)` and
 have the same shape.
 
 The folded Pixel axis runs sub-point fastest: entry $j = c\,S + s$ for the
-last component index $c$ and sub-point $s$. Host fields used to be stored as
-arrays of structures, in which this axis ran component fastest, so for fields
-with more than one sub-point *and* a last component axis longer than one the
-same index would now name another entry. `p`/`pg` raise `ValueError` for such
-fields; use `s`/`sg`, which index components and sub-points separately.
+last component index $c$ and sub-point $s$. That is the order of the entries in
+memory, so `pg` is `sg` with two adjacent axes merged and `p` the same
+without the ghosts, both views and never copies. Up to version 1.7 host
+fields were arrays of structures and this axis ran component fastest
+($j = c + C\,s$): for fields with more than one sub-point *and* a last
+component axis longer than one, code that indexes the folded axis must be
+adapted. `s`/`sg` index components and sub-points separately and are not
+affected.
 
 Field quantities come first in the index order, so NumPy broadcasting over the
 spatial axes makes per-pixel operations natural:
