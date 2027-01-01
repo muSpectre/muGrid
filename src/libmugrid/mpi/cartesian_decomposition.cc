@@ -211,7 +211,7 @@ namespace muGrid {
     }
 
     void CartesianDecomposition::check_field_is_of_this_collection(
-        const Field & field, const std::string & operation) const {
+        const Field & field, const char * operation) const {
         if (&field.get_collection() != &this->collection) {
             std::stringstream s;
             s << "Field `" << field.get_name() << "` does not belong to this "
@@ -225,7 +225,7 @@ namespace muGrid {
     }
 
     void CartesianDecomposition::check_ghost_layout(
-        const Field & field, const std::string & operation) const {
+        const Field & field, const char * operation) const {
         const auto & collection{field.get_collection()};
         const auto strides{collection.get_pixels_strides()};
         const auto & nb_pts{this->get_nb_subdomain_grid_pts_with_ghosts()};
@@ -233,7 +233,7 @@ namespace muGrid {
         for (Dim_t d{this->get_spatial_dim() - 1}; d >= 0; --d) {
             if (nb_pts[d] > 1 && strides[d] < expected) {
                 throw RuntimeError(
-                    operation + ": the ghost exchange needs row-major pixel "
+                    std::string{operation} + ": the ghost exchange needs row-major pixel "
                     "storage (last axis fastest), but field '" +
                     field.get_name() + "' has pixel stride " +
                     std::to_string(strides[d]) + " on axis " +

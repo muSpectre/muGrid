@@ -296,35 +296,36 @@ namespace muGrid {
             // The kernel gathers neighbouring elements at offset -1 and their
             // nodes at offset +1, i.e. one ghost cell on each side per axis.
             constexpr Index_t STENCIL = 1;
-            const std::string op{"IsotropicStiffnessOperator" +
-                                 std::to_string(Dim) + "D"};
+            const auto op{[]() {
+                return "IsotropicStiffnessOperator" + std::to_string(Dim) + "D";
+            }};
 
             auto * disp_fc =
                 dynamic_cast<const GlobalFieldCollection *>(&disp_coll);
             if (!disp_fc) {
-                throw RuntimeError(op + " requires GlobalFieldCollection");
+                throw RuntimeError(op() + " requires GlobalFieldCollection");
             }
             auto * mat_fc =
                 dynamic_cast<const GlobalFieldCollection *>(&mat_coll);
             if (!mat_fc) {
                 throw RuntimeError(
-                    op + " material fields require GlobalFieldCollection");
+                    op() + " material fields require GlobalFieldCollection");
             }
 
             // Both fields need at least one ghost on each side of every axis.
             auto check_ghosts = [&op](const GlobalFieldCollection & fc,
-                                      const std::string & what) {
+                                      const char * what) {
                 auto left = fc.get_nb_ghosts_left();
                 auto right = fc.get_nb_ghosts_right();
                 for (Dim_t i = 0; i < Dim; ++i) {
                     if (left[i] < 1) {
-                        throw RuntimeError(op +
+                        throw RuntimeError(op() +
                                            " requires at least 1 ghost cell on "
                                            "the left side of " +
                                            what);
                     }
                     if (right[i] < 1) {
-                        throw RuntimeError(op +
+                        throw RuntimeError(op() +
                                            " requires at least 1 ghost cell on "
                                            "the right side of " +
                                            what);
@@ -348,7 +349,7 @@ namespace muGrid {
             // Material and node computable regions must coincide.
             if (nb_mat != info.nb_computable) {
                 std::stringstream err{};
-                err << op << ": material field computable region (";
+                err << op() << ": material field computable region (";
                 for (Dim_t i = 0; i < Dim; ++i) {
                     err << (i ? ", " : "") << nb_mat[i];
                 }
@@ -378,15 +379,16 @@ namespace muGrid {
         void check_stiffness_field_shapes(
             std::initializer_list<const Field *> nodal_fields,
             std::initializer_list<const Field *> pixel_fields) {
-            const std::string op{"IsotropicStiffnessOperator" +
-                                 std::to_string(Dim) + "D"};
+            const auto op{[]() {
+                return "IsotropicStiffnessOperator" + std::to_string(Dim) + "D";
+            }};
             auto check = [&op](const Field & field, const Index_t expected,
                                const char * role) {
                 const Index_t nb_dof{field.get_nb_components() *
                                      field.get_nb_sub_pts()};
                 if (nb_dof != expected) {
                     std::stringstream err{};
-                    err << op << ": the " << role << " field '"
+                    err << op() << ": the " << role << " field '"
                         << field.get_name() << "' must carry " << expected
                         << " value(s) per pixel, but has "
                         << field.get_nb_components() << " component(s) on "
@@ -412,7 +414,7 @@ namespace muGrid {
                 for (Dim_t i = Dim - 1; i >= 0; --i) {
                     if (strides[i] != expected) {
                         std::stringstream err{};
-                        err << op << " requires the pixels of field '"
+                        err << op() << " requires the pixels of field '"
                             << field.get_name()
                             << "' stored with the last axis fastest, but "
                             << "axis " << i << " has pixel stride "

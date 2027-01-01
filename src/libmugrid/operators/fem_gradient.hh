@@ -735,13 +735,19 @@ namespace muGrid {
             const T * gradient = gradient_field.data();
             T * nodal = nodal_field.data();
             this->check_transpose_weights(weights, operator_name());
-            const std::vector<Real> quad_weights_real =
-                weights.empty() ? this->get_quadrature_weights() : weights;
-            // Quadrature weights are stored/​passed in double; convert to the
-            // operator's scalar type for the kernel.
-            std::vector<T> quad_weights(quad_weights_real.size());
-            for (std::size_t i = 0; i < quad_weights_real.size(); ++i) {
-                quad_weights[i] = static_cast<T>(quad_weights_real[i]);
+            // The weights of the element scaled by the cell volume, or those
+            // given (check_transpose_weights: one per quadrature point), in
+            // the scalar type of the kernel. On the stack: nothing is
+            // allocated per call.
+            std::array<T, NB_QUAD> quad_weights;
+            Real cell_volume{1.0};
+            for (Dim_t d = 0; d < Dim; ++d) {
+                cell_volume *= grid_spacing[d];
+            }
+            for (Index_t q = 0; q < NB_QUAD; ++q) {
+                quad_weights[q] = static_cast<T>(
+                    weights.empty() ? Element::Wfrac[q] * cell_volume
+                                    : weights[q]);
             }
             const auto strides{this->host_strides(collection, nb_components)};
             std::array<Index_t, Dim> lo{}, own{};
@@ -824,11 +830,19 @@ namespace muGrid {
             const T * gradient = gradient_field.view().data();
             T * nodal = nodal_field.view().data();
             this->check_transpose_weights(weights, operator_name());
-            const std::vector<Real> quad_weights_real =
-                weights.empty() ? this->get_quadrature_weights() : weights;
-            std::vector<T> quad_weights(quad_weights_real.size());
-            for (std::size_t i = 0; i < quad_weights_real.size(); ++i) {
-                quad_weights[i] = static_cast<T>(quad_weights_real[i]);
+            // The weights of the element scaled by the cell volume, or those
+            // given (check_transpose_weights: one per quadrature point), in
+            // the scalar type of the kernel. On the stack: nothing is
+            // allocated per call.
+            std::array<T, NB_QUAD> quad_weights;
+            Real cell_volume{1.0};
+            for (Dim_t d = 0; d < Dim; ++d) {
+                cell_volume *= grid_spacing[d];
+            }
+            for (Index_t q = 0; q < NB_QUAD; ++q) {
+                quad_weights[q] = static_cast<T>(
+                    weights.empty() ? Element::Wfrac[q] * cell_volume
+                                    : weights[q]);
             }
             const Index_t nb_input = this->get_nb_input_components();
 

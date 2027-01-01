@@ -48,6 +48,7 @@ set(MUGRID_TEST_SOURCES
     test_state_fields.cc
     test_units.cc
     test_fft_engine.cc
+    test_memory_plan.cc
 )
 
 # Add NetCDF tests if available

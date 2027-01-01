@@ -43,6 +43,7 @@
 #include "core/exception.hh"
 #include "memory/gpu_runtime.hh"
 #include "memory/allocation_profiler.hh"
+#include "memory/memory_plan.hh"
 
 namespace muGrid {
 
@@ -129,6 +130,11 @@ namespace muGrid {
         if (bytes == 0) {
             return nullptr;
         }
+        // Labelled buffers are work areas, which the memory plan sees
+        // here; the buffer of a field is seen by its Array
+        if (label != nullptr) {
+            memory::before_allocate(label, current_device_space(), bytes);
+        }
         void * ptr{nullptr};
         auto & state{allocator_state()};
         std::shared_ptr<Registration> registration{};
@@ -169,6 +175,7 @@ namespace muGrid {
         if (label != nullptr) {
             AllocationProfiler::instance().record_alloc(
                 ptr, label, current_device_space(), bytes);
+            memory::after_allocate(ptr, label, current_device_space(), bytes);
         }
         return ptr;
     }
@@ -178,6 +185,7 @@ namespace muGrid {
             return;
         }
         AllocationProfiler::instance().record_free(ptr);
+        memory::before_free(ptr);
         auto & state{allocator_state()};
         std::shared_ptr<Registration> owner{};
         {

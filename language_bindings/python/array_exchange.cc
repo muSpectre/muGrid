@@ -34,6 +34,7 @@
  *
  */
 
+#include "bind_py_declarations.hh"
 #include "array_exchange.hh"
 
 #include "memory/device_alloc.hh"

@@ -45,6 +45,7 @@
 #include "device_alloc.hh"
 #include "memory_space.hh"
 #include "allocation_profiler.hh"
+#include "memory_plan.hh"
 #include "gpu_runtime.hh"
 
 namespace muGrid {
@@ -156,17 +157,16 @@ namespace muGrid {
         /**
          * Constructor that allocates n elements
          */
-        explicit Array(std::size_t n)
-            : data_(allocator_type::allocate(n)), size_(n) {
-            this->prof_record_alloc(data_, size_);
+        explicit Array(std::size_t n) : data_(nullptr), size_(0) {
+            this->allocate(n);
         }
 
         /**
          * Constructor with label and size
          */
         Array(const std::string & label, std::size_t n)
-            : data_(allocator_type::allocate(n)), size_(n), label_(label) {
-            this->prof_record_alloc(data_, size_);
+            : data_(nullptr), size_(0), label_(label) {
+            this->allocate(n);
         }
 
         /**
@@ -243,9 +243,7 @@ namespace muGrid {
                 data_ = nullptr;
                 size_ = 0;
             }
-            data_ = allocator_type::allocate(new_size);
-            size_ = new_size;
-            this->prof_record_alloc(data_, size_);
+            this->allocate(new_size);
         }
 
         /**
@@ -284,18 +282,29 @@ namespace muGrid {
         }
 
        private:
+        //! Allocate @p n elements, as the memory plan allows (it throws
+        //! MemoryError after the commit; see memory/memory_plan.hh)
+        void allocate(std::size_t n) {
+            memory::before_allocate(label_, space_, n * sizeof(T));
+            data_ = allocator_type::allocate(n);
+            size_ = n;
+            this->prof_record_alloc(data_, size_);
+        }
+
         //! Report an allocation of @p n elements at @p p to the profiler.
         //! Cheap when profiling is disabled (one relaxed atomic load).
         void prof_record_alloc(T * p, std::size_t n) {
             if (p != nullptr && n > 0) {
                 AllocationProfiler::instance().record_alloc(
                     p, label_, space_, n * sizeof(T));
+                memory::after_allocate(p, label_, space_, n * sizeof(T));
             }
         }
         //! Report the deallocation of @p p to the profiler.
         static void prof_record_free(T * p) {
             if (p != nullptr) {
                 AllocationProfiler::instance().record_free(p);
+                memory::before_free(p);
             }
         }
 

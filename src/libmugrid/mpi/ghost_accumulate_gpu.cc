@@ -86,7 +86,8 @@ namespace muGrid {
                 if (scratch.ptr != nullptr) {
                     device_deallocate(scratch.ptr);
                 }
-                scratch.ptr = device_allocate(bytes);
+                scratch.ptr =
+                    device_allocate(bytes, "ghost-accumulate-scratch");
                 scratch.bytes = bytes;
             }
             return scratch.ptr;

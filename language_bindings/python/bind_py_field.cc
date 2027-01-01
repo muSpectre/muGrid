@@ -33,6 +33,7 @@
  *
  */
 
+#include "bind_py_declarations.hh"
 #include "core/types.hh"
 #include "core/exception.hh"
 #include "field/field.hh"

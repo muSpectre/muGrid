@@ -762,9 +762,12 @@ namespace muGrid {
             // (a 4-row gather plus three 24-term row contractions) is small
             // enough for the vectorizer; the single-loop form with all eight
             // elements inline is not (clang bails on the ~1300-op body).
-            std::vector<T> facc_storage(NB_DOFS *
-                                        static_cast<std::size_t>(nnx));
-            T * MUGRID_RESTRICT facc = facc_storage.data();
+            // The buffer is on the stack and holds a piece of a row: a
+            // longer row is taken piece by piece. Nothing is allocated,
+            // and the buffer stays in the L1 cache whatever the grid.
+            constexpr Index_t ROW_PIECE{256};
+            T facc_storage[NB_DOFS * ROW_PIECE];
+            T * MUGRID_RESTRICT facc = facc_storage;
 
             // One element sweep: for every node of the row, the contribution
             // of the incident element at x-offset `coff` whose nodal rows are
@@ -847,40 +850,49 @@ namespace muGrid {
                     }
                     T * MUGRID_RESTRICT f_row = force + iy * fy + iz * fz;
 
-                    for (SIndex_t i = 0;
-                         i < static_cast<SIndex_t>(NB_DOFS * nnx); ++i) {
-                        facc[i] = T{0};
-                    }
+                    for (Index_t x0 = 0; x0 < nnx; x0 += ROW_PIECE) {
+                    const Index_t piece{nnx - x0 < ROW_PIECE ? nnx - x0
+                                                             : ROW_PIECE};
+                        for (SIndex_t i = 0;
+                             i < static_cast<SIndex_t>(NB_DOFS * piece); ++i) {
+                            facc[i] = T{0};
+                        }
 
-                    // The eight incident elements at offsets
-                    // (eox, eoy, eoz) in {-1,0}^3; the node (ix, iy, iz) is
-                    // local node (eox?1:0) + 2·(eoy?1:0) + 4·(eoz?1:0) of
-                    // each. Element (·, eoy, eoz) reads nodal rows
-                    // drow[eoy+1 + {0,1}][eoz+1 + {0,1}] and material row
-                    // [eoy+1][eoz+1] at column ix+eox.
-                    const auto sweep_pair = [&](Index_t a, Index_t b,
-                                                Index_t r0_left,
-                                                Index_t r0_right) {
-                        elem_sweep(drow[a][b], drow[a + 1][b], drow[a][b + 1],
-                                   drow[a + 1][b + 1], lrow[a][b], mrow[a][b],
-                                   facc, -1, dd, r0_left, nnx);
-                        elem_sweep(drow[a][b], drow[a + 1][b], drow[a][b + 1],
-                                   drow[a + 1][b + 1], lrow[a][b], mrow[a][b],
-                                   facc, 0, dd, r0_right, nnx);
-                    };
-                    sweep_pair(0, 0, 21, 18);  // (·,-1,-1): ln 7 / ln 6
-                    sweep_pair(1, 0, 15, 12);  // (·, 0,-1): ln 5 / ln 4
-                    sweep_pair(0, 1, 9, 6);    // (·,-1, 0): ln 3 / ln 2
-                    sweep_pair(1, 1, 3, 0);    // (·, 0, 0): ln 1 / ln 0
+                        // The eight incident elements at offsets
+                        // (eox, eoy, eoz) in {-1,0}^3; the node (ix, iy, iz) is
+                        // local node (eox?1:0) + 2·(eoy?1:0) + 4·(eoz?1:0) of
+                        // each. Element (·, eoy, eoz) reads nodal rows
+                        // drow[eoy+1 + {0,1}][eoz+1 + {0,1}] and material row
+                        // [eoy+1][eoz+1] at column ix+eox.
+                        const auto sweep_pair = [&](Index_t a, Index_t b,
+                                                    Index_t r0_left,
+                                                    Index_t r0_right) {
+                            // the rows of this element, from the first node
+                            // of the piece (no material rows if uniform)
+                            const T * l{Uniform ? nullptr : lrow[a][b] + x0};
+                            const T * m{Uniform ? nullptr : mrow[a][b] + x0};
+                            elem_sweep(drow[a][b] + x0, drow[a + 1][b] + x0,
+                                       drow[a][b + 1] + x0,
+                                       drow[a + 1][b + 1] + x0, l, m, facc, -1,
+                                       dd, r0_left, piece);
+                            elem_sweep(drow[a][b] + x0, drow[a + 1][b] + x0,
+                                       drow[a][b + 1] + x0,
+                                       drow[a + 1][b + 1] + x0, l, m, facc, 0,
+                                       dd, r0_right, piece);
+                        };
+                        sweep_pair(0, 0, 21, 18);  // (·,-1,-1): ln 7 / ln 6
+                        sweep_pair(1, 0, 15, 12);  // (·, 0,-1): ln 5 / ln 4
+                        sweep_pair(0, 1, 9, 6);    // (·,-1, 0): ln 3 / ln 2
+                        sweep_pair(1, 1, 3, 0);    // (·, 0, 0): ln 1 / ln 0
 
-                    // One run of nnx values per component, each in its block
-                    // of the field
-                    constexpr Index_t nb_runs{NB_DOFS};
-                    const SIndex_t run_len{static_cast<SIndex_t>(nnx)};
-                    for (Index_t run = 0; run < nb_runs; ++run) {
-                        T * MUGRID_RESTRICT f_run = f_row + run * fd;
-                        const T * MUGRID_RESTRICT facc_run =
-                            facc + run * run_len;
+                        // One run of `piece` values per component, each in its block
+                        // of the field
+                        constexpr Index_t nb_runs{NB_DOFS};
+                        const SIndex_t run_len{static_cast<SIndex_t>(piece)};
+                        for (Index_t run = 0; run < nb_runs; ++run) {
+                            T * MUGRID_RESTRICT f_run = f_row + run * fd + x0;
+                            const T * MUGRID_RESTRICT facc_run =
+                                facc + run * run_len;
                         #if defined(_MSC_VER)
                         #pragma loop(ivdep)
                         #elif defined(__clang__)
@@ -888,11 +900,12 @@ namespace muGrid {
                         #elif defined(__GNUC__) && !defined(__NVCOMPILER)
                         #pragma GCC ivdep
                         #endif
-                        for (SIndex_t i = 0; i < run_len; ++i) {
-                            if constexpr (Increment) {
-                                f_run[i] += alpha * facc_run[i];
-                            } else {
-                                f_run[i] = alpha * facc_run[i];
+                            for (SIndex_t i = 0; i < run_len; ++i) {
+                                if constexpr (Increment) {
+                                    f_run[i] += alpha * facc_run[i];
+                                } else {
+                                    f_run[i] = alpha * facc_run[i];
+                                }
                             }
                         }
                     }

@@ -33,6 +33,7 @@
  *
  */
 
+#include "bind_py_declarations.hh"
 #include "io/file_io_base.hh"
 #ifdef WITH_NETCDF_IO
 #include "io/file_io_netcdf.hh"

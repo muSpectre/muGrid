@@ -1250,9 +1250,17 @@ class FFTEngine : public FFTEngineBase {
 
   //! Scratch buffers reused across transforms; at most three are alive at
   //! once (3D MPI inverse transform)
-  std::array<WorkBuffer, 3> work_buffers{};
+  //! They are named for the memory plan, which refuses their growth once
+  //! it is committed: the first transform of the largest field belongs to
+  //! the set-up.
+  std::array<WorkBuffer, 3> work_buffers{
+      WorkBuffer{"fft-work-area"}, WorkBuffer{"fft-work-area"},
+      WorkBuffer{"fft-work-area"}};
   //! Single-precision scratch buffers (parallel to work_buffers).
-  std::array<Array<Complex32, MemorySpace>, 3> work_buffers32{};
+  std::array<Array<Complex32, MemorySpace>, 3> work_buffers32{
+      Array<Complex32, MemorySpace>{"fft-work-area"},
+      Array<Complex32, MemorySpace>{"fft-work-area"},
+      Array<Complex32, MemorySpace>{"fft-work-area"}};
 
   //! Whether the backend can plan the batched, strided, ghost-padded N-D real
   //! transform of the MPI slab fast path for THIS grid/decomposition. Some

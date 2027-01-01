@@ -58,6 +58,7 @@ set(MUGRID_SOURCES
     # memory/
     memory/device.cc
     memory/device_alloc.cc
+    memory/memory_plan.cc
     memory/memory_info.cc
     memory/allocation_profiler.cc
     mpi/gpu_aware_mpi.cc
@@ -192,6 +193,14 @@ target_include_directories(muGrid
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/benchmark>
         $<INSTALL_INTERFACE:include>
 )
+
+# Count every allocation from the heap that muGrid makes (operator new is
+# replaced in whatever muGrid is linked into): for the tests that no kernel
+# allocates behind the back of the memory plan.
+if(MUGRID_COUNT_HEAP_ALLOCATIONS)
+    set_source_files_properties(memory/memory_plan.cc PROPERTIES
+        COMPILE_DEFINITIONS MUGRID_COUNT_HEAP_ALLOCATIONS)
+endif()
 
 # Kokkos, built in. Only the sources in kokkos/ include it, and they are
 # compiled with hidden visibility like Kokkos itself: what they instantiate
