@@ -658,10 +658,11 @@ muGrid.get_hermitian_grid_pts(nb_grid_pts) # -> half-complex grid size (last axi
 muGrid.FileIONetCDF(file_name, open_mode="read", communicator=None)
 ```
 
-Reads and writes fields in [NetCDF](https://en.wikipedia.org/wiki/NetCDF)
-format: Unidata NetCDF in serial builds, PnetCDF in MPI builds. PnetCDF writes
-CDF-5 files, which must be read back through µGrid or another CDF-5-capable
-reader.
+Reads and writes frames of fields in
+[NetCDF](https://en.wikipedia.org/wiki/NetCDF) files, through PnetCDF in MPI
+builds and through Unidata NetCDF in serial builds. Both write the CDF-5
+format, so a file does not depend on the build or on the number of processes
+that wrote it.
 
 | Parameter | Description |
 |-----------|-------------|
@@ -670,35 +671,102 @@ reader.
 | `communicator` | `Communicator` for parallel I/O. Default: serial. |
 
 ```python
-register_field_collection(collection, field_names=..., state_field_unique_prefixes=...)
+register_field_collection(collection, field_names=None, component_names=None)
 register_frame_variable(name, shape, dtype, fill_value=None)
+register_coordinate(axis, values, units="")
 append_frame()               # -> FileFrame; call .write() on it
 file[i]                      # FileFrame i; .read() / .write()
 len(file)                    # number of frames
+for frame in file: ...       # all frames
 write_global_attribute(name, value)
-read_global_attribute(name)
-close()
+update_global_attribute(old_name, new_name, value)
+read_global_attribute(name)  # read_global_attributes() -> dict
+sync()                       # frames written so far are on disk
+close()                      # or: with muGrid.FileIONetCDF(...) as file:
+staging_buffer_size          # bytes, see below
 ```
 
 `register_field_collection` accepts a `GlobalFieldCollection`,
 `LocalFieldCollection` or `CartesianDecomposition`; by default all fields of
-the collection are registered. `OpenMode` is an enum with values `Read`,
-`Write`, `Overwrite`, `Append`.
+the collection are registered. A global collection comes first: it defines the
+grid. `OpenMode` is an enum with values `Read`, `Write`, `Overwrite`, `Append`.
 
 ```python
-file = muGrid.FileIONetCDF("output.nc", open_mode="overwrite")
-file.register_field_collection(field_collection)
-file.append_frame().write()
-file.close()
+with muGrid.FileIONetCDF("output.nc", open_mode="overwrite") as file:
+    file.register_field_collection(field_collection)
+    file.register_coordinate(0, x_positions, units="m")
+    file.append_frame().write()
 ```
+
+#### How fields map to NetCDF
+
+A field is one NetCDF variable of its name over the dimensions
+
+```
+(frame, <component axes>, <sub-point tag>, x, y, z)
+```
+
+in this order, which is the order of the entries in memory (see
+[Memory layout](#memory-layout)). Dimensions are shared between variables by
+name, as [xarray](https://xarray.dev) expects:
+
+| Dimension | Named |
+|-----------|-------|
+| Frames (unlimited) | `frame` |
+| Grid axes | `x`, `y`, `z` |
+| Sub-points | the tag, e.g. `quad`; none for `pixel` |
+| Component axis as long as the grid has dimensions | `i`, `j`, `k`, `l` by position |
+| Any other component axis | `c<size>`, e.g. `c6`; `c6_0`, `c6_1` if a field has two of that size |
+| Pixels of a local collection | the name of the collection |
+
+`component_names` replaces the automatic names of a field, e.g.
+`component_names={"stress": ("voigt",)}`. Two dimensions of one name and
+different lengths are refused. A field with a physical unit gets a `units`
+attribute, and so does a coordinate registered with `units`.
+
+```python
+import xarray
+data = xarray.open_dataset("output.nc")
+data.strain.sel(frame=-1, i=0, j=1).mean("quad")   # labelled by name
+```
+
+Ghost pixels are not written and the decomposition is not stored: a file can be
+read with another number of processes than it was written with. Files written
+by µGrid 1.7 and older (dimensions `nx`, `tensor_dim__...`) are read as before,
+but for the fields of local collections.
+
+A **local collection** is stored by the "compression by gathering" of the CF
+conventions: its fields have one dimension for its pixels, and a variable of
+that name holds the index of each pixel in the grid (attribute
+`compress = "x y z"`). Reading finds the pixels by that index. If they are in
+another order than in the file, every process reads the whole index once.
+
+The file does not know **state fields**. The fields behind one are written
+under their own names like any other field; which of them is the current one
+is not recorded.
+
+Complex fields cannot be stored; write the real and imaginary parts as two
+fields. A field is read into a field of another type only if that loses
+nothing (`float32` into `float64`), and appended to only with the type of the
+file.
+
+#### Memory
+
+A field without ghosts is written from, and read into, its own buffer. Fields
+with ghosts, fields on a GPU, and local fields read in another order than the
+file has go through one staging buffer per file. It is allocated when fields
+are registered, as large as the largest of these fields needs (its entries
+without ghosts; for a field on a GPU, its whole buffer in addition), and
+`staging_buffer_size` reports it. Nothing is allocated when frames are written
+or read.
 
 #### Per-frame quantities
 
 Besides grid fields, a frame can carry small **grid-less** quantities — a
 scalar, vector or tensor with one value for the whole domain per frame (e.g.
 an applied deformation gradient, the physical time, or a load parameter).
-These are stored as NetCDF variables with the unlimited `frame` dimension plus
-fixed component dimensions, and are replicated (identical on every rank).
+These are stored as NetCDF variables over the `frame` dimension and their
+component axes, and are replicated (identical on every rank).
 
 | Parameter | Description |
 |-----------|-------------|
@@ -707,11 +775,15 @@ fixed component dimensions, and are replicated (identical on every rank).
 | `dtype` | NumPy dtype of the elements (e.g. `np.float64`). |
 | `fill_value` | Optional NetCDF fill value, a single value castable to `dtype`. |
 
-Call `register_frame_variable` before the first frame is written. It returns a
-NumPy array that **views** the variable's buffer: write the current frame's
-value into it, then `write` it together with any fields of that frame. The view
-pins the file object, so call `file.close()` to flush and release it (a plain
-`del file` does not close the file while the view is alive).
+`register_frame_variable` returns a NumPy array that **views** the variable's
+buffer: write the current frame's value into it, then `write` it together with
+any fields of that frame. A value can also be given to `write` as a keyword
+argument (`frame.write(time=0.5)`); `None` stores the fill value, which NetCDF
+readers take for missing. The view pins the file object, so call `file.close()`
+to flush and release it (a plain `del file` does not close the file while the
+view is alive). The component axes are named like those of fields, so a 3 x 3
+variable on a three-dimensional grid has the dimensions `(frame, i, j)`. A
+scalar variable named `time` is the `time(frame)` that other tools look for.
 
 ```python
 file = muGrid.FileIONetCDF("output.nc", open_mode="overwrite")

@@ -2070,25 +2070,39 @@ if hasattr(_muGrid, "FileIONetCDF"):
             collection: Union[
                 GlobalFieldCollection, LocalFieldCollection, CartesianDecomposition, Any
             ],
-            **kwargs,
+            field_names: Optional[Sequence[str]] = None,
+            component_names: Optional[Dict[str, Sequence[str]]] = None,
         ) -> None:
             """
-            Register a field collection for I/O.
+            Register fields of a collection for I/O.
+
+            A field becomes a NetCDF variable over the dimensions
+            ``(frame, <component axes>, <sub-point tag>, x, y, z)``.
+            Component axes as long as the grid has dimensions are named
+            ``i``, ``j``, ``k``, ``l``; others ``c<size>``.
 
             Parameters
             ----------
             collection : FieldCollection or CartesianDecomposition
                 The field collection to register. If a CartesianDecomposition is
-                passed, its underlying field collection is used.
-            **kwargs
-                Additional arguments passed to C++ register_field_collection.
+                passed, its underlying field collection is used. A global
+                collection must be registered before a local one.
+            field_names : sequence of str, optional
+                The fields to register. Default: all fields of the collection.
+            component_names : dict, optional
+                Names for the component axes of a field in the place of the
+                automatic ones, e.g. ``{"stress": ("voigt",)}``.
             """
             # Handle CartesianDecomposition specially - extract its collection
             if isinstance(collection, CartesianDecomposition):
                 cpp_collection = collection._cpp.collection
             else:
                 cpp_collection = _unwrap(collection)
-            self._cpp.register_field_collection(cpp_collection, **kwargs)
+            self._cpp.register_field_collection(
+                cpp_collection,
+                list(field_names or []),
+                {k: list(v) for k, v in (component_names or {}).items()},
+            )
 
         def __getitem__(self, index: int) -> Any:
             """Access a frame by index."""
@@ -2096,11 +2110,17 @@ if hasattr(_muGrid, "FileIONetCDF"):
 
         def __iter__(self):
             """Iterate over frames."""
-            return iter(self._cpp)
+            return (self._cpp[index] for index in range(len(self._cpp)))
 
         def __len__(self) -> int:
             """Return number of frames."""
             return len(self._cpp)
+
+        def __enter__(self) -> "FileIONetCDF":
+            return self
+
+        def __exit__(self, *exc_info: Any) -> None:
+            self._cpp.close()
 
         def __getattr__(self, name: str) -> Any:
             """Delegate attribute access to the underlying C++ object."""
