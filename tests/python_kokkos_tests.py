@@ -33,12 +33,14 @@ subprocess_ok = pytest.mark.skipif(
 )
 
 
-def _decomposition(comm, nb_grid_pts):
+def _decomposition(comm, nb_grid_pts, **kwargs):
+    """Split along the last axis, which grows with the number of ranks: every
+    rank holds `nb_grid_pts`"""
     dim = len(nb_grid_pts)
     nb_grid_pts = list(nb_grid_pts[:-1]) + [nb_grid_pts[-1] * comm.size]
     return muGrid.CartesianDecomposition(
         comm, nb_grid_pts, [1] * (dim - 1) + [comm.size], (1,) * dim,
-        (1,) * dim)
+        (1,) * dim, **kwargs)
 
 
 def _field(decomposition, name, dtype, components=()):
@@ -217,10 +219,7 @@ def test_device_kernels_give_what_the_host_kernels_give(comm, nb_grid_pts,
     rng = np.random.default_rng(1)
     values = None
     for device in ("cpu", "gpu"):
-        decomposition = muGrid.CartesianDecomposition(
-            comm, nb_grid_pts,
-            [1] * (len(nb_grid_pts) - 1) + [comm.size], (1,) * len(nb_grid_pts),
-            (1,) * len(nb_grid_pts), device=device)
+        decomposition = _decomposition(comm, nb_grid_pts, device=device)
         u = decomposition.real_field("u", dtype=dtype)
         lap = decomposition.real_field("lap", dtype=dtype)
         v = decomposition.real_field("v", (3,), dtype=dtype)
