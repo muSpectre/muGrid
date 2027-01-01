@@ -246,6 +246,8 @@ The layouts differ in how several component indices are flattened: a field
 with components `(a, b)` keeps `a` fastest in array-of-structures order and
 `b` fastest in structure-of-arrays order. Register such a field with its
 component shape, not with `a * b` flat components, and the views agree.
+For the same reason `GridTransfer` refuses a coarse and a fine field in
+different layouts unless they hold one value per pixel.
 
 ### Communicator
 

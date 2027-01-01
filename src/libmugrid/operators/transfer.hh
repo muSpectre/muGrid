@@ -318,6 +318,23 @@ namespace muGrid {
                 throw RuntimeError{err.str()};
             }
 
+            // The kernels carry degree of freedom k of a coarse pixel to
+            // degree of freedom k of a fine one, counted as they lie in
+            // memory. The two layouts count several component indices in
+            // opposite order, so between layouts a tensor would come out
+            // with its components permuted.
+            if (nb_dof > 1 and coarse_fc->get_storage_order() !=
+                                   fine_fc->get_storage_order()) {
+                std::stringstream err{};
+                err << op << ": the coarse and the fine field must have the "
+                    << "same memory layout, but the coarse collection "
+                    << "stores its fields in "
+                    << coarse_fc->get_storage_order()
+                    << " order and the fine one in "
+                    << fine_fc->get_storage_order() << " order";
+                throw RuntimeError{err.str()};
+            }
+
             std::array<internal::TransferGridInfo<Dim>, 2> info{};
             const std::array<const GlobalFieldCollection *, 2> fcs{coarse_fc,
                                                                    fine_fc};

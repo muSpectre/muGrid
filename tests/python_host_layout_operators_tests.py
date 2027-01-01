@@ -208,8 +208,10 @@ def test_grid_transfer(comm, nb_grid_pts, nb_components):
     _assert_same(results)
 
 
-def test_grid_transfer_between_layouts(comm):
-    """Each side is addressed with its own strides"""
+@pytest.mark.parametrize("components", [(), (2,), (2, 2)])
+def test_grid_transfer_between_layouts(comm, components):
+    """Between layouts a tensor would come out with its components
+    permuted, so that is refused. One value per pixel is the same in both."""
     coarse_pts = _last_axis_slabs(comm, (4, 3))
     transfer = muGrid.GridTransfer(2)
     results = {}
@@ -217,13 +219,22 @@ def test_grid_transfer_between_layouts(comm):
                                        ("soa", "aos")):
         coarse = _decomposition(comm, coarse_pts, coarse_layout)
         fine = _decomposition(comm, [2 * n for n in coarse_pts], fine_layout)
-        c, f = coarse.real_field("c", (2,)), fine.real_field("f", (2,))
+        c = coarse.real_field("c", components)
+        f = fine.real_field("f", components)
+        r = coarse.real_field("r", components)
         _fill(coarse, c, 6)
+        if components and coarse_layout != fine_layout:
+            with pytest.raises(RuntimeError, match="same memory layout"):
+                transfer.prolong(c, f)
+            with pytest.raises(RuntimeError, match="same memory layout"):
+                transfer.restrict(f, r)
+            continue
         transfer.prolong(c, f)
         results[coarse_layout, fine_layout] = np.array(f.s)
-    for mixed in (("aos", "soa"), ("soa", "aos")):
+    for mixed in set(results) - {("aos", "aos")}:
         np.testing.assert_allclose(results[mixed], results["aos", "aos"],
                                    rtol=1e-14)
+    assert len(results) == (1 if components else 3)
 
 
 @pytest.mark.parametrize("nb_grid_pts", GRIDS)
