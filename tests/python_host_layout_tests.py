@@ -236,6 +236,42 @@ def test_stiffness_operator_refuses_mixed_layouts(comm, nb_grid_pts):
             call()
 
 
+@pytest.mark.parametrize("dof_order", LAYOUTS)
+def test_stiffness_operator_refuses_last_axis_fastest_pixels(dof_order):
+    """A collection made directly, without a decomposition, stores the
+    pixels with the last axis fastest when that is asked for or, in
+    structure-of-arrays order, when nothing is asked for. The kernels would
+    read such fields at the wrong pixels."""
+    AoS, SoA = (ORDER[layout] for layout in LAYOUTS)
+
+    def collection(pixels):
+        return muGrid.GlobalFieldCollection(
+            [5, 4], [], [], pixels, {}, ORDER[dof_order], [1, 1], [1, 1])
+
+    operator = muGrid.IsotropicStiffnessOperator2D((1.0, 1.0))
+    macro = [0.0] * 4
+    good, bad = collection(AoS), collection(SoA)
+    fields = {name: (fc.real_field("u", (2,)), fc.real_field("f", (2,)),
+                     fc.real_field("g_shear"), fc.real_field("g_vol"))
+              for name, fc in (("good", good), ("bad", bad))}
+    u, f, g_shear, g_vol = fields["good"]
+    operator.apply_uniform(u, 1.0, 1.0, f)
+    operator.compute_sensitivity(u, macro, u, macro, g_shear, g_vol)
+    u, f, g_shear, g_vol = fields["bad"]
+    with pytest.raises(RuntimeError, match="first axis fastest"):
+        operator.apply_uniform(u, 1.0, 1.0, f)
+    with pytest.raises(RuntimeError, match="first axis fastest"):
+        operator.compute_sensitivity(u, macro, u, macro, g_shear, g_vol)
+    # The default of a bare structure-of-arrays collection
+    if dof_order == "soa":
+        default = muGrid.GlobalFieldCollection(
+            [5, 4], sub_pts={}, storage_order=SoA, nb_ghosts_left=[1, 1],
+            nb_ghosts_right=[1, 1])
+        with pytest.raises(RuntimeError, match="first axis fastest"):
+            operator.apply_uniform(default.real_field("u", (2,)), 1.0, 1.0,
+                                   default.real_field("f", (2,)))
+
+
 # -- the reductions -------------------------------------------------------- #
 
 
