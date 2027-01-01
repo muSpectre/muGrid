@@ -566,11 +566,11 @@ namespace muGrid {
 
         /**
          * apply() for the nodes in planes [plane_begin, plane_end) of the
-         * last axis only, counted within the computable region (-1: to its
+         * first axis only, counted within the computable region (-1: to its
          * end); every other node of `force` is left untouched. Its stencil
          * reads displacement planes plane_begin - 1 .. plane_end, so a range
          * that keeps off the first and the last computable plane reads none
-         * of the last axis's ghosts -- which is what lets the stencil
+         * of the first axis's ghosts -- which is what lets the stencil
          * overlap their exchange (see
          * CartesianDecomposition::begin_communicate_ghosts).
          */

@@ -1128,9 +1128,10 @@ def test_evaluated_symbol_matches_stored_symbol(comm, dim, n, dtype):
     build peak 604 -> 51 MB, total peak 803 -> 258 MB, apply 59 -> 75 ms.
 
     This is the gate on the C++ kernel, and the thing it most easily gets wrong
-    is the mode ordering: the kernel indexes modes with **axis 0 fastest**,
-    matching the Fourier field's Fortran-ordered buffer, and a C-order reading
-    of the same buffer produces a wrong but entirely plausible result.
+    is the mode ordering: the kernel indexes modes with its **axis 0 fastest**,
+    while the Fourier field's buffer has the last grid axis fastest, so it is
+    handed the grid axes in reverse order. Passing them unreversed produces a
+    wrong but entirely plausible result.
     """
     from muGrid.Preconditioners import (
         AnalyticReferencePreconditioner,

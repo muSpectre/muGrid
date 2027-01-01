@@ -19,7 +19,7 @@ Notation: ``d`` is the dimension, ``N_α`` and ``h_α`` the grid points and
 spacing along axis ``α``, ``P`` the number of MPI ranks; ``F`` is the
 unnormalised forward FFT and ``F⁻¹`` its inverse including the factor
 ``engine.normalisation = 1/∏N_α``. Fourier frequencies ``q`` are in cycles
-per grid point (``engine.fftfreq``, axis 0 half-complex). For FE elasticity
+per grid point (``engine.fftfreq``, last axis half-complex). For FE elasticity
 the system matrix is ``K = Bᵀ W C B`` with nodal displacement ``u``, gradient
 ``B u`` at quadrature points, quadrature weights ``W`` and per-pixel Lamé
 parameters ``λ, μ``; ``Kʳᵉᶠ`` is the same operator with uniform reference
