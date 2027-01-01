@@ -348,8 +348,7 @@ parser.add_argument(
     help="Where the components of a pixel sit in host (CPU) memory: 'aos' "
     "(next to each other) or 'soa' (each component as a block of its own, "
     "the order device memory always has). Changes no result, only the memory "
-    "the kernels walk through. Needs the plain Cartesian decomposition, i.e. "
-    "no FFT preconditioner (default: aos)",
+    "the kernels walk through (default: aos)",
 )
 
 parser.add_argument(
@@ -542,12 +541,6 @@ else:
 # exchange in the matvec, and a measurement that swaps the preconditioner alone
 # cannot say which of the two it moved. Forcing '-P none' onto each
 # decomposition in turn separates them.
-if use_fft_decomposition and args.host_layout != "aos":
-    raise SystemExit(
-        "--host-layout soa needs the Cartesian decomposition: the FFT engine "
-        "lays out its host fields itself (use -P none, or --decomposition "
-        "cartesian)"
-    )
 if use_fft_decomposition:
     decomposition = muGrid.FFTEngine(
         args.nb_grid_pts,
@@ -556,6 +549,7 @@ if use_fft_decomposition:
         nb_ghosts_right=(1,) * dim,
         nb_sub_pts={"quad": nb_quad},
         device=device,
+        storage_order=args.host_layout,
     )
     fc = decomposition.real_space_collection
 else:
@@ -1547,7 +1541,10 @@ if args.json or args.json_out:
             "kernel": args.kernel,
             "preconditioner": args.preconditioner,
             "precision": args.precision,
-            "host_layout": ("soa" if device.is_device else args.host_layout),
+            # As the fields are laid out, not as asked for
+            "host_layout": (
+                "soa" if u_field._cpp.storage_order
+                == muGrid.StorageOrder.StructureOfArrays else "aos"),
             "preconditioner_precision": np.dtype(prec_dtype).name,
             "scale_file": args.scale_file,
             # How the domain was actually split, not how it was asked for: the

@@ -330,12 +330,13 @@ namespace muGrid {
          * @brief Spatial strides, component stride and interior offset of a
          *        field with @p nb_components components.
          *
-         * The two memory spaces do *not* share a layout, and nothing in the
-         * field API makes that visible at the call site:
+         * The layouts differ, and nothing in the field API makes that visible
+         * at the call site:
          *
-         *  - host is array-of-structures — component stride 1, spatial strides
-         *    scaled by the component count;
-         *  - device is structure-of-arrays — spatial stride 1, one component a
+         *  - array-of-structures (the host default) — component stride 1,
+         *    spatial strides scaled by the component count;
+         *  - structure-of-arrays (the device, and host collections made so)
+         *    — spatial stride 1, one component a
          *    whole (ghosted) grid apart, which is what makes a warp's access
          *    to one component contiguous.
          *
@@ -373,8 +374,12 @@ namespace muGrid {
                           TypedFieldBase<T> & grads) const {
             std::array<Index_t, Dim> ng{};
             const auto n = this->validate(rho, moments, grads, ng);
+            // The three fields are checked to live on one collection, so
+            // they share a layout
+            const bool aos{moments.get_storage_order() !=
+                           StorageOrder::StructureOfArrays};
             const auto rs = strides_of(ng, 1, true);
-            const auto ms = strides_of(ng, NB_NODAL_MOMENTS, true);
+            const auto ms = strides_of(ng, NB_NODAL_MOMENTS, aos);
             const T * r = rho.data() + rs.offset;
             T * m = moments.data() + ms.offset;
             T * g = grads.data() + ms.offset;

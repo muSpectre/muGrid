@@ -332,14 +332,15 @@ namespace muGrid {
                 const auto & ghosts_right{fc.get_nb_ghosts_right()};
                 const auto interior{fc.get_nb_subdomain_grid_pts_without_ghosts()};
 
-                // The kernels hard-code the dof interleaving below. With
-                // one scalar per pixel the two layouts coincide.
-                const StorageOrder expected_order{
-                    device ? StorageOrder::StructureOfArrays
-                           : StorageOrder::ArrayOfStructures};
-                if (nb_dof > 1 and fc.get_storage_order() != expected_order) {
+                // The kernels take the dof stride, so either layout works
+                // on the host; the device kernels are written for structure
+                // of arrays. With one scalar per pixel the layouts coincide.
+                const bool soa{fc.get_storage_order() ==
+                               StorageOrder::StructureOfArrays};
+                if (device and nb_dof > 1 and not soa) {
                     std::stringstream err{};
-                    err << op << " was compiled for " << expected_order
+                    err << op << " was compiled for "
+                        << StorageOrder::StructureOfArrays
                         << " dof storage, but the " << names[side]
                         << " collection stores its fields in "
                         << fc.get_storage_order() << " order";
@@ -348,14 +349,14 @@ namespace muGrid {
 
                 auto & side_info = info[side];
                 side_info.nb_dof = nb_dof;
-                // host: array of structures (dofs of a pixel adjacent);
-                // device: structure of arrays (one plane per dof)
+                // array of structures: dofs of a pixel adjacent;
+                // structure of arrays: one plane per dof
                 Index_t nb_pixels{1};
                 for (Dim_t dir{0}; dir < Dim; ++dir) {
                     nb_pixels *= with_ghosts[dir];
                 }
-                side_info.stride_dof = device ? nb_pixels : 1;
-                const Index_t pixel_scalars{device ? 1 : nb_dof};
+                side_info.stride_dof = soa ? nb_pixels : 1;
+                const Index_t pixel_scalars{soa ? 1 : nb_dof};
                 side_info.offset = 0;
                 Index_t expected_pixel_stride{1};
                 for (Dim_t dir{0}; dir < Dim; ++dir) {

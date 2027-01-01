@@ -64,10 +64,14 @@ namespace muGrid {
     struct SparseOperatorCacheKey {
         DynGridIndex nb_grid_pts;
         Index_t nb_nodal_components;
+        //! layout of the fields the indices address (host operators only:
+        //! the device layout is fixed)
+        StorageOrder storage_order{StorageOrder::ArrayOfStructures};
 
         bool operator==(const SparseOperatorCacheKey & other) const {
             return nb_grid_pts == other.nb_grid_pts &&
-                   nb_nodal_components == other.nb_nodal_components;
+                   nb_nodal_components == other.nb_nodal_components &&
+                   storage_order == other.storage_order;
         }
     };
 
@@ -491,7 +495,8 @@ namespace muGrid {
          */
         const SparseOperatorSoA<HostSpace> &
         get_apply_operator(const DynGridIndex & nb_grid_pts,
-                           const Index_t nb_nodal_components) const;
+                           const Index_t nb_nodal_components,
+                           const StorageOrder storage_order) const;
 
         /**
          * @brief Get or create sparse operator for transpose operation
@@ -502,7 +507,8 @@ namespace muGrid {
          */
         const SparseOperatorSoA<HostSpace> &
         get_transpose_operator(const DynGridIndex & nb_grid_pts,
-                               const Index_t nb_nodal_components) const;
+                               const Index_t nb_nodal_components,
+                               const StorageOrder storage_order) const;
 
         /**
          * @brief Create sparse operator with row-major ordering
@@ -740,7 +746,8 @@ namespace muGrid {
         const DynGridIndex & nb_grid_pts, Index_t nb_nodal_components) const {
         // Rebuild when the cache is empty or was built for a different grid /
         // number of components (the precomputed indices are grid-specific).
-        const SparseOperatorCacheKey key{nb_grid_pts, nb_nodal_components};
+        const SparseOperatorCacheKey key{nb_grid_pts, nb_nodal_components,
+                                         DeviceSpace::storage_order};
         const bool stale = this->cached_device_key_.has_value() &&
                            !(this->cached_device_key_.value() == key);
         if (!this->cached_device_apply_op_.has_value() || stale) {
@@ -770,7 +777,8 @@ namespace muGrid {
         const DynGridIndex & nb_grid_pts, Index_t nb_nodal_components) const {
         // Rebuild when the cache is empty or was built for a different grid /
         // number of components (the precomputed indices are grid-specific).
-        const SparseOperatorCacheKey key{nb_grid_pts, nb_nodal_components};
+        const SparseOperatorCacheKey key{nb_grid_pts, nb_nodal_components,
+                                         DeviceSpace::storage_order};
         const bool stale = this->cached_device_key_.has_value() &&
                            !(this->cached_device_key_.value() == key);
         if (!this->cached_device_transpose_op_.has_value() || stale) {

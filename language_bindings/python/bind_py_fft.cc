@@ -246,10 +246,12 @@ void add_fft_engine(py::module & mod) {
                        const DynGridIndex & nb_ghosts_left,
                        const DynGridIndex & nb_ghosts_right,
                        const SubPtMap_t & nb_sub_pts,
-                       const std::string & decomposition) {
+                       const std::string & decomposition,
+                       muGrid::StorageOrder storage_order) {
              return new PyFFTEngine(nb_domain_grid_pts, comm, nb_ghosts_left,
                                     nb_ghosts_right, nb_sub_pts,
-                                    muGrid::Device::cpu(), decomposition);
+                                    muGrid::Device::cpu(), decomposition,
+                                    storage_order);
            }),
            "nb_domain_grid_pts"_a,
            "comm"_a = Communicator(),
@@ -257,6 +259,7 @@ void add_fft_engine(py::module & mod) {
            "nb_ghosts_right"_a = DynGridIndex{},
            "nb_sub_pts"_a = SubPtMap_t{},
            "decomposition"_a = "auto",
+           "storage_order"_a = muGrid::StorageOrder::ArrayOfStructures,
            R"(
            Construct an FFT engine.
 
