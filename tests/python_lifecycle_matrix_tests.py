@@ -563,3 +563,96 @@ def test_process_with_gpu_ends_cleanly(tmp_path, start, cupy_import, end,
     for report in reports:
         assert report == ["torn_down", "python", str(with_mpi),
                           str(finalized), "0", "0", "0", kokkos], context
+
+
+# Device memory and Kokkos in one process: the Kokkos kernels run on the
+# device fields, Kokkos is finalised at the teardown and the device memory
+# is freed after it.
+GPU_KOKKOS_WORK = """
+keep = []
+
+def work(path):
+    device = muGrid.Device.gpu()
+    decomposition = muGrid.CartesianDecomposition(
+        comm, [16, 16], [1, comm.size], (1, 1), (1, 1), device=device)
+    ghosted = decomposition.real_field("ghosted")
+    laplacian = decomposition.real_field("laplacian")
+    # Array views of device fields are CuPy arrays: a process without CuPy
+    # must not touch them, or it would import CuPy after all
+    with_cupy = "cupy" in sys.modules
+    if with_cupy:
+        ghosted.p[...] = 1.0
+    else:
+        ghosted.set_zero()
+    laplacian.set_zero()
+    decomposition.communicate_ghosts(ghosted)
+    # Starts Kokkos the first time, on the device of the fields
+    muGrid.kokkos.laplace(ghosted, laplacian)
+    assert muGrid.kokkos.vecdot(laplacian, laplacian) == 0
+    if with_cupy:
+        assert float(abs(laplacian.p).max()) == 0
+        assert muGrid.kokkos.vecdot(ghosted, ghosted) == ghosted.p.size
+    else:
+        assert muGrid.kokkos.vecdot(ghosted, ghosted) == 0
+        assert "cupy" not in sys.modules
+    assert muGrid.kokkos.state() == "running"
+    assert muGrid.kokkos.device_id() == 0
+    # ... and a host field in the same process
+    host = muGrid.CartesianDecomposition(
+        comm, [16, 16], [1, comm.size], (1, 1), (1, 1))
+    on_host = host.real_field("on-host")
+    on_host.p[...] = 2.0
+    assert muGrid.kokkos.vecdot(on_host, on_host) == 4 * on_host.p.size
+    keep.extend([decomposition, ghosted, laplacian, host, on_host])
+    if with_cupy:
+        import cupy
+        keep.append(cupy.ones(1024) + cupy.asarray(ghosted.s).sum())
+    emit("WORKED")
+"""
+
+
+@pytest.mark.parametrize("start, cupy_import, end, nb_ranks",
+                         list(_gpu_cells()))
+def test_process_with_gpu_and_kokkos_ends_cleanly(tmp_path, start,
+                                                  cupy_import, end,
+                                                  nb_ranks):
+    if not muGrid.has_kokkos:
+        pytest.skip("muGrid was built without Kokkos")
+    if not muGrid.is_gpu_available():
+        pytest.skip("needs a GPU")
+    if start != "serial" and not muGrid.has_mpi:
+        pytest.skip("needs an MPI build")
+    if start in NEEDS_MPI4PY and not HAS_MPI4PY:
+        pytest.skip("needs mpi4py")
+    if nb_ranks > 1 and not HAS_MPIEXEC:
+        pytest.skip("needs mpiexec")
+    if cupy_import != "no_cupy":
+        pytest.importorskip("cupy")
+
+    code, exit_code, env = ENDS[end]
+    program = "\n".join([
+        PRELUDE,
+        "import cupy" if cupy_import == "cupy_first" else "",
+        textwrap.dedent(STARTS[start]),
+        "import cupy" if cupy_import == "cupy_last" else "",
+        GPU_KOKKOS_WORK, "path = None", textwrap.dedent(code)])
+    command = [sys.executable, "-c", program]
+    if nb_ranks > 1:
+        command = ["mpiexec", "-n", str(nb_ranks), "--oversubscribe"] + command
+    result = subprocess.run(
+        command, capture_output=True, text=True, timeout=300,
+        env=dict(os.environ, **env), cwd=str(tmp_path))
+    context = f"\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+
+    assert result.returncode == exit_code, context
+    for marker in ABORT_MARKERS:
+        assert marker not in result.stderr, f"{marker!r} in stderr{context}"
+    lines = result.stdout.splitlines()
+    assert lines.count("WORKED") == nb_ranks, context
+    reports = [line.split()[1:] for line in lines
+               if line.startswith("REPORT ")]
+    assert len(reports) == nb_ranks, context
+    state, trigger, initialized, finalized = _expected_report(start, end)
+    for report in reports:
+        assert report == [state, trigger, str(initialized), str(finalized),
+                          "0", "0", "0", "finalized"], context

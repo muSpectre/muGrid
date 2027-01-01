@@ -33,12 +33,14 @@ subprocess_ok = pytest.mark.skipif(
 )
 
 
-def _decomposition(comm, nb_grid_pts):
+def _decomposition(comm, nb_grid_pts, **kwargs):
+    """Split along the last axis, which grows with the number of ranks: every
+    rank holds `nb_grid_pts`"""
     dim = len(nb_grid_pts)
     nb_grid_pts = list(nb_grid_pts[:-1]) + [nb_grid_pts[-1] * comm.size]
     return muGrid.CartesianDecomposition(
         comm, nb_grid_pts, [1] * (dim - 1) + [comm.size], (1,) * dim,
-        (1,) * dim)
+        (1,) * dim, **kwargs)
 
 
 def _field(decomposition, name, dtype, components=()):
@@ -180,10 +182,248 @@ def test_what_is_built_in():
     assert muGrid.kokkos.backend() in ("Serial", "OpenMP", "Cuda", "HIP")
     major, minor, patch = (int(n) for n in muGrid.kokkos.version().split("."))
     assert major >= 5
+    assert muGrid.kokkos.host_backend() in ("Serial", "OpenMP")
     muGrid.kokkos.ensure_initialized()
     muGrid.kokkos.ensure_initialized()  # does nothing the second time
     assert muGrid.kokkos.concurrency() >= 1
     assert muGrid.kokkos.find_foreign_kokkos() == []
+    if muGrid.kokkos.backend() in ("Cuda", "HIP"):
+        assert muGrid.kokkos.device_id() >= 0
+    else:
+        assert muGrid.kokkos.device_id() == -1
+        assert muGrid.kokkos.host_backend() == muGrid.kokkos.backend()
+
+
+# -- on a device ----------------------------------------------------------- #
+
+
+def _on_device(array):
+    import cupy
+    return cupy.asnumpy(array)
+
+
+with_device = pytest.mark.skipif(
+    not (muGrid.has_kokkos and muGrid.has_gpu and muGrid.is_gpu_available()),
+    reason="needs muGrid with Kokkos and a GPU")
+
+
+@with_device
+@pytest.mark.parametrize("nb_grid_pts", [(9, 8), (6, 5, 4)])
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_device_kernels_give_what_the_host_kernels_give(comm, nb_grid_pts,
+                                                        dtype):
+    """The same source on both: the device result equals the host result"""
+    pytest.importorskip("cupy")
+    import cupy
+    results = {}
+    rng = np.random.default_rng(1)
+    values = None
+    for device in ("cpu", "gpu"):
+        decomposition = _decomposition(comm, nb_grid_pts, device=device)
+        u = decomposition.real_field("u", dtype=dtype)
+        lap = decomposition.real_field("lap", dtype=dtype)
+        v = decomposition.real_field("v", (3,), dtype=dtype)
+        if values is None:
+            values = (rng.standard_normal(u.s.shape),
+                      rng.standard_normal(v.s.shape))
+        xp = cupy if device == "gpu" else np
+        u.s[...] = xp.asarray(values[0], dtype=dtype)
+        v.s[...] = xp.asarray(values[1], dtype=dtype)
+        decomposition.communicate_ghosts(u)
+        muGrid.kokkos.laplace(u, lap, 1.5)
+        results[device] = (
+            np.array(lap.s) if device == "cpu" else _on_device(lap.s),
+            float(muGrid.kokkos.vecdot(v, v)))
+    eps = float(np.finfo(dtype).eps)
+    np.testing.assert_allclose(results["gpu"][0], results["cpu"][0],
+                               rtol=0, atol=64 * eps
+                               * np.abs(results["cpu"][0]).max())
+    assert results["gpu"][1] == pytest.approx(results["cpu"][1],
+                                              rel=64 * eps)
+    assert np.abs(results["cpu"][0]).max() > 0
+    assert muGrid.kokkos.backend() in ("Cuda", "HIP")
+    assert muGrid.kokkos.device_id() == 0
+
+
+@with_device
+def test_device_kernels_refuse_mixed_fields():
+    device = muGrid.GlobalFieldCollection(
+        [6, 4], nb_ghosts_left=[1, 1], nb_ghosts_right=[1, 1],
+        device=muGrid.Device.gpu())
+    host = muGrid.GlobalFieldCollection(
+        [6, 4], nb_ghosts_left=[1, 1], nb_ghosts_right=[1, 1])
+    with pytest.raises(TypeError):
+        muGrid.kokkos.laplace(host.real_field("a"), device.real_field("b"))
+    with pytest.raises(TypeError):
+        muGrid.kokkos.vecdot(device.real_field("c"), host.real_field("d"))
+
+
+@with_device
+@subprocess_ok
+def test_kokkos_runs_on_one_device_per_process():
+    """Fields on a second GPU are refused once Kokkos runs on the first"""
+    pytest.importorskip("cupy")  # counts the devices in the subprocess
+    out = _run("""
+        import muGrid
+        import cupy
+        if cupy.cuda.runtime.getDeviceCount() < 2:
+            print("ONE DEVICE")
+            raise SystemExit(0)
+        fields = []
+        for device_id in (1, 0):
+            collection = muGrid.GlobalFieldCollection(
+                [6, 4], nb_ghosts_left=[1, 1], nb_ghosts_right=[1, 1],
+                device=muGrid.Device.gpu(device_id))
+            fields.append((collection, collection.real_field("a"),
+                           collection.real_field("b")))
+        muGrid.kokkos.laplace(fields[0][1], fields[0][2])
+        assert muGrid.kokkos.device_id() == 1
+        try:
+            muGrid.kokkos.laplace(fields[1][1], fields[1][2])
+        except RuntimeError as error:
+            assert "one GPU per process" in str(error), error
+            print("REFUSED")
+        """)
+    assert out.returncode == 0, out.stderr
+    if "ONE DEVICE" in out.stdout:
+        pytest.skip("needs two GPUs")
+    assert "REFUSED" in out.stdout, out.stdout + out.stderr
+
+
+@with_device
+@subprocess_ok
+def test_kokkos_started_on_a_named_device_serves_host_fields_first():
+    """A process on its second GPU names the device before a host field
+    starts Kokkos, which would take device 0"""
+    pytest.importorskip("cupy")  # counts the devices in the subprocess
+    out = _run("""
+        import muGrid
+        import cupy
+        if cupy.cuda.runtime.getDeviceCount() < 2:
+            print("ONE DEVICE")
+            raise SystemExit(0)
+        muGrid.kokkos.ensure_initialized(1)
+        assert muGrid.kokkos.device_id() == 1
+        host = muGrid.GlobalFieldCollection(
+            [6, 4], nb_ghosts_left=[1, 1], nb_ghosts_right=[1, 1])
+        a = host.real_field("a")
+        a.s[...] = 2.0
+        assert muGrid.kokkos.vecdot(a, a) == 4 * 6 * 4
+        device = muGrid.GlobalFieldCollection(
+            [6, 4], nb_ghosts_left=[1, 1], nb_ghosts_right=[1, 1],
+            device=muGrid.Device.gpu(1))
+        b = device.real_field("b")
+        b.set_zero()
+        assert muGrid.kokkos.vecdot(b, b) == 0
+        print("WORKED")
+        """)
+    assert out.returncode == 0, out.stderr
+    if "ONE DEVICE" in out.stdout:
+        pytest.skip("needs two GPUs")
+    assert "WORKED" in out.stdout, out.stdout + out.stderr
+
+
+@with_device
+@subprocess_ok
+def test_kokkos_with_a_device_backend_needs_a_device():
+    """Without a GPU in sight Kokkos cannot start, also not for host fields:
+    that is an error with a reason, and muGrid's own kernels go on"""
+    out = _run("""
+        import muGrid
+        host = muGrid.GlobalFieldCollection(
+            [6, 4], nb_ghosts_left=[1, 1], nb_ghosts_right=[1, 1])
+        a = host.real_field("a")
+        a.s[...] = 2.0
+        try:
+            muGrid.kokkos.vecdot(a, a)
+        except RuntimeError as error:
+            assert "no device is available" in str(error), error
+            print("REFUSED")
+        assert muGrid.kokkos.state() == "not started"
+        assert muGrid.linalg.vecdot(a, a) == 4 * 6 * 4
+        print("HOST KERNELS WORK")
+        """, env={"CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": "",
+                  "ROCR_VISIBLE_DEVICES": ""})
+    assert out.returncode == 0, out.stderr
+    assert "REFUSED" in out.stdout, out.stdout + out.stderr
+    assert "HOST KERNELS WORK" in out.stdout, out.stdout + out.stderr
+
+
+@with_device
+@subprocess_ok
+def test_kernels_leave_the_current_device_as_it_was():
+    """Kokkos selects its own device when it starts, runs a kernel and is
+    finalised. A process that computes on another one finds that one
+    selected afterwards, as after muGrid's own kernels."""
+    pytest.importorskip("cupy")
+    out = _run("""
+        import muGrid
+        import cupy
+        runtime = cupy.cuda.runtime
+        if runtime.getDeviceCount() < 2:
+            print("ONE DEVICE")
+            raise SystemExit(0)
+
+        def fields(**kwargs):
+            collection = muGrid.GlobalFieldCollection(
+                [6, 4], nb_ghosts_left=[1, 1], nb_ghosts_right=[1, 1],
+                **kwargs)
+            return (collection, collection.real_field("a"),
+                    collection.real_field("b"))
+
+        _, host_a, _ = fields()
+        host_a.s[...] = 2.0
+        first, a, b = fields(device=muGrid.Device.gpu(0))
+        with cupy.cuda.Device(0):
+            a.sg[...] = 3.0
+            b.sg[...] = 1.0
+        # Allocating on the second device leaves it selected
+        second = fields(device=muGrid.Device.gpu(1))
+        runtime.setDevice(1)
+
+        # Starts Kokkos, on device 0
+        assert muGrid.kokkos.vecdot(host_a, host_a) == 4 * 6 * 4
+        assert muGrid.kokkos.device_id() == 0
+        assert runtime.getDevice() == 1, "start-up"
+        muGrid.kokkos.laplace(a, b)
+        assert runtime.getDevice() == 1, "laplace"
+        assert muGrid.kokkos.vecdot(a, a) == 9 * 6 * 4
+        assert runtime.getDevice() == 1, "vecdot"
+        with cupy.cuda.Device(0):
+            assert float(abs(b.s).max()) == 0
+        # A refused kernel, too
+        runtime.setDevice(0)
+        try:
+            muGrid.kokkos.vecdot(second[1], second[1])
+        except RuntimeError:
+            print("REFUSED")
+        assert runtime.getDevice() == 0, "refusal"
+        runtime.setDevice(1)
+        muGrid._muGrid.runtime_shutdown(False)
+        assert muGrid.kokkos.state() == "finalized"
+        assert runtime.getDevice() == 1, "teardown"
+        print("WORKED")
+        """)
+    assert out.returncode == 0, out.stderr
+    if "ONE DEVICE" in out.stdout:
+        pytest.skip("needs two GPUs")
+    assert "REFUSED" in out.stdout, out.stdout + out.stderr
+    assert "WORKED" in out.stdout, out.stdout + out.stderr
+
+
+@pytest.mark.skipif(
+    not (muGrid.has_kokkos and muGrid.has_gpu),
+    reason="needs muGrid with Kokkos and a device backend")
+def test_build_names_the_architecture_kokkos_was_configured_for():
+    """muGrid's device code is compiled for that one alone, whatever
+    CMAKE_CUDA_ARCHITECTURES or CMAKE_HIP_ARCHITECTURES say"""
+    assert muGrid.device_arch
+    assert "," not in muGrid.device_arch
+    options = muGrid.build_info()["options"].split("; ")
+    named = [option.split("=", 1)[1] for option in options
+             if option.startswith(("CUDA_ARCHITECTURES=",
+                                   "HIP_ARCHITECTURES="))]
+    assert named == [muGrid.device_arch]
 
 
 # -- the start-up protocol ------------------------------------------------- #
@@ -323,6 +563,8 @@ def test_second_copy_of_kokkos_is_refused(visible_to_all):
 def test_build_without_kokkos_says_so():
     assert muGrid.kokkos.state() == "not built"
     assert muGrid.kokkos.backend() == ""
+    assert muGrid.kokkos.host_backend() == ""
+    assert muGrid.kokkos.device_id() == -1
     assert muGrid.kokkos.version() == ""
     assert muGrid.kokkos.find_foreign_kokkos() == []
     collection = muGrid.GlobalFieldCollection(

@@ -204,6 +204,22 @@ if(MUGRID_ENABLE_KOKKOS)
         kokkos/kokkos_runtime.cc kokkos/kokkos_kernels.cc
         PROPERTIES COMPILE_OPTIONS
         "-fvisibility=hidden;-fvisibility-inlines-hidden")
+    if(MUGRID_KOKKOS_DEVICE_LANGUAGE)
+        # With a device backend Kokkos is a library of the CUDA or HIP
+        # language: what includes it is compiled as that language, for the
+        # architecture Kokkos was configured for. The property holds for
+        # the target, hence for muGrid's own device sources too.
+        set_source_files_properties(
+            kokkos/kokkos_runtime.cc kokkos/kokkos_kernels.cc
+            PROPERTIES LANGUAGE ${MUGRID_KOKKOS_DEVICE_LANGUAGE})
+        set_property(
+            TARGET muGrid
+            PROPERTY ${MUGRID_KOKKOS_DEVICE_LANGUAGE}_ARCHITECTURES
+                     ${MUGRID_KOKKOS_DEVICE_ARCHITECTURES})
+        set_property(
+            TARGET muGrid
+            PROPERTY ${MUGRID_KOKKOS_DEVICE_LANGUAGE}_STANDARD 20)
+    endif()
     if(UNIX AND NOT APPLE)
         target_link_libraries(muGrid PUBLIC ${CMAKE_DL_LIBS})
     endif()

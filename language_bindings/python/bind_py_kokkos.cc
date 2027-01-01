@@ -46,6 +46,11 @@ using muGrid::Real;
 using muGrid::Real32;
 using RealFieldHost = muGrid::TypedField<Real, HostSpace>;
 using Real32FieldHost = muGrid::TypedField<Real32, HostSpace>;
+#if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+using RealFieldDevice = muGrid::TypedField<Real, muGrid::DefaultDeviceSpace>;
+using Real32FieldDevice =
+    muGrid::TypedField<Real32, muGrid::DefaultDeviceSpace>;
+#endif
 
 void add_kokkos(py::module & mod) {
   namespace kokkos = muGrid::kokkos;
@@ -88,9 +93,21 @@ void add_kokkos(py::module & mod) {
           copy of Kokkos in the process is refused. Raises a RuntimeError
           if Kokkos or muGrid has been torn down already: Kokkos starts
           once per process.
+
+          In a build with a device backend, `device_id` is the GPU Kokkos
+          starts on (default: device 0) and stays on. A process whose
+          fields are on another GPU calls this with that device before
+          the first Kokkos kernel on a host field, which would otherwise
+          start Kokkos on device 0.
           )pbdoc");
   sub.def("backend", &kokkos::get_backend,
-          "Name of the default execution space, e.g. \"OpenMP\".");
+          "Name of the default execution space, e.g. \"OpenMP\" or, in a "
+          "build with a device backend, \"Cuda\".");
+  sub.def("host_backend", &kokkos::get_host_backend,
+          "Name of the execution space of host fields, e.g. \"OpenMP\".");
+  sub.def("device_id", &kokkos::get_device_id,
+          "The device Kokkos runs on, or -1 if it does not run or has no "
+          "device backend. Kokkos runs on one device per process.");
   sub.def("version", &kokkos::get_version,
           "Version of the Kokkos that is built in.");
   sub.def("concurrency", &kokkos::get_concurrency,
@@ -131,4 +148,32 @@ void add_kokkos(py::module & mod) {
         return kokkos::vecdot(a, b);
       },
       "a"_a, "b"_a);
+
+#if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+  // The same kernels on device fields, dispatched on the device
+  sub.def(
+      "laplace",
+      [](const RealFieldDevice & input, RealFieldDevice & output, Real scale,
+         bool increment) { kokkos::laplace(input, output, scale, increment); },
+      "input"_a, "output"_a, "scale"_a = 1.0, "increment"_a = false);
+  sub.def(
+      "laplace",
+      [](const Real32FieldDevice & input, Real32FieldDevice & output,
+         Real32 scale, bool increment) {
+        kokkos::laplace(input, output, scale, increment);
+      },
+      "input"_a, "output"_a, "scale"_a = 1.0f, "increment"_a = false);
+  sub.def(
+      "vecdot",
+      [](const RealFieldDevice & a, const RealFieldDevice & b) {
+        return kokkos::vecdot(a, b);
+      },
+      "a"_a, "b"_a);
+  sub.def(
+      "vecdot",
+      [](const Real32FieldDevice & a, const Real32FieldDevice & b) {
+        return kokkos::vecdot(a, b);
+      },
+      "a"_a, "b"_a);
+#endif
 }

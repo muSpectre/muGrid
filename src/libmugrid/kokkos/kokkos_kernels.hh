@@ -41,9 +41,12 @@ namespace muGrid {
         /**
          * The kernels of the Kokkos gate: one stencil, one reduction. Each
          * wraps the memory of muGrid fields in unmanaged Kokkos views,
-         * which own nothing, and dispatches a functor over them. They
-         * start Kokkos at their first use (kokkos_runtime.hh) and throw a
-         * RuntimeError in a build without Kokkos.
+         * which own nothing, and dispatches a functor over them: on the
+         * host execution space for host fields and, in a build with CUDA
+         * or HIP, on the device for device fields, from the same source.
+         * They start Kokkos at their first use (kokkos_runtime.hh), on the
+         * device of their fields, and throw a RuntimeError in a build
+         * without Kokkos.
          *
          * This header names no Kokkos type; see kokkos_runtime.hh.
          */
@@ -67,7 +70,7 @@ namespace muGrid {
         /**
          * Sum of a[i] b[i] over the interior (ghosts excluded) of this
          * process and over all components and sub-points. The fields live
-         * on one global collection, in either host layout. Single
+         * on one global collection. Single
          * precision is multiplied and summed in double and returned so,
          * like linalg::vecdot: the sum of a large grid leaves the range of
          * a float.
@@ -76,6 +79,22 @@ namespace muGrid {
                     const TypedFieldBase<Real> & b);
         Real vecdot(const TypedFieldBase<Real32> & a,
                     const TypedFieldBase<Real32> & b);
+
+#if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+        //! The same kernels on device fields. Kokkos runs on one device per
+        //! process: fields on another one than it was started on are
+        //! refused.
+        void laplace(const TypedFieldBase<Real, DefaultDeviceSpace> & input,
+                     TypedFieldBase<Real, DefaultDeviceSpace> & output,
+                     Real scale = 1, bool increment = false);
+        void laplace(const TypedFieldBase<Real32, DefaultDeviceSpace> & input,
+                     TypedFieldBase<Real32, DefaultDeviceSpace> & output,
+                     Real32 scale = 1, bool increment = false);
+        Real vecdot(const TypedFieldBase<Real, DefaultDeviceSpace> & a,
+                    const TypedFieldBase<Real, DefaultDeviceSpace> & b);
+        Real vecdot(const TypedFieldBase<Real32, DefaultDeviceSpace> & a,
+                    const TypedFieldBase<Real32, DefaultDeviceSpace> & b);
+#endif
 
     }  // namespace kokkos
 }  // namespace muGrid

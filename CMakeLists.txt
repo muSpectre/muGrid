@@ -269,6 +269,39 @@ if(MUGRID_ENABLE_KOKKOS)
     endif()
     set(Kokkos_ENABLE_SERIAL ON CACHE BOOL "" FORCE)
     set(Kokkos_ENABLE_OPENMP ${MUGRID_KOKKOS_OPENMP} CACHE BOOL "" FORCE)
+    # A device backend next to muGrid's own: Kokkos is then compiled as the
+    # CUDA or HIP language of CMake, like muGrid's device sources (and not
+    # through a compiler wrapper), for exactly one GPU architecture. Kokkos
+    # detects the architecture of the GPU it is configured on; on a machine
+    # without one, name it (e.g. -DKokkos_ARCH_AMPERE80=ON).
+    set(MUGRID_KOKKOS_DEVICE_LANGUAGE "")
+    if(MUGRID_ENABLE_CUDA)
+        set(MUGRID_KOKKOS_DEVICE_LANGUAGE CUDA)
+    elseif(MUGRID_ENABLE_HIP)
+        set(MUGRID_KOKKOS_DEVICE_LANGUAGE HIP)
+    endif()
+    # Forced both ways: a build directory that is reconfigured without
+    # CUDA or HIP, or from one to the other, must not keep a backend
+    set(Kokkos_ENABLE_CUDA OFF CACHE BOOL "" FORCE)
+    set(Kokkos_ENABLE_HIP OFF CACHE BOOL "" FORCE)
+    set(Kokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE OFF CACHE BOOL "" FORCE)
+    if(MUGRID_KOKKOS_DEVICE_LANGUAGE)
+        if(CMAKE_VERSION VERSION_LESS 3.25.2)
+            message(FATAL_ERROR
+                    "MUGRID_ENABLE_KOKKOS with CUDA or HIP needs CMake 3.25.2 "
+                    "or newer")
+        endif()
+        set(Kokkos_ENABLE_${MUGRID_KOKKOS_DEVICE_LANGUAGE} ON
+            CACHE BOOL "" FORCE)
+        set(Kokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE ON CACHE BOOL "" FORCE)
+        if(MUGRID_ENABLE_HIP)
+            # rocThrust only serves Kokkos' sort and scan algorithms, which
+            # muGrid does not use; not needing it keeps the ROCm packages
+            # a build depends on to those of muGrid's own HIP code
+            set(Kokkos_ENABLE_ROCTHRUST OFF CACHE BOOL
+                "Kokkos algorithms use rocThrust")
+        endif()
+    endif()
     set(Kokkos_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
     set(Kokkos_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(Kokkos_ENABLE_BENCHMARKS OFF CACHE BOOL "" FORCE)
@@ -276,7 +309,8 @@ if(MUGRID_ENABLE_KOKKOS)
     # with hidden symbols; only for Kokkos' own targets
     set(_mugrid_kokkos_settings
         BUILD_SHARED_LIBS CMAKE_POSITION_INDEPENDENT_CODE
-        CMAKE_CXX_VISIBILITY_PRESET CMAKE_VISIBILITY_INLINES_HIDDEN)
+        CMAKE_CXX_VISIBILITY_PRESET CMAKE_CUDA_VISIBILITY_PRESET
+        CMAKE_HIP_VISIBILITY_PRESET CMAKE_VISIBILITY_INLINES_HIDDEN)
     foreach(_setting IN LISTS _mugrid_kokkos_settings)
         if(DEFINED ${_setting})
             set(_mugrid_saved_${_setting} "${${_setting}}")
@@ -285,6 +319,8 @@ if(MUGRID_ENABLE_KOKKOS)
     set(BUILD_SHARED_LIBS OFF)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
     set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+    set(CMAKE_CUDA_VISIBILITY_PRESET hidden)
+    set(CMAKE_HIP_VISIBILITY_PRESET hidden)
     set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
     if(CMAKE_VERSION VERSION_LESS 3.28)
         FetchContent_GetProperties(kokkos)
@@ -304,6 +340,24 @@ if(MUGRID_ENABLE_KOKKOS)
             unset(${_setting})
         endif()
     endforeach()
+    # The one GPU architecture Kokkos was configured for: muGrid's sources
+    # that include Kokkos must be compiled for the same one
+    set(MUGRID_KOKKOS_DEVICE_ARCHITECTURES "")
+    if(MUGRID_KOKKOS_DEVICE_LANGUAGE)
+        get_directory_property(
+            MUGRID_KOKKOS_DEVICE_ARCHITECTURES
+            DIRECTORY ${kokkos_SOURCE_DIR}
+            DEFINITION KOKKOS_${MUGRID_KOKKOS_DEVICE_LANGUAGE}_ARCHITECTURES)
+        if(NOT MUGRID_KOKKOS_DEVICE_ARCHITECTURES)
+            message(FATAL_ERROR
+                    "Kokkos did not settle on a GPU architecture; name one, "
+                    "e.g. -DKokkos_ARCH_AMPERE80=ON")
+        endif()
+        message(STATUS
+                "Kokkos ${MUGRID_KOKKOS_DEVICE_LANGUAGE} backend for "
+                "architecture ${MUGRID_KOKKOS_DEVICE_ARCHITECTURES}; muGrid's "
+                "device sources are compiled for it alone")
+    endif()
     message(STATUS "Kokkos ${MUGRID_KOKKOS_FETCH_VERSION} is built into muGrid "
                    "(OpenMP backend: ${MUGRID_KOKKOS_OPENMP})")
 endif()
@@ -575,15 +629,18 @@ elseif(MUGRID_NATIVE_ARCH AND MUGRID_HAS_MCPU_NATIVE)
 else()
     string(APPEND MUGRID_BUILD_OPTIONS "; arch=default")
 endif()
-# Kokkos, if it is built in, and its host backends
+# Kokkos, if it is built in, and its backends
 if(MUGRID_ENABLE_KOKKOS)
+    set(_mugrid_kokkos_backends "Serial")
     if(MUGRID_KOKKOS_OPENMP)
-        string(APPEND MUGRID_BUILD_OPTIONS
-               "; kokkos=${MUGRID_KOKKOS_FETCH_VERSION} (Serial, OpenMP)")
-    else()
-        string(APPEND MUGRID_BUILD_OPTIONS
-               "; kokkos=${MUGRID_KOKKOS_FETCH_VERSION} (Serial)")
+        string(APPEND _mugrid_kokkos_backends ", OpenMP")
     endif()
+    if(MUGRID_KOKKOS_DEVICE_LANGUAGE)
+        string(APPEND _mugrid_kokkos_backends
+               ", ${MUGRID_KOKKOS_DEVICE_LANGUAGE}")
+    endif()
+    string(APPEND MUGRID_BUILD_OPTIONS
+           "; kokkos=${MUGRID_KOKKOS_FETCH_VERSION} (${_mugrid_kokkos_backends})")
 else()
     string(APPEND MUGRID_BUILD_OPTIONS "; kokkos=OFF")
 endif()
@@ -598,8 +655,13 @@ foreach(_gpu IN ITEMS CUDA HIP)
             string(APPEND MUGRID_BUILD_OPTIONS
                    "; ${_gpu}FLAGS_${_config}=${CMAKE_${_gpu}_FLAGS_${_config}}")
         endforeach()
+        # With Kokkos the library is compiled for Kokkos' architecture alone
+        set(_gpu_architectures "${CMAKE_${_gpu}_ARCHITECTURES}")
+        if(MUGRID_KOKKOS_DEVICE_ARCHITECTURES)
+            set(_gpu_architectures "${MUGRID_KOKKOS_DEVICE_ARCHITECTURES}")
+        endif()
         string(APPEND MUGRID_BUILD_OPTIONS
-               "; ${_gpu}_ARCHITECTURES=${CMAKE_${_gpu}_ARCHITECTURES}")
+               "; ${_gpu}_ARCHITECTURES=${_gpu_architectures}")
     endif()
 endforeach()
 string(APPEND MUGRID_BUILD_OPTIONS "; coverage=${MUGRID_ENABLE_COVERAGE}")
