@@ -72,7 +72,8 @@ def test_laplace_gives_what_the_operator_gives(comm, nb_grid_pts, dtype):
     by_kokkos = _field(decomposition, "by_kokkos", dtype)
     by_hand = _field(decomposition, "by_hand", dtype)
     _fill(decomposition, u, 1)
-    tolerance = 32 * np.finfo(dtype).eps * np.abs(u.s).max() * 1.5
+    tolerance = 32 * float(np.finfo(dtype).eps) * float(
+        np.abs(u.s).max()) * 1.5
 
     muGrid.LaplaceOperator(len(nb_grid_pts), 1.5).apply(u, by_hand)
     muGrid.kokkos.laplace(u, by_kokkos, 1.5)
@@ -110,13 +111,14 @@ def test_vecdot_gives_what_the_reduction_gives(nb_grid_pts, dof_order,
     b.sg[...] = rng.standard_normal(b.sg.shape)
 
     expected = float(np.sum(a.s.astype(np.float64) * b.s))
-    got = muGrid.kokkos.vecdot(a, b)
-    assert got == pytest.approx(expected, rel=64 * np.finfo(dtype).eps,
-                                abs=64 * np.finfo(dtype).eps * a.s.size)
+    got = float(muGrid.kokkos.vecdot(a, b))
+    # Plain floats: pytest.approx refuses NumPy scalars as tolerances
+    eps = float(np.finfo(dtype).eps)
+    assert got == pytest.approx(expected, rel=64 * eps,
+                                abs=64 * eps * a.s.size)
     if dof_order == AoS:
-        assert got == pytest.approx(linalg.vecdot(a, b),
-                                    rel=64 * np.finfo(dtype).eps,
-                                    abs=64 * np.finfo(dtype).eps * a.s.size)
+        assert got == pytest.approx(float(linalg.vecdot(a, b)),
+                                    rel=64 * eps, abs=64 * eps * a.s.size)
     # The ghosts hold other values: leaving them out matters
     assert abs(float(np.sum(a.sg * b.sg)) - expected) > 1e-3
 
