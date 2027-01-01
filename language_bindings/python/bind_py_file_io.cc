@@ -72,7 +72,7 @@ namespace {
     if (location == types.end()) {
       throw muGrid::FileIOError(
           "A per-frame variable cannot have the dtype " +
-          py::cast<std::string>(py::str(dtype)) + ".");
+          py::cast<std::string>(py::str(py::handle(dtype))) + ".");
     }
     return location->second;
   }

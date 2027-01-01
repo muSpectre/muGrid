@@ -756,8 +756,9 @@ A field without ghosts is written from, and read into, its own buffer. Fields
 with ghosts, fields on a GPU, and local fields read in another order than the
 file has go through one staging buffer per file. It is allocated when fields
 are registered, as large as the largest of these fields needs (its entries
-without ghosts; for a field on a GPU, its whole buffer in addition), and
-`staging_buffer_size` reports it. Nothing is allocated when frames are written
+without ghosts; for a field on a GPU, its whole buffer, and its entries without
+ghosts in addition if it has ghosts or is reordered), and `staging_buffer_size`
+reports it. Nothing is allocated when frames are written
 or read.
 
 #### Per-frame quantities

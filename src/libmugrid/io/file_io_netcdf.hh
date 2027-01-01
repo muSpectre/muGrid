@@ -206,6 +206,7 @@ namespace muGrid {
       //! global collection: the box without ghosts in the buffer
       std::array<Index_t, 3> buffer_shape{1, 1, 1}, shape{1, 1, 1},
           ghosts{0, 0, 0};
+      bool packed{false};  //!< whether the block differs from the buffer
       bool staged{false};  //!< whether the block goes through the staging
       std::shared_ptr<const PointSet> points{};  //!< local collection
     };

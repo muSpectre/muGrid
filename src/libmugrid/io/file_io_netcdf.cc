@@ -460,6 +460,7 @@ namespace muGrid {
       }
       variable.staged = variable.buffer_shape != variable.shape;
     }
+    variable.packed = variable.staged;
     variable.staged |= on_device_only(field);
 
     // the axes before those of the pixels, as the file has them or gets them
@@ -513,7 +514,7 @@ namespace muGrid {
       const std::size_t size{field.get_element_size_in_bytes()};
       this->staging.resize(std::max(
           this->staging.size(),
-          size * (product(variable.count) +
+          size * ((variable.packed ? product(variable.count) : 0) +
                   (on_device_only(field) ? variable.nb_entries *
                                                field.get_nb_buffer_pixels()
                                          : 0))));
@@ -741,6 +742,15 @@ namespace muGrid {
     start.insert(start.begin(), frame);
     count.insert(count.begin(), 1);
 
+#if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+    if (field.is_on_device()) {
+      // The host does not order itself after the kernels that use the field,
+      // which matters where it accesses the buffer in place.
+      DeviceGuard device_guard{field.get_device_id()};
+      GPU_STREAM_SYNCHRONIZE_DEFAULT();
+    }
+#endif
+
     if (not variable.staged) {
       // the buffer of the field is the block of the file
       void * data{field.get_void_data_ptr(not field.is_on_device())};
@@ -754,16 +764,18 @@ namespace muGrid {
 
     // `buffer` is the buffer of the field, or a copy of that of a device
     // field at the start of the staging buffer; `block` is what the file
-    // gets, behind it. A read of a device field copies the buffer from the
-    // device as well, for the ghost pixels that the file does not have.
+    // gets: behind it, or the copy itself if there is nothing to leave out or
+    // to reorder. Otherwise a read copies the buffer from the device as well,
+    // for the ghost pixels that the file does not have.
     const bool device{on_device_only(field)};
     const std::size_t buffer_size{size * variable.nb_entries *
                                   nb_buffer_pixels};
     char * buffer{device ? this->staging.data()
                          : static_cast<char *>(field.get_void_data_ptr(
                                not field.is_on_device()))};
-    char * const block{this->staging.data() + (device ? buffer_size : 0)};
-    if (device) {
+    char * const block{this->staging.data() +
+                       (device and variable.packed ? buffer_size : 0)};
+    if (device and (write or variable.packed)) {
       copy_device_buffer(field, buffer, buffer_size, true);
     }
     // copy the rows of the box without ghosts, or the points in the order
@@ -808,7 +820,9 @@ namespace muGrid {
     }};
 
     if (write) {
-      copy(true);
+      if (variable.packed) {
+        copy(true);
+      }
       this->backend->put(name, start, count, block, variable.type);
       return;
     }
@@ -825,7 +839,9 @@ namespace muGrid {
     } else {
       this->backend->get(name, start, count, block, variable.type);
     }
-    copy(false);
+    if (variable.packed) {
+      copy(false);
+    }
     if (device) {
       copy_device_buffer(field, buffer, buffer_size, false);
     }
