@@ -251,3 +251,15 @@ if(MUGRID_ENABLE_PYTHON)
         message(STATUS "pytest not available in ${MUGRID_PYTHON_EXECUTABLE}, skipping Python tests")
     endif()
 endif()
+
+# Each test runs in a directory of its own. The file I/O tests write files with
+# fixed names into the working directory, and the same suite is registered for
+# several rank counts: in a shared directory, `ctest -j` lets these runs
+# overwrite each other's files. Keep this after the last add_test.
+get_property(MUGRID_REGISTERED_TESTS DIRECTORY PROPERTY TESTS)
+foreach(TEST_NAME IN LISTS MUGRID_REGISTERED_TESTS)
+    set(TEST_WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${TEST_NAME})
+    file(MAKE_DIRECTORY ${TEST_WORKING_DIRECTORY})
+    set_tests_properties(${TEST_NAME} PROPERTIES
+        WORKING_DIRECTORY ${TEST_WORKING_DIRECTORY})
+endforeach()
