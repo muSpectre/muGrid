@@ -116,9 +116,8 @@ def test_vecdot_gives_what_the_reduction_gives(nb_grid_pts, dof_order,
     eps = float(np.finfo(dtype).eps)
     assert got == pytest.approx(expected, rel=64 * eps,
                                 abs=64 * eps * a.s.size)
-    if dof_order == AoS:
-        assert got == pytest.approx(float(linalg.vecdot(a, b)),
-                                    rel=64 * eps, abs=64 * eps * a.s.size)
+    assert got == pytest.approx(float(linalg.vecdot(a, b)),
+                                rel=64 * eps, abs=64 * eps * a.s.size)
     # The ghosts hold other values: leaving them out matters
     assert abs(float(np.sum(a.sg * b.sg)) - expected) > 1e-3
 
