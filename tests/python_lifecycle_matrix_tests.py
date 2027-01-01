@@ -558,6 +558,8 @@ def test_process_with_gpu_ends_cleanly(tmp_path, start, cupy_import, end,
     assert len(reports) == nb_ranks, context
     with_mpi = int(start != "serial")
     finalized = int(start in MUGRID_FINALIZES)
+    # The device work does not use Kokkos, which is then never started
+    kokkos = "not_started" if muGrid.has_kokkos else "not_built"
     for report in reports:
         assert report == ["torn_down", "python", str(with_mpi),
-                          str(finalized), "0", "0", "0"], context
+                          str(finalized), "0", "0", "0", kokkos], context
