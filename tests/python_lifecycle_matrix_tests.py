@@ -380,6 +380,38 @@ def test_mpi_of_too_low_a_thread_level_is_refused(level, accepted):
         assert "mpi4py.rc.thread_level" in line
 
 
+@pytest.mark.skipif(not (muGrid.has_mpi and HAS_MPI4PY),
+                    reason="needs an MPI build and mpi4py")
+def test_thread_level_is_checked_after_teardown_too():
+    """Torn down before MPI started, there is nothing left to release at
+    its end, but a communicator made afterwards still calls MPI with the
+    GIL released"""
+    result = _run("""
+        import muGrid
+        muGrid._muGrid.runtime_shutdown(False)
+        assert muGrid.runtime_state() == "torn down"
+        import mpi4py
+        mpi4py.rc.thread_level = "single"
+        from mpi4py import MPI
+        granted = ["single", "funneled", "serialized", "multiple"][
+            MPI.Query_thread()]
+        try:
+            comm = muGrid.Communicator(MPI.COMM_WORLD)
+            print("ACCEPTED", granted, comm.size)
+        except RuntimeError as error:
+            print("REFUSED", granted, "|", str(error).splitlines()[0])
+        """)
+    assert result.returncode == 0, result.stderr
+    (line,) = [line for line in result.stdout.splitlines()
+               if line.startswith(("ACCEPTED", "REFUSED"))]
+    granted = line.split()[1]
+    if granted in ("serialized", "multiple"):
+        assert line == f"ACCEPTED {granted} 1"
+    else:
+        assert line.startswith(f"REFUSED {granted} | ")
+        assert "at least 'serialized'" in line
+
+
 def test_thread_level_the_binding_needs():
     assert muGrid._muGrid.runtime_required_thread_level() == "serialized"
 

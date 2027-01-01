@@ -316,10 +316,15 @@ namespace muGrid {
             return;
         }
         std::lock_guard<std::mutex> lock{impl.mutex};
-        if (impl.attached.load() || impl.state == State::TornDown) {
+        if (impl.attached.load()) {
             return;
         }
+        // Also after teardown, when there is nothing left to register for:
+        // a communicator made then still calls MPI from any thread
         check_thread_level(impl.required);
+        if (impl.state == State::TornDown) {
+            return;
+        }
         int keyval{MPI_KEYVAL_INVALID};
         if (MPI_Comm_create_keyval(MPI_COMM_NULL_COPY_FN, &at_mpi_finalize,
                                    &keyval, nullptr) != MPI_SUCCESS ||
