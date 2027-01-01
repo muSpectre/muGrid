@@ -297,6 +297,12 @@ device collection. Fields in one call live in one memory space.
   field that uses it (device 0 if that is a host field); a field on another
   device is refused with a `RuntimeError`. Ranks that use different GPUs are
   different processes.
+- A process that puts its fields on another GPU than device 0 and uses a
+  Kokkos kernel on a host field first calls
+  `muGrid.kokkos.ensure_initialized(device_id)` before that.
+- Kokkos with a device backend does not start in a process that sees no
+  GPU (for example with `CUDA_VISIBLE_DEVICES=`), also not for host fields:
+  the kernels raise a `RuntimeError`. muGrid's own kernels are not affected.
 - Kokkos is compiled for exactly one GPU architecture, and with it all of
   muGrid's device code: `CMAKE_CUDA_ARCHITECTURES`/`CMAKE_HIP_ARCHITECTURES`
   are ignored for the muGrid library. Kokkos detects the architecture of the

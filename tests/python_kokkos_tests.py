@@ -291,6 +291,65 @@ def test_kokkos_runs_on_one_device_per_process():
     assert "REFUSED" in out.stdout, out.stdout + out.stderr
 
 
+@with_device
+@subprocess_ok
+def test_kokkos_started_on_a_named_device_serves_host_fields_first():
+    """A process on its second GPU names the device before a host field
+    starts Kokkos, which would take device 0"""
+    pytest.importorskip("cupy")  # counts the devices in the subprocess
+    out = _run("""
+        import muGrid
+        import cupy
+        if cupy.cuda.runtime.getDeviceCount() < 2:
+            print("ONE DEVICE")
+            raise SystemExit(0)
+        muGrid.kokkos.ensure_initialized(1)
+        assert muGrid.kokkos.device_id() == 1
+        host = muGrid.GlobalFieldCollection(
+            [6, 4], nb_ghosts_left=[1, 1], nb_ghosts_right=[1, 1])
+        a = host.real_field("a")
+        a.s[...] = 2.0
+        assert muGrid.kokkos.vecdot(a, a) == 4 * 6 * 4
+        device = muGrid.GlobalFieldCollection(
+            [6, 4], nb_ghosts_left=[1, 1], nb_ghosts_right=[1, 1],
+            device=muGrid.Device.gpu(1))
+        b = device.real_field("b")
+        b.set_zero()
+        assert muGrid.kokkos.vecdot(b, b) == 0
+        print("WORKED")
+        """)
+    assert out.returncode == 0, out.stderr
+    if "ONE DEVICE" in out.stdout:
+        pytest.skip("needs two GPUs")
+    assert "WORKED" in out.stdout, out.stdout + out.stderr
+
+
+@with_device
+@subprocess_ok
+def test_kokkos_with_a_device_backend_needs_a_device():
+    """Without a GPU in sight Kokkos cannot start, also not for host fields:
+    that is an error with a reason, and muGrid's own kernels go on"""
+    out = _run("""
+        import muGrid
+        host = muGrid.GlobalFieldCollection(
+            [6, 4], nb_ghosts_left=[1, 1], nb_ghosts_right=[1, 1])
+        a = host.real_field("a")
+        a.s[...] = 2.0
+        try:
+            muGrid.kokkos.vecdot(a, a)
+        except RuntimeError as error:
+            assert "no device is available" in str(error), error
+            print("REFUSED")
+        assert muGrid.kokkos.state() == "not started"
+        assert muGrid.linalg.vecdot(a, a) == 4 * 6 * 4
+        print("HOST KERNELS WORK")
+        """, env={"CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": "",
+                  "ROCR_VISIBLE_DEVICES": ""})
+    assert out.returncode == 0, out.stderr
+    assert "REFUSED" in out.stdout, out.stdout + out.stderr
+    assert "HOST KERNELS WORK" in out.stdout, out.stdout + out.stderr
+
+
 # -- the start-up protocol ------------------------------------------------- #
 
 

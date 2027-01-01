@@ -192,7 +192,11 @@ namespace muGrid {
                           << " of this process, and a kernel on device "
                           << device_id << " is asked for. muGrid's Kokkos "
                           << "kernels use one GPU per process: the one "
-                          << "Kokkos was started on, by its first use.";
+                          << "Kokkos was started on, by its first use. A "
+                          << "host field as first use starts it on device "
+                          << "0; a process that computes on another "
+                          << "device calls kokkos::ensure_initialized("
+                          << "device_id) first.";
                     throw RuntimeError(error.str());
                 }
 #else
@@ -288,7 +292,9 @@ namespace muGrid {
                 if (count < 1) {
                     throw RuntimeError(
                         "Kokkos was built with a device backend, but no "
-                        "device is available to this process");
+                        "device is available to this process. Kokkos "
+                        "cannot start without one, also not for host "
+                        "fields; muGrid's own kernels do not need it.");
                 }
                 if (device_id >= count) {
                     std::stringstream error{};

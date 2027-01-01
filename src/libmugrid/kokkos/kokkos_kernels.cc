@@ -118,6 +118,92 @@ namespace muGrid {
                 T *, typename Spaces<MemorySpace>::memory,
                 Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
 
+            /**
+             * Loops list the pixel indices slowest first, (z, y, x), and the
+             * last one is contiguous in memory. `MDRangePolicy` runs its
+             * first index fastest by default on a device (its default
+             * follows the array layout of the space), which would stride
+             * through memory: the order is named.
+             */
+            template <typename Execution, int Rank>
+            using PixelLoop = Kokkos::MDRangePolicy<
+                Execution, Kokkos::Rank<Rank, Kokkos::Iterate::Right,
+                                        Kokkos::Iterate::Right>>;
+
+            /*
+             * The kernels are named functors and not lambdas: in a device
+             * build the host instantiations are compiled by the device
+             * compiler too, which was measured to make lambdas several
+             * times slower there.
+             */
+
+            //! 5-point stencil on the flat buffer of a 2-D scalar field
+            template <typename T, typename MemorySpace>
+            struct Laplace2d {
+                Unmanaged<const T, MemorySpace> in;
+                Unmanaged<T, MemorySpace> out;
+                Index_t nx;
+                T scale, centre;
+                bool increment;
+
+                KOKKOS_INLINE_FUNCTION void operator()(const Index_t iy,
+                                                       const Index_t ix) const {
+                    const Index_t i{ix + nx * iy};
+                    const T value{scale * (in(i - 1) + in(i + 1) +
+                                           in(i - nx) + in(i + nx)) +
+                                  centre * in(i)};
+                    if (increment) {
+                        out(i) += value;
+                    } else {
+                        out(i) = value;
+                    }
+                }
+            };
+
+            //! 7-point stencil on the flat buffer of a 3-D scalar field
+            template <typename T, typename MemorySpace>
+            struct Laplace3d {
+                Unmanaged<const T, MemorySpace> in;
+                Unmanaged<T, MemorySpace> out;
+                Index_t nx, nxy;
+                T scale, centre;
+                bool increment;
+
+                KOKKOS_INLINE_FUNCTION void operator()(const Index_t iz,
+                                                       const Index_t iy,
+                                                       const Index_t ix) const {
+                    const Index_t i{ix + nx * iy + nxy * iz};
+                    const T value{scale * (in(i - 1) + in(i + 1) +
+                                           in(i - nx) + in(i + nx) +
+                                           in(i - nxy) + in(i + nxy)) +
+                                  centre * in(i)};
+                    if (increment) {
+                        out(i) += value;
+                    } else {
+                        out(i) = value;
+                    }
+                }
+            };
+
+            //! Sum over the values of a pixel of a(i) * b(i), in double
+            template <typename T, typename MemorySpace>
+            struct Dot {
+                Unmanaged<const T, MemorySpace> a, b;
+                Index_t nx, nxy, nb_dof, dof_stride;
+
+                KOKKOS_INLINE_FUNCTION void operator()(const Index_t iz,
+                                                       const Index_t iy,
+                                                       const Index_t ix,
+                                                       Real & sum) const {
+                    const Index_t base{ix + nx * iy + nxy * iz};
+                    for (Index_t dof{0}; dof < nb_dof; ++dof) {
+                        const Index_t i{base + dof * dof_stride};
+                        sum += static_cast<Real>(a(i)) *
+                               static_cast<Real>(b(i));
+                    }
+                }
+            };
+
             //! The device a field's kernel must run on; -1 for a host field
             template <typename T, typename MemorySpace>
             int device_of(const TypedFieldBase<T, MemorySpace> & field) {
@@ -187,40 +273,18 @@ namespace muGrid {
                 if (dim == 2) {
                     Kokkos::parallel_for(
                         "muGrid::laplace_2d",
-                        Kokkos::MDRangePolicy<Execution, Kokkos::Rank<2>>(
-                            {Index_t{1}, Index_t{1}}, {ny - 1, nx - 1}),
-                        KOKKOS_LAMBDA(const Index_t iy, const Index_t ix) {
-                            const Index_t i{ix + nx * iy};
-                            const T value{scale * (in(i - 1) + in(i + 1) +
-                                                   in(i - nx) + in(i + nx)) +
-                                          centre * in(i)};
-                            if (increment) {
-                                out(i) += value;
-                            } else {
-                                out(i) = value;
-                            }
-                        });
+                        PixelLoop<Execution, 2>({Index_t{1}, Index_t{1}},
+                                                {ny - 1, nx - 1}),
+                        Laplace2d<T, MemorySpace>{in, out, nx, scale, centre,
+                                                  increment});
                 } else {
-                    const Index_t nxy{nx * ny};
                     Kokkos::parallel_for(
                         "muGrid::laplace_3d",
-                        Kokkos::MDRangePolicy<Execution, Kokkos::Rank<3>>(
+                        PixelLoop<Execution, 3>(
                             {Index_t{1}, Index_t{1}, Index_t{1}},
                             {nz - 1, ny - 1, nx - 1}),
-                        KOKKOS_LAMBDA(const Index_t iz, const Index_t iy,
-                                      const Index_t ix) {
-                            const Index_t i{ix + nx * iy + nxy * iz};
-                            const T value{
-                                scale * (in(i - 1) + in(i + 1) + in(i - nx) +
-                                         in(i + nx) + in(i - nxy) +
-                                         in(i + nxy)) +
-                                centre * in(i)};
-                            if (increment) {
-                                out(i) += value;
-                            } else {
-                                out(i) = value;
-                            }
-                        });
+                        Laplace3d<T, MemorySpace>{in, out, nx, nx * ny, scale,
+                                                  centre, increment});
                 }
                 // The caller reads the result next: nothing is left running
                 Execution().fence("muGrid::laplace");
@@ -277,17 +341,9 @@ namespace muGrid {
                 Real result{0};
                 Kokkos::parallel_reduce(
                     "muGrid::vecdot",
-                    Kokkos::MDRangePolicy<Execution, Kokkos::Rank<3>>(
-                        {lo[2], lo[1], lo[0]}, {hi[2], hi[1], hi[0]}),
-                    KOKKOS_LAMBDA(const Index_t iz, const Index_t iy,
-                                  const Index_t ix, Real & sum) {
-                        const Index_t base{ix + nx * iy + nxy * iz};
-                        for (Index_t dof{0}; dof < nb_dof; ++dof) {
-                            const Index_t i{base + dof * dof_stride};
-                            sum += static_cast<Real>(va(i)) *
-                                   static_cast<Real>(vb(i));
-                        }
-                    },
+                    PixelLoop<Execution, 3>({lo[2], lo[1], lo[0]},
+                                            {hi[2], hi[1], hi[0]}),
+                    Dot<T, MemorySpace>{va, vb, nx, nxy, nb_dof, dof_stride},
                     result);
                 return result;
             }

@@ -93,6 +93,12 @@ void add_kokkos(py::module & mod) {
           copy of Kokkos in the process is refused. Raises a RuntimeError
           if Kokkos or muGrid has been torn down already: Kokkos starts
           once per process.
+
+          In a build with a device backend, `device_id` is the GPU Kokkos
+          starts on (default: device 0) and stays on. A process whose
+          fields are on another GPU calls this with that device before
+          the first Kokkos kernel on a host field, which would otherwise
+          start Kokkos on device 0.
           )pbdoc");
   sub.def("backend", &kokkos::get_backend,
           "Name of the default execution space, e.g. \"OpenMP\" or, in a "
