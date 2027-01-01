@@ -197,8 +197,8 @@ namespace fem_gradient_kernels {
     }
 
     //! Divergence: one thread per node, gather from its 2^Dim adjacent
-    //! elements (no atomics). Element po (offset p_d = -((po>>d)&1)) has this
-    //! node as its local node po.
+    //! elements (no atomics). Element po, at c - kernel_node_offset(po), has
+    //! this node as its local node po.
     template <typename T, class E, Index_t po = 0>
     __device__ __forceinline__ T
     div_gather(const T * g, const Index_t * c, const DivParams<T, E> & P) {
@@ -211,8 +211,7 @@ namespace fem_gradient_kernels {
             // a left ghost layer.
             Index_t base = 0;
             for (Index_t d = 0; d < Dim; ++d) {
-                base += (c[d] - static_cast<Index_t>((po >> d) & 1)) *
-                        P.gstride[d];
+                base += (c[d] - kernel_node_offset<Dim>(po, d)) * P.gstride[d];
             }
             return div_node<T, E, po>(g, base, P.gsq, P.gsd, P.coeff) +
                    div_gather<T, E, po + 1>(g, c, P);
@@ -344,7 +343,7 @@ namespace fem_gradient_kernels {
     template void fem_gradient_gpu<E, T>(                                      \
         const T *, T *, const Index_t *, const Index_t *, const Index_t *,     \
         Index_t, Index_t, const T *, T, bool);                                 \
-    template void fem_divergence_gpu<E, T>(                                    \
+    template void fem_divergence_gpu<KernelElement<E>, T>(                     \
         const T *, T *, const Index_t *, const Index_t *, const Index_t *,     \
         const Index_t *, Index_t, Index_t, const T *, const T *, T, bool);
     MUGRID_INSTANTIATE_FEM_GPU(P1Tri2D, Real)

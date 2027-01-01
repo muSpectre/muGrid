@@ -319,6 +319,56 @@ namespace muGrid {
         static constexpr Real Wfrac[NbQuad] = {1.0};
     };
 
+    //! Offset (0 or 1) of the kernels' corner @p n along axis @p d: the last
+    //! axis is the lowest bit, see KernelElement.
+    template <Dim_t Dim>
+    constexpr Index_t kernel_node_offset(Index_t n, Index_t d) {
+        return (n >> (Dim - 1 - d)) & Index_t{1};
+    }
+
+    /**
+     * @struct KernelElement
+     * @brief @p Element with its corners numbered in memory order, for the
+     *        transpose kernels of the FEM gradient.
+     *
+     * The public corner order has the first axis as the lowest bit, but the
+     * last axis is the contiguous one in memory. Here corners 2k and 2k + 1
+     * are neighbours in memory, and the kernels visit them one after the
+     * other; in the public order the transpose is up to 1.4 times slower. Axes
+     * and quadrature points keep their numbers.
+     */
+    template <class Element>
+    struct KernelElement {
+        static constexpr Dim_t SpatialDim = Element::SpatialDim;
+        static constexpr Index_t NbNodes = Element::NbNodes;
+        static constexpr Index_t NbQuad = Element::NbQuad;
+
+        struct Table {
+            Real values[NbQuad][SpatialDim][NbNodes];
+            constexpr const auto & operator[](Index_t q) const {
+                return this->values[q];
+            }
+        };
+
+        static constexpr Table make_table() {
+            Table table{};
+            for (Index_t n{0}; n < NbNodes; ++n) {
+                Index_t node{0};  // the same corner in the public order
+                for (Index_t d{0}; d < SpatialDim; ++d) {
+                    node |= kernel_node_offset<SpatialDim>(n, d) << d;
+                }
+                for (Index_t q{0}; q < NbQuad; ++q) {
+                    for (Index_t d{0}; d < SpatialDim; ++d) {
+                        table.values[q][d][n] = Element::B[q][d][node];
+                    }
+                }
+            }
+            return table;
+        }
+
+        //! B[q][d][n] in the kernels' corner order
+        static constexpr Table B{make_table()};
+    };
 
     /* ----------------------------------------------------------------------
      * Moment quadrature

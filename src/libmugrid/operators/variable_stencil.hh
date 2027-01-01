@@ -61,9 +61,10 @@ namespace muGrid {
      * A(n, n+s) = A(n+s, n)^T, so only half of the blocks are stored:
      *
      * - the "positive" offsets H = { s : f(s) > f(0) }, in increasing f, with
-     *   the flat index f(s) = sum_a (s_a + 1) 3^a (x fastest, as in
-     *   LaplaceOperator::get_coefficients): 4 offsets in 2D, 13 in 3D. Entry
-     *   k * nc^2 + i * nc + j of node n is A(n, n + s_k)_ij.
+     *   the flat index f(s) = sum_a (s_a + 1) 3^(Dim - 1 - a) (the last axis
+     *   fastest, like the pixels, so that the kernels visit neighbours in
+     *   memory order): 4 offsets in 2D, 13 in 3D. Entry k * nc^2 + i * nc + j
+     *   of node n is A(n, n + s_k)_ij.
      * - the centre block A(n, n), symmetric, as its upper triangle row by row:
      *   entry |H| nc^2 + t(i, j), t(i, j) = i nc - i (i + 1) / 2 + j, i <= j.
      *
@@ -98,7 +99,7 @@ namespace muGrid {
             for (Index_t flat{centre + 1}; flat < power; ++flat) {
                 std::array<Index_t, Dim> s{};
                 Index_t rest{flat};
-                for (Dim_t a{0}; a < Dim; ++a) {
+                for (Dim_t a{Dim - 1}; a >= 0; --a) {
                     s[a] = rest % 3 - 1;
                     rest /= 3;
                 }

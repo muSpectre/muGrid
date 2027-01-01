@@ -228,7 +228,7 @@ namespace muGrid {
             for (Index_t n = 0; n < NbNodes; ++n) {
                 Index_t off = 0;
                 for (Dim_t d = 0; d < Dim; ++d) {
-                    off += fem_node_offset(n, d) * nodal_stride[d];
+                    off += kernel_node_offset<Dim>(n, d) * nodal_stride[d];
                 }
                 node_lin[n] = off;
             }
@@ -315,7 +315,8 @@ namespace muGrid {
                     bool owned{true};
                     if (edge) {
                         for (Dim_t d = 0; d < Dim; ++d) {
-                            const bool upper{fem_node_offset(n, d) != 0};
+                            const bool upper{
+                                kernel_node_offset<Dim>(n, d) != 0};
                             owned = owned && !(upper ? last[d] : first[d]);
                         }
                     }
@@ -752,7 +753,8 @@ namespace muGrid {
             }
 
             for (Index_t comp = 0; comp < nb_components; ++comp) {
-                fem_gradient_kernels::fem_divergence_host_generic<Element, T>(
+                fem_gradient_kernels::fem_divergence_host_generic<
+                    KernelElement<Element>, T>(
                     gradient + comp * strides.grad_c,
                     nodal + comp * strides.nodal_c, lo.data(), own.data(),
                     strides.grad.data(), strides.grad_q, strides.grad_d,
@@ -848,7 +850,8 @@ namespace muGrid {
             // The wrapper folds the quadrature weights into per-(quad, dim)
             // coefficients on the host, so no device staging is needed.
             for (Index_t comp = 0; comp < nb_components; ++comp) {
-                fem_gradient_kernels::fem_divergence_gpu<Element, T>(
+                fem_gradient_kernels::fem_divergence_gpu<
+                    KernelElement<Element>, T>(
                     gradient + comp * grad_stride_c,
                     nodal + comp * nodal_stride_c, lo.data(), own.data(),
                     nstride.data(),
