@@ -644,4 +644,3 @@ def test_process_with_gpu_and_kokkos_ends_cleanly(tmp_path, start,
     for report in reports:
         assert report == [state, trigger, str(initialized), str(finalized),
                           "0", "0", "0", "finalized"], context
-
