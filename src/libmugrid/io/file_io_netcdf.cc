@@ -50,6 +50,7 @@
 #include <sstream>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 
 namespace muGrid {
 
@@ -123,6 +124,10 @@ namespace muGrid {
 
   /* ---------------------------------------------------------------------- */
   void FileIONetCDF::FrameVariable::fill_buffer() {
+    if (this->fill_value.empty()) {
+      throw FileIOError("This per-frame variable has no value that marks a "
+                        "missing one: the file declares none for its type.");
+    }
     for (size_t i{0}; i < this->buffer.size(); ++i) {
       this->buffer[i] = this->fill_value[i % this->fill_value.size()];
     }
@@ -218,6 +223,12 @@ namespace muGrid {
   }
 
   /* ---------------------------------------------------------------------- */
+  void
+  FileIONetCDF::register_field_collection(FieldCollection & collection) {
+    this->register_field_collection(collection, collection.list_fields());
+  }
+
+  /* ---------------------------------------------------------------------- */
   void FileIONetCDF::register_field_collection(
       FieldCollection & collection,
       const std::vector<std::string> & field_names,
@@ -248,15 +259,14 @@ namespace muGrid {
         points = this->register_local(
             dynamic_cast<LocalFieldCollection &>(collection));
       }
-      const std::vector<std::string> names{
-          field_names.empty() ? collection.list_fields() : field_names};
       for (auto & [name, unused] : component_names) {
-        if (std::find(names.begin(), names.end(), name) == names.end()) {
+        if (std::find(field_names.begin(), field_names.end(), name) ==
+            field_names.end()) {
           throw FileIOError("Component names were given for '" + name +
                             "', which is not among the fields to register.");
         }
       }
-      for (auto & name : names) {
+      for (auto & name : field_names) {
         auto location{component_names.find(name)};
         this->register_field(collection.get_field(name), points,
                              location == component_names.end()
@@ -335,10 +345,19 @@ namespace muGrid {
     const auto * index{this->schema.find_variable(name)};
     if (index == nullptr) {
       this->require_writable("add the local collection '" + name + "'");
-      // compression by gathering, CF conventions section 8.2
+      if (nb_points == 0) {
+        // NetCDF takes a dimension of length zero for the unlimited one
+        throw FileIOError("The local collection '" + name + "' has no pixels "
+                          "on any process, which the file format cannot "
+                          "store. Do not register it.");
+      }
+      // compression by gathering, CF conventions section 8.2. The file may
+      // have no global field, which would define these dimensions.
       std::string compress{};
-      for (auto & axis : dataset::grid_dimension_names(dim)) {
-        compress += (compress.empty() ? "" : " ") + axis;
+      const auto grid_names{dataset::grid_dimension_names(dim)};
+      for (size_t axis{0}; axis < dim; ++axis) {
+        this->schema.add_dimension(grid_names[axis], this->domain_shape[axis]);
+        compress += (compress.empty() ? "" : " ") + grid_names[axis];
       }
       this->schema.add_dimension(name, nb_points);
       this->schema.add_variable(dataset::Variable{
@@ -568,12 +587,15 @@ namespace muGrid {
       const Shape_t axes(shape.begin(), shape.end());
       const auto names{dataset::component_dimension_names(
           axes, this->domain_shape.size())};
+      // a registration that fails leaves no dimensions behind
+      auto extended{this->schema};
       for (size_t axis{0}; axis < shape.size(); ++axis) {
-        this->schema.add_dimension(names[axis], shape[axis]);
+        extended.add_dimension(names[axis], shape[axis]);
         definition.dimensions.push_back(names[axis]);
       }
       definition.fill_value = variable.fill_value;
-      this->schema.add_variable(std::move(definition));
+      extended.add_variable(std::move(definition));
+      this->schema = std::move(extended);
       this->schema_changed = true;
     }
     return this->frame_variables.emplace(name, std::move(variable))
@@ -859,15 +881,16 @@ namespace muGrid {
 
   /* ---------------------------------------------------------------------- */
   void FileIONetCDF::close() {
+    std::size_t token{0};
     {
       std::lock_guard<std::mutex> lock{this->mutex};
       this->close_locked();
+      std::swap(token, this->teardown_token);
     }
     // Only now, and without the lock: this waits for a teardown that is
     // closing the file. A file that could not be closed stays registered,
     // so that the teardown tries again.
-    Runtime::get().cancel(this->teardown_token);
-    this->teardown_token = 0;
+    Runtime::get().cancel(token);
   }
 
   /* ---------------------------------------------------------------------- */

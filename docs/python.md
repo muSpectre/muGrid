@@ -678,9 +678,9 @@ append_frame()               # -> FileFrame; call .write() on it
 file[i]                      # FileFrame i; .read() / .write()
 len(file)                    # number of frames
 for frame in file: ...       # all frames
-write_global_attribute(name, value)
-update_global_attribute(old_name, new_name, value)
-read_global_attribute(name)  # read_global_attributes() -> dict
+write_global_attribute(att_name, value)
+update_global_attribute(old_att_name, new_att_name, value)
+read_global_attribute(att_name)  # read_global_attributes() -> dict
 sync()                       # frames written so far are on disk
 close()                      # or: with muGrid.FileIONetCDF(...) as file:
 staging_buffer_size          # bytes, see below

@@ -106,7 +106,8 @@ namespace muGrid {
       std::vector<char> buffer;
       //! the bytes of the value that marks a missing one, or empty
       std::vector<char> fill_value;
-      //! mark the value as missing
+      //! mark the value as missing; raises FileIOError without a
+      //! `fill_value`
       void fill_buffer();
     };
 
@@ -117,17 +118,19 @@ namespace muGrid {
     ~FileIONetCDF();
 
     /**
-     * Register fields of a collection: those named, or all of them. A
-     * global collection must come first; it defines the grid. Fields
+     * Register fields of a collection: those named (none if `field_names`
+     * is empty), or all of them without `field_names`. A global
+     * collection must come first; it defines the grid. Fields
      * behind a state field are fields like any other here: the file does
      * not record which of them is the current one.
      *
      * `component_names` names the component axes of a field in the place
      * of the automatic names, e.g. `{"stress", {"voigt"}}`.
      */
+    void register_field_collection(FieldCollection & collection);
     void register_field_collection(
         FieldCollection & collection,
-        const std::vector<std::string> & field_names = {},
+        const std::vector<std::string> & field_names,
         const std::map<std::string, std::vector<std::string>> &
             component_names = {});
 

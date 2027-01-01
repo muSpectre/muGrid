@@ -2088,7 +2088,9 @@ if hasattr(_muGrid, "FileIONetCDF"):
                 passed, its underlying field collection is used. A global
                 collection must be registered before a local one.
             field_names : sequence of str, optional
-                The fields to register. Default: all fields of the collection.
+                The fields to register. Default: all fields of the collection;
+                an empty sequence registers none, which sets the grid for
+                local collections.
             component_names : dict, optional
                 Names for the component axes of a field in the place of the
                 automatic ones, e.g. ``{"stress": ("voigt",)}``.
@@ -2100,7 +2102,7 @@ if hasattr(_muGrid, "FileIONetCDF"):
                 cpp_collection = _unwrap(collection)
             self._cpp.register_field_collection(
                 cpp_collection,
-                list(field_names or []),
+                None if field_names is None else list(field_names),
                 {k: list(v) for k, v in (component_names or {}).items()},
             )
 

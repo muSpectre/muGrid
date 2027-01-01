@@ -379,6 +379,68 @@ def test_local_collection_on_some_processes_only(path):
         file.close()
 
 
+def test_an_empty_selection_registers_no_field(path):
+    """`field_names=[]` sets the grid and nothing else; the file of a local
+    collection alone has the dimensions of the grid it was gathered from"""
+    decomposition, fields, index = make_grid()
+    decomposition.collection.complex_field("not for the file")
+    local, plastic, where = make_local(decomposition, index)
+    file = muGrid.FileIONetCDF(path, "overwrite", comm)
+    file.register_field_collection(decomposition, field_names=[])
+    with pytest.raises(RuntimeError, match="neither"):
+        file.append_frame().write(["ids"])
+    file.register_field_collection(local)
+    plastic.s[...] = local_values(plastic, where, 0)
+    file.write(0)
+    file.close()
+
+    if netCDF4 is not None and comm.rank == 0:
+        with netCDF4.Dataset(path) as data:
+            assert [data.dimensions[axis].size for axis in "xyz"] == [8, 5, 4]
+            assert "ids" not in data.variables
+    if comm.rank == 0:
+        with open(path, "rb") as stored:
+            header = stored.read(300)
+        # CDF-5: length of the name, padded name, length of the dimension
+        for axis, size in zip(b"xyz", (8, 5, 4)):
+            assert ((1).to_bytes(8, "big") + bytes([axis, 0, 0, 0])
+                    + size.to_bytes(8, "big")) in header
+    plastic.s[...] = -1
+    with muGrid.FileIONetCDF(path, "read", comm) as file:
+        file.register_field_collection(decomposition, field_names=[])
+        file.register_field_collection(local)
+        file.read(0)
+    np.testing.assert_array_equal(plastic.s, local_values(plastic, where, 0))
+
+
+def test_a_local_collection_without_pixels_is_refused(path):
+    decomposition, fields, index = make_grid()
+    empty = muGrid.LocalFieldCollection(3, "empty")
+    empty.initialise()
+    empty.real_field("l")
+    file = muGrid.FileIONetCDF(path, "overwrite", comm)
+    file.register_field_collection(decomposition)
+    with pytest.raises(RuntimeError, match="no pixels on any process"):
+        file.register_field_collection(empty)
+    # the file is usable without it
+    fill(fields, index, 0)
+    file.append_frame().write()
+    file.close()
+
+
+def test_a_refused_frame_variable_leaves_nothing_behind(path):
+    file = muGrid.FileIONetCDF(path, "overwrite", comm)
+    with pytest.raises(RuntimeError, match="c5"):
+        file.register_frame_variable("c5", [5], np.float64)
+    file.register_frame_variable("c5", [], np.float64)
+    file.append_frame().write(c5=1.5)
+    file.close()
+    with muGrid.FileIONetCDF(path, "read", comm) as file:
+        value = file.register_frame_variable("c5", [], np.float64)
+        file.read(0)
+        assert float(value) == 1.5
+
+
 def test_global_attributes(path):
     file = muGrid.FileIONetCDF(path, muGrid.OpenMode.Write, comm)
     written = {
@@ -393,7 +455,10 @@ def test_global_attributes(path):
     for name, value in written.items():
         file.write_global_attribute(name, value)
     with pytest.raises(RuntimeError, match="exists"):
-        file.write_global_attribute("title", "again")
+        file.write_global_attribute(att_name="title", value="again")
+    file.update_global_attribute(old_att_name="title", new_att_name="title",
+                                 value="a test")
+    assert file.read_global_attribute(att_name="title") == "a test"
     with pytest.raises(TypeError):
         file.write_global_attribute("bad", [1j])
     assert file.read_global_attribute("counts") == [1, -2, 3]

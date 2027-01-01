@@ -46,6 +46,7 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -237,11 +238,19 @@ void add_file_io_classes(py::module & mod) {
            "file_name"_a, "open_mode"_a,
            "communicator"_a = muGrid::Communicator())
       .def("register_field_collection",
-           &FileIONetCDF::register_field_collection, "field_collection"_a,
-           "field_names"_a = std::vector<std::string>{},
+           [](FileIONetCDF & file, muGrid::FieldCollection & collection,
+              const std::optional<std::vector<std::string>> & field_names,
+              const std::map<std::string, std::vector<std::string>> &
+                  component_names) {
+             file.register_field_collection(
+                 collection, field_names.value_or(collection.list_fields()),
+                 component_names);
+           },
+           "field_collection"_a, "field_names"_a = py::none(),
            "component_names"_a =
                std::map<std::string, std::vector<std::string>>{},
-           R"(Register the named fields of a collection, or all of them. A global
+           R"(Register the named fields of a collection, or all of them if
+`field_names` is None; an empty list registers none. A global
 collection must come first. `component_names` maps a field name to the names
 of its component axes, in the place of the automatic ones.)")
       .def(
@@ -306,7 +315,7 @@ assigned to it is written with the next frame, and a read sets it.)")
              const py::object & value) {
             file.write_global_attribute(name, attribute_value(value));
           },
-          "name"_a, "value"_a)
+          "att_name"_a, "value"_a)
       .def(
           "update_global_attribute",
           [](FileIONetCDF & file, const std::string & old_name,
@@ -314,9 +323,9 @@ assigned to it is written with the next frame, and a read sets it.)")
             file.update_global_attribute(old_name, new_name,
                                          attribute_value(value));
           },
-          "old_name"_a, "new_name"_a, "value"_a)
+          "old_att_name"_a, "new_att_name"_a, "value"_a)
       .def("read_global_attribute", &FileIONetCDF::read_global_attribute,
-           "name"_a)
+           "att_name"_a)
       .def("read_global_attribute_names",
            &FileIONetCDF::read_global_attribute_names)
       .def("read_global_attributes", [](FileIONetCDF & file) {

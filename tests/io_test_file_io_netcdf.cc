@@ -217,7 +217,8 @@ namespace muGrid {
         auto & ids{fc.register_int_field("ids", Shape_t{})};
         auto & single{fc.register_field<Real32>("single", Shape_t{dim})};
         FileIONetCDF file{name, OpenMode::Overwrite, grid.comm};
-        file.register_field_collection(fc, {}, {{"stress", {"voigt"}}});
+        file.register_field_collection(fc, fc.list_fields(),
+                                       {{"stress", {"voigt"}}});
         // ghosts take the fields through the staging buffer: the largest
         // block of this process, once
         CHECK_EQ(file.get_staging_buffer_size(),
@@ -519,6 +520,16 @@ namespace muGrid {
                std::vector<std::string>{"frame", "i", "j"});
       CHECK_EQ(dimensions_of(file, "y"), std::vector<std::string>{"y"});
       CHECK_THROWS_AS(file.get_frame_variable("u"), FileIOError);
+      // without a fill value there is nothing to mark a missing one with
+      FileIONetCDF::FrameVariable unmarked{
+          DataType::Float64, {}, std::vector<char>(sizeof(Real)), {}};
+      CHECK_THROWS_AS(unmarked.fill_buffer(), FileIOError);
+      // a name that clashes with the dimension of its own axis: refused
+      // without leaving that dimension behind
+      CHECK_THROWS_AS(
+          file.register_frame_variable("c5", {5}, DataType::Float64),
+          FileIOError);
+      CHECK(file.get_schema().find_dimension("c5") == nullptr);
 
       file.write_global_attribute("title", std::string{"a test"});
       file.write_global_attribute("counts", std::vector<Int>{1, 2, 3});
