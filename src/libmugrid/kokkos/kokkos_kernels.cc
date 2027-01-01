@@ -34,8 +34,12 @@
 #include "collection/field_collection_global.hh"
 #include "core/exception.hh"
 #include "kokkos/kokkos_runtime.hh"
+#if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+#include "memory/gpu_runtime.hh"
+#endif
 
 #include <array>
+#include <optional>
 #include <sstream>
 #include <string>
 
@@ -258,6 +262,14 @@ namespace muGrid {
                     }
                 }
 
+#if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+                // Kokkos selects its device and leaves it selected. Released
+                // last, after the fence or the reduction.
+                std::optional<DeviceGuard> device_guard;
+                if constexpr (is_device_space_v<MemorySpace>) {
+                    device_guard.emplace(input.get_device_id());
+                }
+#endif
                 // Kokkos is up from here to the end of the kernel, on the
                 // device of the fields
                 const ScopedUse use{device_of(input)};
@@ -314,6 +326,14 @@ namespace muGrid {
                                        " supports 1, 2 and 3 dimensions");
                 }
 
+#if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+                // Kokkos selects its device and leaves it selected. Released
+                // last, after the fence or the reduction.
+                std::optional<DeviceGuard> device_guard;
+                if constexpr (is_device_space_v<MemorySpace>) {
+                    device_guard.emplace(a.get_device_id());
+                }
+#endif
                 // Kokkos is up from here to the end of the kernel, on the
                 // device of the fields
                 const ScopedUse use{device_of(a)};

@@ -65,7 +65,12 @@ function(mugrid_resolve_device_arch out_var archs native all all_major)
     set(${out_var} "${archs}" PARENT_SCOPE)
 endfunction()
 
-if(MUGRID_ENABLE_CUDA AND CMAKE_CUDA_ARCHITECTURES)
+if(MUGRID_KOKKOS_DEVICE_ARCHITECTURES)
+    # With Kokkos the library is compiled for Kokkos' architecture alone
+    mugrid_resolve_device_arch(MUGRID_DEVICE_ARCH_STR
+        "${MUGRID_KOKKOS_DEVICE_ARCHITECTURES}" "" "" "")
+    target_compile_definitions(_muGrid PRIVATE MUGRID_DEVICE_ARCH=${MUGRID_DEVICE_ARCH_STR})
+elseif(MUGRID_ENABLE_CUDA AND CMAKE_CUDA_ARCHITECTURES)
     mugrid_resolve_device_arch(MUGRID_DEVICE_ARCH_STR "${CMAKE_CUDA_ARCHITECTURES}"
         "${CMAKE_CUDA_ARCHITECTURES_NATIVE}" "${CMAKE_CUDA_ARCHITECTURES_ALL}"
         "${CMAKE_CUDA_ARCHITECTURES_ALL_MAJOR}")

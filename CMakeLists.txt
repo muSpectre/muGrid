@@ -655,8 +655,13 @@ foreach(_gpu IN ITEMS CUDA HIP)
             string(APPEND MUGRID_BUILD_OPTIONS
                    "; ${_gpu}FLAGS_${_config}=${CMAKE_${_gpu}_FLAGS_${_config}}")
         endforeach()
+        # With Kokkos the library is compiled for Kokkos' architecture alone
+        set(_gpu_architectures "${CMAKE_${_gpu}_ARCHITECTURES}")
+        if(MUGRID_KOKKOS_DEVICE_ARCHITECTURES)
+            set(_gpu_architectures "${MUGRID_KOKKOS_DEVICE_ARCHITECTURES}")
+        endif()
         string(APPEND MUGRID_BUILD_OPTIONS
-               "; ${_gpu}_ARCHITECTURES=${CMAKE_${_gpu}_ARCHITECTURES}")
+               "; ${_gpu}_ARCHITECTURES=${_gpu_architectures}")
     endif()
 endforeach()
 string(APPEND MUGRID_BUILD_OPTIONS "; coverage=${MUGRID_ENABLE_COVERAGE}")

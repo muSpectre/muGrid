@@ -33,6 +33,9 @@
 
 #include "core/exception.hh"
 #include "core/runtime.hh"
+#if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+#include "memory/gpu_runtime.hh"
+#endif
 #include "mpi/mpi_environment.hh"
 
 #include <algorithm>
@@ -246,6 +249,10 @@ namespace muGrid {
                     std::unique_lock<std::shared_mutex> in_use{use_mutex()};
                     std::lock_guard<std::mutex> starting{start_mutex()};
                     if (Kokkos::is_initialized() && !Kokkos::is_finalized()) {
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+                        // Leaves the caller's device selected
+                        const DeviceGuard device_guard{Kokkos::device_id()};
+#endif
                         Kokkos::fence("muGrid teardown");
                         Kokkos::finalize();
                     }
@@ -305,7 +312,11 @@ namespace muGrid {
                 }
                 // The first device unless a kernel names another one; not
                 // Kokkos' own choice, which depends on the MPI rank
-                settings.set_device_id(device_id >= 0 ? device_id : 0);
+                const int kokkos_device{device_id >= 0 ? device_id : 0};
+                settings.set_device_id(kokkos_device);
+                // Kokkos leaves its device selected; the caller's is
+                // restored
+                const DeviceGuard device_guard{kokkos_device};
 #else
                 (void)device_id;
 #endif
