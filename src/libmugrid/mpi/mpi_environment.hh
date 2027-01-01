@@ -61,21 +61,33 @@ namespace muGrid {
     //! Whether MPI_Finalize has been called, by anyone
     bool mpi_finalized();
 
+    //! Whether MPI can be called: initialised and not yet finalised.
+    //! Destructors that would free an MPI handle ask this first, since an
+    //! object may outlive MPI (at interpreter exit, as a static).
+    bool mpi_usable();
+
     //! Whether MPI was started by ensure_mpi_initialized()
     bool mpi_initialized_by_mugrid();
 
     /**
      * Start MPI if nobody has yet (MPI_Init_thread, MPI_THREAD_SERIALIZED)
-     * and remember that muGrid did. Throws if MPI has already been
-     * finalised, or in a build without MPI.
+     * and remember that muGrid did. Either way the Runtime (core/runtime.hh)
+     * takes note of MPI: it checks the thread level and arranges for
+     * muGrid's teardown to run at the start of MPI_Finalize. Throws if MPI
+     * has already been finalised, if it was initialised by somebody else
+     * with a lower thread level than muGrid needs, or in a build without
+     * MPI.
      */
     void ensure_mpi_initialized();
 
     /**
      * Stop MPI if muGrid started it and nobody has stopped it yet (with
-     * `force`, also if somebody else started it). Owned communicators free
-     * their handles only while MPI is running, so this may be called with
-     * communicators still alive.
+     * `force`, also if somebody else started it), after the Runtime's
+     * teardown, which releases what must be gone before MPI is (open
+     * parallel files are closed). Owned communicators free their handles
+     * only while MPI is running, so this may be called with communicators
+     * still alive. Does nothing, and tears nothing down, if it is not
+     * going to stop MPI.
      */
     void finalize_mpi(bool force = false);
 

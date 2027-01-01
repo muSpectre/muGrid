@@ -240,6 +240,21 @@ not needed. µGrid finalises MPI at interpreter exit if it started it
 (`muGrid.finalize_mpi()` does so earlier; `MUGRID_MPI_FINALIZE=0` leaves it to
 the OS, for MPI stacks that misbehave once the GPU context is gone).
 
+An MPI that somebody else started (mpi4py, typically) must grant at least
+`MPI_THREAD_SERIALIZED`: µGrid releases the GIL around MPI calls, which may
+then come from any Python thread, one at a time. mpi4py asks for
+`MPI_THREAD_MULTIPLE` by default, which is fine. With a lower level
+(`mpi4py.rc.thread_level = "single"` or `"funneled"`, or
+`mpi4py.rc.threads = False`) µGrid raises an error when it first meets that
+MPI, which is at `import muGrid` if MPI is already running then.
+
+What must be gone before MPI is, is released in order whoever finalises MPI
+and however the process ends: µGrid's runtime closes the NetCDF files that
+are still open at interpreter exit or at the start of `MPI_Finalize`,
+whichever comes first, also if their Python objects are still alive. A file
+closed this way has `is_open == False`; `muGrid.runtime_state()` is
+`"not started"`, `"running"` or `"torn down"`.
+
 A communicator provides `rank`, `size`, `barrier()`, the reductions `sum`,
 `max`, `min`, `all`, `any` and `cumulative_sum`, the array exchanges
 `allreduce`, `allgather`, `allgatherv` and `sendrecv` (NumPy or CuPy arrays),

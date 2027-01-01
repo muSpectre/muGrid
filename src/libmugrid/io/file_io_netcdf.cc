@@ -35,6 +35,7 @@
  */
 
 #include "core/exception.hh"
+#include "core/runtime.hh"
 #include "core/version.hh"
 #include "grid/iterators.hh"
 #include "core/units.hh"
@@ -44,6 +45,8 @@
 
 #include "io/file_io_netcdf.hh"
 #include "mpi/mpi_environment.hh"
+
+#include <mutex>
 
 #include <algorithm>
 #include <cstdint>
@@ -196,10 +199,16 @@ namespace muGrid {
 
   /* ---------------------------------------------------------------------- */
   FileIONetCDF::~FileIONetCDF() {
+    // First, and whatever the state: if teardown is closing this file on
+    // another thread right now, this waits until it is through
+    Runtime::get().cancel(this->teardown_token);
+    this->teardown_token = 0;
     if (this->netcdf_id != -1) {
       // A parallel file is closed through MPI; once MPI has been finalised
-      // (at interpreter exit, say, where objects outlive the atexit hooks)
-      // that would abort, so the handle is left to the OS instead.
+      // that would abort, so the handle is left to the OS instead. This is
+      // the exception: a file that is open when MPI is about to go is
+      // closed by the Runtime's teardown (see open()), and is then no
+      // longer open here.
       if (mpi_finalized()) {
         return;
       }
@@ -572,6 +581,23 @@ namespace muGrid {
     // reliance upon this feature.
     nc_set_fill(this->netcdf_id, NC_NOFILL, nullptr);
 #endif  // not WITH_MPI
+
+    // A file that is still open when MPI is finalised, or when the process
+    // ends with this object alive (Python does not destroy every object at
+    // exit), would lose what the NetCDF library has not written yet: the
+    // header with the number of frames, and with PnetCDF buffered data. The
+    // Runtime closes it then.
+    this->teardown_token = Runtime::get().on_teardown(
+        "NetCDF file '" + this->file_name + "'", [this]() {
+#ifdef WITH_MPI
+          // PnetCDF calls MPI: one caller at a time, also while another
+          // thread is in a collective
+          std::lock_guard<std::mutex> lock{mpi_call_mutex()};
+#endif
+          if (this->netcdf_id != -1) {
+            this->close();
+          }
+        });
   }
 
   /* ---------------------------------------------------------------------- */
@@ -597,6 +623,11 @@ namespace muGrid {
 
   /* ---------------------------------------------------------------------- */
   void FileIONetCDF::close() {
+    if (this->netcdf_id == -1) {
+      // Closed already, by the caller or by the Runtime's teardown
+      return;
+    }
+
     // write possibly not written global attributes if 'write()' was not called
     // even once
     this->define_global_attributes_save_call();
@@ -614,6 +645,11 @@ namespace muGrid {
     this->netcdf_id = -1;  // set netcdf_id to invalid value.
     this->netcdf_mode =
         NetCDFMode::UndefinedMode;  // set netcdf_mode to invalid value.
+
+    // Only now: a file that could not be closed stays registered, so that
+    // teardown tries again before MPI goes
+    Runtime::get().cancel(this->teardown_token);
+    this->teardown_token = 0;
   }
 
   /* ---------------------------------------------------------------------- */

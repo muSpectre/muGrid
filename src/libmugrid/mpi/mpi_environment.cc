@@ -35,6 +35,7 @@
 
 #include "mpi/mpi_environment.hh"
 #include "core/exception.hh"
+#include "core/runtime.hh"
 
 #ifdef WITH_MPI
 #include <mpi.h>
@@ -52,8 +53,10 @@ namespace muGrid {
     }  // namespace
 
     std::mutex & mpi_call_mutex() {
-        static std::mutex mutex{};
-        return mutex;
+        // Never destroyed: MPI is finalised from exit handlers, which can
+        // run after the statics of this library are gone
+        static std::mutex * mutex{new std::mutex{}};
+        return *mutex;
     }
 
 #ifdef WITH_MPI
@@ -93,27 +96,49 @@ namespace muGrid {
                 "in this process");
         }
         if (mpi_initialized()) {
+            // Somebody else's MPI: check that it will do, and hook the
+            // teardown into its MPI_Finalize
+            Runtime::get().attach_mpi();
             return;
         }
         // SERIALIZED: muGrid's callers may call from any thread (the Python
         // binding releases the GIL around MPI calls) but never two at once,
-        // which the binding guarantees with mpi_call_mutex(). MULTIPLE would
-        // cost locking inside the MPI library on every call.
+        // which the binding guarantees with mpi_call_mutex(). MULTIPLE costs
+        // locking inside the MPI library on every call, and is asked for
+        // only if the runtime was told that it is needed.
+        const int wanted{Runtime::get().get_required_thread_level() ==
+                                 Runtime::ThreadLevel::Multiple
+                             ? MPI_THREAD_MULTIPLE
+                             : MPI_THREAD_SERIALIZED};
         int provided{MPI_THREAD_SINGLE};
-        const int status{MPI_Init_thread(nullptr, nullptr,
-                                         MPI_THREAD_SERIALIZED, &provided)};
+        const int status{
+            MPI_Init_thread(nullptr, nullptr, wanted, &provided)};
         if (status != MPI_SUCCESS) {
             std::stringstream error{};
             error << "MPI_Init_thread failed with " << status;
             throw RuntimeError(error.str());
         }
         initialized_by_mugrid = true;
+        // Throws if this MPI library cannot grant the level muGrid needs
+        Runtime::get().attach_mpi();
     }
 
+    bool mpi_usable() { return mpi_initialized() && !mpi_finalized(); }
+
     void finalize_mpi(bool force) {
+        {
+            std::lock_guard<std::mutex> lock{mpi_call_mutex()};
+            if (!(initialized_by_mugrid || force) || !mpi_usable()) {
+                return;
+            }
+        }
+        // Before MPI goes, and without the lock, which the release
+        // callbacks may want: what depends on MPI is released in order.
+        // (MPI_Finalize would trigger this itself, through the attribute
+        // on MPI_COMM_SELF, but then with the lock held.)
+        Runtime::get().teardown("finalize_mpi");
         std::lock_guard<std::mutex> lock{mpi_call_mutex()};
-        if (!(initialized_by_mugrid || force) || !mpi_initialized() ||
-            mpi_finalized()) {
+        if (!mpi_usable()) {
             return;
         }
         initialized_by_mugrid = false;
@@ -163,6 +188,7 @@ namespace muGrid {
 
     bool mpi_initialized() { return false; }
     bool mpi_finalized() { return false; }
+    bool mpi_usable() { return false; }
     bool mpi_initialized_by_mugrid() { return false; }
 
     void ensure_mpi_initialized() {

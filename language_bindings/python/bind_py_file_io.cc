@@ -426,6 +426,11 @@ void add_file_io_netcdf(py::module & mod) {
            "writes, the classic/NetCDF-4 backend may otherwise buffer until "
            "close().")
       .def("close", &FileIONetCDF::close)
+      .def_property_readonly(
+          "is_open", &FileIONetCDF::is_open,
+          "Whether the file is open: not after close(), and not after "
+          "muGrid's runtime was torn down (at interpreter exit, or when MPI "
+          "is finalised), which closes the files that are open then.")
       .def("register_field_collection",
            &FileIONetCDF::register_field_collection, "field_collection"_a,
            "field_names"_a =

@@ -8,6 +8,7 @@
 #include "core/types.hh"
 #include "mpi/communicator.hh"
 #include "mpi/mpi_counts.hh"
+#include "mpi/mpi_environment.hh"
 
 #include <cstring>
 #include <numeric>
@@ -332,10 +333,7 @@ namespace muGrid {
 
     CartesianCommunicator::~CartesianCommunicator() {
         if (this->owns_comm && this->comm != MPI_COMM_NULL) {
-            int initialized{0}, finalized{0};
-            MPI_Initialized(&initialized);
-            MPI_Finalized(&finalized);
-            if (initialized && !finalized) {
+            if (mpi_usable()) {
                 MPI_Comm_free(&this->comm);
             }
         }
@@ -422,10 +420,7 @@ namespace muGrid {
         // Release any communicator we currently own before overwriting it.
         if (this->owns_comm && this->comm != MPI_COMM_NULL &&
             this->comm != other.comm) {
-            int initialized{0}, finalized{0};
-            MPI_Initialized(&initialized);
-            MPI_Finalized(&finalized);
-            if (initialized && !finalized) {
+            if (mpi_usable()) {
                 MPI_Comm_free(&this->comm);
             }
         }

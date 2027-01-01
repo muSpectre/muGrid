@@ -40,8 +40,14 @@ Program grant you additional permission to convey the resulting work.
 # in build directory)
 try:
     from . import _muGrid
-except ImportError:
-    import _muGrid
+except ImportError as _error:
+    try:
+        import _muGrid
+    except ModuleNotFoundError:
+        # There is no such module beside the package: the first error is
+        # the one to report (the extension refuses an MPI that is already
+        # running with too low a thread level, for example)
+        raise _error from None
 
 has_mpi = _muGrid.Communicator.has_mpi
 
@@ -54,6 +60,11 @@ has_mpi = _muGrid.Communicator.has_mpi
 # ``Communicator.world()`` and, if muGrid started it, stopped at exit here.
 # ``MUGRID_MPI_FINALIZE=0`` leaves it to the OS instead, for MPI stacks whose
 # finalisation misbehaves once the GPU context is gone.
+#
+# What must be released before MPI goes (files that are still open) is
+# released by muGrid's runtime at whichever comes first: this exit hook, or
+# the start of MPI_Finalize, whoever calls it -- mpi4py at interpreter exit,
+# say. Neither depends on the order in which Python destroys objects.
 import atexit as _atexit  # noqa: E402
 import os as _os  # noqa: E402
 import warnings  # noqa: E402
@@ -63,8 +74,12 @@ mpi_initialized = _muGrid.mpi_initialized
 mpi_thread_level = _muGrid.mpi_thread_level
 mpi_library_version = _muGrid.mpi_library_version
 
-if _os.environ.get("MUGRID_MPI_FINALIZE", "1") not in ("0", "no", "false"):
-    _atexit.register(finalize_mpi)
+runtime_state = _muGrid.runtime_state
+
+_atexit.register(
+    _muGrid.runtime_shutdown,
+    _os.environ.get("MUGRID_MPI_FINALIZE", "1") not in ("0", "no", "false"),
+)
 
 # Feature flags for compile-time configuration
 has_cuda = _muGrid.has_cuda
@@ -349,6 +364,7 @@ __all__ = [
     "finalize_mpi",
     "mpi_initialized",
     "mpi_thread_level",
+    "runtime_state",
     "mpi_library_version",
     "host_arch",
     "device_arch",

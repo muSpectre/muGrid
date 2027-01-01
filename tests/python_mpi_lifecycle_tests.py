@@ -113,7 +113,9 @@ def test_engine_alive_at_exit_does_not_abort():
         capture_output=True, text=True, timeout=120, env=dict(os.environ),
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.split() == ["done", "done"]
+    # The two ranks share the output, and print() writes a line and its end
+    # separately: count, do not split
+    assert result.stdout.count("done") == 2
 
 
 @needs_mpi

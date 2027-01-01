@@ -35,6 +35,7 @@
 
 #include "mpi/communicator.hh"
 #include "mpi/mpi_environment.hh"
+#include "core/runtime.hh"
 #include "memory/device.hh"
 #include "memory/gpu_runtime.hh"
 
@@ -202,10 +203,19 @@ namespace muGrid {
 #ifdef WITH_MPI
 
     Communicator::Communicator(MPI_Comm comm) : comm{comm} {
-        // Check if MPI has been initialized. If not, use MPI_COMM_NULL
-        // to allow serial operation without MPI_Init
-        if (comm != MPI_COMM_NULL && !mpi_initialized()) {
+        // Without a running MPI (not initialised, or finalised already) the
+        // communicator is serial: MPI_COMM_NULL, on which nothing calls MPI.
+        // This allows serial operation without MPI_Init, and serial work to
+        // go on after MPI_Finalize.
+        if (comm != MPI_COMM_NULL && !mpi_usable()) {
             this->comm = MPI_COMM_NULL;
+        }
+        if (this->comm != MPI_COMM_NULL) {
+            // A communicator of an MPI that somebody else started (mpi4py,
+            // the application) may be the first muGrid sees of it: check
+            // its thread level and hook the teardown into MPI_Finalize.
+            // Throws if the level is too low; cheap once done.
+            Runtime::get().attach_mpi();
         }
         // A single rank (no communicator, or MPI_COMM_SELF and the like) is
         // rank 0 of 1 on its node without asking; size() is a local call
@@ -236,7 +246,7 @@ namespace muGrid {
             // destroyed after MPI_Finalize; freeing then would abort.
             result.owner = std::shared_ptr<void>(
                 nullptr, [handle](void *) {
-                    if (mpi_initialized() && !mpi_finalized()) {
+                    if (mpi_usable()) {
                         MPI_Comm h{handle};
                         MPI_Comm_free(&h);
                     }
