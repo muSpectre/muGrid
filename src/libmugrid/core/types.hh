@@ -54,6 +54,16 @@
     #define MUGRID_RESTRICT __restrict__
 #endif
 
+// Force a lambda into its caller: `[&](int i) MUGRID_ALWAYS_INLINE { ... }`.
+// For the small lambdas a vectorized loop body is written with. Called
+// several times in a body, the inliner may leave one of them as a call, and
+// a call in the body is the end of vectorizing the loop.
+#if defined(__GNUC__) || defined(__clang__)
+    #define MUGRID_ALWAYS_INLINE __attribute__((always_inline))
+#else
+    #define MUGRID_ALWAYS_INLINE
+#endif
+
 namespace muGrid {
 
     /**

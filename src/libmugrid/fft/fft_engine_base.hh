@@ -101,7 +101,8 @@ class FFTEngineBase : public CartesianDecomposition {
                 const DynGridIndex & nb_ghosts_right = DynGridIndex{},
                 const SubPtMap_t & nb_sub_pts = {},
                 Device device = Device::cpu(),
-                const std::string & decomposition = "auto");
+                const std::string & decomposition = "auto",
+                StorageOrder storage_order = StorageOrder::ArrayOfStructures);
 
   FFTEngineBase() = delete;
   FFTEngineBase(const FFTEngineBase &) = delete;

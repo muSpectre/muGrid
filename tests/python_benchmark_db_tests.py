@@ -1152,6 +1152,183 @@ def test_fixed_work_benchmark_times_the_solves_it_caps(monkeypatch, tmp_path):
         assert row["host_mem_gb"] == 0.25
 
 
+# -- the host layout benchmark --------------------------------------------- #
+
+
+def test_host_layout_is_part_of_a_point_only_where_it_is_given(tmp_path):
+    """The two layouts of a point are two cache records. Points of the
+    benchmarks that have no layout keep the keys they had."""
+    cache = str(tmp_path / "cache")
+    plain = db.cache_path(POINT, PROV, cache)
+    assert db.cache_path({**POINT, "host_layout": None}, PROV, cache) == plain
+    assert db.cache_path({**POINT, "host_layout": ""}, PROV, cache) == plain
+    paths = {db.cache_path({**POINT, "host_layout": layout}, PROV, cache)
+             for layout in ("aos", "soa")}
+    assert len(paths | {plain}) == 3
+
+    for layout, secs in (("aos", 1.0), ("soa", 2.0)):
+        db.cached_point({**POINT, "host_layout": layout}, PROV,
+                        lambda: {"secs": secs, "apply_secs": secs / 2},
+                        cache_dir=cache)
+    rows = db.cache_rows("homogenization", ["time_vs_size"], PROV,
+                         cache_dir=cache)
+    assert sorted((row["host_layout"], row["secs"], row["apply_secs"])
+                  for row in rows) == [("aos", 1.0, 0.5), ("soa", 2.0, 1.0)]
+
+
+def test_host_layout_benchmark_measures_and_tabulates_both_layouts(
+        monkeypatch, tmp_path):
+    pytest.importorskip("matplotlib")
+    import benchmark_host_layout as driver
+
+    asked = []
+
+    def run(n, nranks, layout, precision, maxiter):
+        asked.append((n, nranks, layout, precision, maxiter))
+        if (n, nranks, layout) == (32, 1, "soa"):
+            return db.OOM
+        slower = 2.0 if layout == "soa" else 1.0
+        return {"npts": n ** 3, "iters": 6 * maxiter, "gbps": 1.0,
+                "secs": slower * n / 16, "apply_secs": slower * n / 32,
+                "host_mem_gb": 0.5}
+
+    monkeypatch.setattr(driver, "run", run)
+    args = types.SimpleNamespace(
+        sizes=[16, 32, 64], max_size=16, cpu1_max_size=64, mpi_cpu_ranks=4,
+        precision="single", maxiter=10, force=False,
+        cache_dir=str(tmp_path / "cache"))
+    rows = driver.collect(args, PROV)
+    # Both layouts of both series; the series that ran out of memory stops
+    assert asked == [
+        (16, 1, "aos", "single", 10), (32, 1, "aos", "single", 10),
+        (64, 1, "aos", "single", 10), (16, 1, "soa", "single", 10),
+        (32, 1, "soa", "single", 10), (16, 4, "aos", "single", 10),
+        (16, 4, "soa", "single", 10)]
+    assert [(r["label"], r["host_layout"], r["n"], r["status"])
+            for r in rows] == [
+        ("cpu1", "aos", 16, "ok"), ("cpu1", "aos", 32, "ok"),
+        ("cpu1", "aos", 64, "ok"), ("cpu1", "soa", 16, "ok"),
+        ("cpu1", "soa", 32, "oom"), ("cpuN", "aos", 16, "ok"),
+        ("cpuN", "soa", 16, "ok")]
+
+    # Through the database, as a page is rendered
+    path = str(tmp_path / "results.csv")
+    db.append_rows(rows, path)
+    loaded = db.select_precisions(db.load(path), driver.BENCHMARK,
+                                  [driver.STUDY])
+    table = {line.split("|")[1].strip(): [c.strip() for c in
+                                          line.split("|")[2:-1]]
+             for line in driver.table_markdown(loaded, "secs").splitlines()[2:]}
+    assert table == {
+        "CPU (1 core), fp32, AoS": ["1", "2", "4"],
+        "CPU (1 core), fp32, SoA": ["2", "OOM", "—"],
+        "CPU (1 core), fp32, **SoA / AoS**": ["2.00", "—", "—"],
+        "CPU (4 cores, MPI), fp32, AoS": ["1", "—", "—"],
+        "CPU (4 cores, MPI), fp32, SoA": ["2", "—", "—"],
+        "CPU (4 cores, MPI), fp32, **SoA / AoS**": ["2.00", "—", "—"]}
+    apply = driver.table_markdown(loaded, "apply_secs")
+    assert "| CPU (1 core), fp32, AoS | 0.5 | 1 | 2 |" in apply
+
+    doc = str(tmp_path / "page.md")
+    monkeypatch.setattr(sys, "argv", [
+        "benchmark_host_layout.py", "--render-only", "--db", path,
+        "--doc-out", doc, "--plot-out", str(tmp_path / "plot.png")])
+    driver.main()
+    with open(doc) as fh:
+        page = fh.read()
+    assert "at most `10` CG iterations per load case" in page
+    assert "| CPU (1 core), fp32, **SoA / AoS** | 2.00 | — | — |" in page
+    assert os.path.getsize(tmp_path / "plot.png") > 0
+
+
+def test_host_layout_aggregate_takes_one_iteration_budget(monkeypatch,
+                                                          tmp_path):
+    """Points of several budgets in the cache are not one series: the page
+    compares the layouts on the same amount of work"""
+    pytest.importorskip("matplotlib")
+    import benchmark_host_layout as driver
+
+    cache = str(tmp_path / "cache")
+    path = str(tmp_path / "results.csv")
+    monkeypatch.setattr(driver.db, "run_provenance", lambda **kwargs: PROV)
+    monkeypatch.setattr(
+        driver, "run",
+        lambda n, nranks, layout, precision, maxiter: {
+            "npts": n ** 3, "iters": maxiter, "gbps": 1.0,
+            "secs": float(maxiter), "apply_secs": 1.0, "host_mem_gb": 0.1})
+
+    def main(*words):
+        monkeypatch.setattr(sys, "argv", [
+            "benchmark_host_layout.py", "--db", path, "--cache-dir", cache,
+            "--sizes", "16", "--mpi-cpu-ranks", "1", *words])
+        driver.main()
+
+    main("--collect-only", "--maxiter", "10")
+    main("--aggregate-only")  # one budget cached: no need to name it
+    assert {r["maxiter"] for r in db.load(path)} == {10}
+    main("--collect-only", "--maxiter", "50")
+    os.remove(path)
+    main("--aggregate-only", "--maxiter", "50")
+    rows = db.load(path)
+    assert sorted((r["host_layout"], r["maxiter"], r["secs"])
+                  for r in rows) == [("aos", 50, 50.0), ("soa", 50, 50.0)]
+    os.remove(path)
+    with pytest.raises(SystemExit, match=r"--maxiter \[10, 50\]"):
+        main("--aggregate-only", "--maxiter", "7")
+    assert not os.path.exists(path)
+
+
+@pytest.mark.parametrize("returncode, stderr, stdout, expected", [
+    (1, "numpy._core._exceptions._ArrayMemoryError: Unable to allocate 9 GiB",
+     "", "oom"),
+    (1, "MemoryError", "", "oom"),
+    (1, "", "terminate called after throwing std::bad_alloc", "oom"),
+    (-9, "", "", "oom"),
+    (1, "ValueError: something else", "", None)])
+def test_host_layout_run_tells_out_of_memory_from_other_failures(
+        monkeypatch, returncode, stderr, stdout, expected):
+    """Out of memory is recorded and ends the series; any other failure is
+    tried again by the next job"""
+    pytest.importorskip("matplotlib")
+    import benchmark_host_layout as driver
+
+    monkeypatch.setattr(
+        driver.subprocess, "run",
+        lambda cmd, **kwargs: types.SimpleNamespace(
+            returncode=returncode, stderr=stderr, stdout=stdout))
+    result = driver.run(16, 1, "soa", "double", 10)
+    assert result is (db.OOM if expected == "oom" else None)
+
+
+@pytest.mark.parametrize("script", ["job_host_layout_double.sh",
+                                    "job_host_layout_single.sh"])
+def test_host_layout_jobs_ask_for_what_the_driver_takes(script, monkeypatch):
+    """The job scripts are only run on the cluster: their options are
+    checked here against the driver's parser"""
+    pytest.importorskip("matplotlib")
+    import benchmark_host_layout as driver
+
+    with open(os.path.join(EXAMPLES, "..", "benchmarks", script)) as fh:
+        text = fh.read()
+    command = text[text.index("python3 examples/benchmark_host_layout.py"):]
+    command = command[:command.index("\n\n")].replace("\\\n", " ")
+    for name, value in re.findall(r'^(\w+)="?([^"#\n]*?)"?\s*(?:#.*)?$', text,
+                                  re.M):
+        command = command.replace(f"${name}", value.strip())
+    words = command.split()[2:]
+    assert "--collect-only" in words and "$" not in command
+    seen = {}
+    monkeypatch.setattr(driver, "collect",
+                        lambda args, prov: seen.update(vars(args)) or [])
+    monkeypatch.setattr(driver.db, "run_provenance", lambda **kwargs: PROV)
+    monkeypatch.setattr(sys, "argv", ["benchmark_host_layout.py"] + words)
+    with pytest.raises(SystemExit, match="No successful runs"):
+        driver.main()
+    assert seen["precision"] == script.split("_")[-1][:-3]
+    assert seen["mpi_cpu_ranks"] == 92 and seen["maxiter"] == 100
+    assert seen["sizes"][0] == 16 and seen["max_size"] == seen["sizes"][-1]
+
+
 # -- the job scripts ------------------------------------------------------- #
 
 

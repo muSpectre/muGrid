@@ -664,42 +664,77 @@ namespace muGrid {
             return global_fc;
         }
 
+        //! Where the host kernels find a value: strides along the axes, of
+        //! the quadrature point, of the derivative direction and of the
+        //! nodal component, for the layout of the collection.
+        struct HostStrides {
+            std::array<Index_t, Dim> nodal{}, grad{};
+            Index_t grad_q{}, grad_d{}, nodal_c{}, grad_c{};
+        };
+
+        HostStrides host_strides(const GlobalFieldCollection & collection,
+                                 const Index_t nb_components) const {
+            const auto nb_grid_pts =
+                collection.get_nb_subdomain_grid_pts_with_ghosts();
+            const Index_t nb_sub = this->get_nb_input_components();
+            const bool soa{collection.get_storage_order() ==
+                           StorageOrder::StructureOfArrays};
+            HostStrides strides{};
+            Index_t span = 1;
+            for (Dim_t d = 0; d < Dim; ++d) {
+                // AoS: components fastest, then sub-points, then the axes.
+                // SoA: the axes fastest, then sub-points, then components.
+                strides.nodal[d] = soa ? span : nb_components * nb_sub * span;
+                strides.grad[d] =
+                    soa ? span : nb_components * DIM * NB_QUAD * span;
+                span *= nb_grid_pts[d];
+            }
+            // The gradient field has the components (nodal component,
+            // direction) on the quadrature points. Array of structures
+            // runs through these indices first to last, structure of arrays
+            // last to first, so the nodal component is the fastest index in
+            // the one and the slowest in the other.
+            if (soa) {
+                strides.grad_q = span;
+                strides.grad_d = span * NB_QUAD;
+                strides.grad_c = span * NB_QUAD * DIM;
+                strides.nodal_c = span * nb_sub;
+            } else {
+                strides.grad_q = nb_components * DIM;
+                strides.nodal_c = 1;
+                strides.grad_c = 1;
+                strides.grad_d = nb_components;
+            }
+            return strides;
+        }
+
         //! Host apply/gradient with optional increment.
         void apply_impl(const TypedFieldBase<T> & nodal_field,
                         TypedFieldBase<T> & gradient_field, T alpha,
                         bool increment) const {
             Index_t nb_components;
             const auto & collection =
-                this->validate_fields(nodal_field, gradient_field,
-                                      nb_components,
-                                      StorageOrder::ArrayOfStructures);
+                this->validate_fields(
+                    nodal_field, gradient_field, nb_components,
+                    nodal_field.get_collection().get_storage_order());
             const auto nb_grid_pts =
                 collection.get_nb_subdomain_grid_pts_with_ghosts();
             const T * nodal = nodal_field.data();
             T * gradient = gradient_field.data();
-            const Index_t nb_sub = this->get_nb_input_components();
-
-            // AoS layout: components fastest, then sub-pts/quad/operators, then
-            // the spatial axes. Build the per-axis strides as arrays so the
-            // element-generic kernel handles 2D and 3D uniformly.
-            std::array<Index_t, Dim> nbg{}, nstride{}, gstride{};
+            const auto strides{this->host_strides(collection, nb_components)};
+            std::array<Index_t, Dim> nbg{};
             std::array<T, Dim> h{};
-            Index_t span = 1;
             for (Dim_t d = 0; d < Dim; ++d) {
                 nbg[d] = nb_grid_pts[d];
-                nstride[d] = nb_components * nb_sub * span;
-                gstride[d] = nb_components * DIM * NB_QUAD * span;
                 h[d] = static_cast<T>(grid_spacing[d]);
-                span *= nb_grid_pts[d];
             }
-            const Index_t grad_stride_d = nb_components;
-            const Index_t grad_stride_q = nb_components * DIM;
 
             for (Index_t comp = 0; comp < nb_components; ++comp) {
                 fem_gradient_kernels::fem_gradient_host_generic<Element, T>(
-                    nodal + comp, gradient + comp, nbg.data(), nstride.data(),
-                    gstride.data(), grad_stride_q, grad_stride_d, h.data(),
-                    alpha, increment);
+                    nodal + comp * strides.nodal_c,
+                    gradient + comp * strides.grad_c, nbg.data(),
+                    strides.nodal.data(), strides.grad.data(), strides.grad_q,
+                    strides.grad_d, h.data(), alpha, increment);
             }
         }
 
@@ -710,9 +745,9 @@ namespace muGrid {
                             const std::vector<Real> & weights) const {
             Index_t nb_components;
             const auto & collection =
-                this->validate_fields(nodal_field, gradient_field,
-                                      nb_components,
-                                      StorageOrder::ArrayOfStructures, true);
+                this->validate_fields(
+                    nodal_field, gradient_field, nb_components,
+                    nodal_field.get_collection().get_storage_order(), true);
             const auto nb_grid_pts =
                 collection.get_nb_subdomain_grid_pts_with_ghosts();
             const auto nb_owned =
@@ -729,28 +764,22 @@ namespace muGrid {
             for (std::size_t i = 0; i < quad_weights_real.size(); ++i) {
                 quad_weights[i] = static_cast<T>(quad_weights_real[i]);
             }
-            const Index_t nb_sub = this->get_nb_input_components();
-
-            std::array<Index_t, Dim> nstride{}, gstride{}, lo{}, own{};
+            const auto strides{this->host_strides(collection, nb_components)};
+            std::array<Index_t, Dim> lo{}, own{};
             std::array<T, Dim> h{};
-            Index_t span = 1;
             for (Dim_t d = 0; d < Dim; ++d) {
                 lo[d] = nb_ghosts_left[d];
                 own[d] = nb_owned[d];
-                nstride[d] = nb_components * nb_sub * span;
-                gstride[d] = nb_components * DIM * NB_QUAD * span;
                 h[d] = static_cast<T>(grid_spacing[d]);
-                span *= nb_grid_pts[d];
             }
-            const Index_t grad_stride_d = nb_components;
-            const Index_t grad_stride_q = nb_components * DIM;
 
             for (Index_t comp = 0; comp < nb_components; ++comp) {
                 fem_gradient_kernels::fem_divergence_host_generic<Element, T>(
-                    gradient + comp, nodal + comp, lo.data(), own.data(),
-                    gstride.data(),
-                    grad_stride_q, grad_stride_d, nstride.data(), h.data(),
-                    quad_weights.data(), alpha, increment);
+                    gradient + comp * strides.grad_c,
+                    nodal + comp * strides.nodal_c, lo.data(), own.data(),
+                    strides.grad.data(), strides.grad_q, strides.grad_d,
+                    strides.nodal.data(), h.data(), quad_weights.data(),
+                    alpha, increment);
             }
         }
 

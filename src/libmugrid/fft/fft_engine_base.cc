@@ -64,8 +64,10 @@ FFTEngineBase::FFTEngineBase(const DynGridIndex & nb_domain_grid_pts,
                              const DynGridIndex & nb_ghosts_right,
                              const SubPtMap_t & nb_sub_pts,
                              Device device,
-                             const std::string & decomposition)
-    : Parent_t{comm, nb_domain_grid_pts.get_dim(), nb_sub_pts, device},
+                             const std::string & decomposition,
+                             StorageOrder storage_order)
+    : Parent_t{comm, nb_domain_grid_pts.get_dim(), nb_sub_pts, device,
+               storage_order},
       spatial_dim{nb_domain_grid_pts.get_dim()} {
   // Validate dimensions
   if (spatial_dim < 1 || spatial_dim > 3) {
@@ -201,8 +203,10 @@ FFTEngineBase::FFTEngineBase(const DynGridIndex & nb_domain_grid_pts,
   DynGridIndex fourier_no_ghosts(spatial_dim, 0);
   this->fourier_collection = std::make_unique<GlobalFieldCollection>(
       this->nb_fourier_grid_pts, this->nb_fourier_subdomain_grid_pts,
-      this->fourier_subdomain_locations, nb_sub_pts,
-      StorageOrder::ArrayOfStructures, fourier_no_ghosts,
+      this->fourier_subdomain_locations,
+      StorageOrder::ArrayOfStructures,  // pixels: first axis fastest
+      nb_sub_pts, this->get_collection().get_storage_order(),
+      fourier_no_ghosts,
       fourier_no_ghosts, device);
 
   // The FFT engine uses a single memory layout (AoS/SoA) for its work
@@ -210,7 +214,7 @@ FFTEngineBase::FFTEngineBase(const DynGridIndex & nb_domain_grid_pts,
   // override their collection's storage order, so verifying once that the
   // real-space and Fourier-space collections agree guarantees that every
   // fft()/ifft() call operates on a consistent layout. (Both collections
-  // are constructed AoS on host and SoA on device, so this check holds by
+  // are constructed in the same order, so this check holds by
   // construction; it makes the invariant explicit and fails loudly if the
   // collection construction ever diverges.)
   if (this->get_collection().get_storage_order() !=
@@ -260,7 +264,8 @@ void FFTEngineBase::initialise_fft_base() {
   DynGridIndex no_ghosts(this->spatial_dim, 0);
   this->work_zpencil = std::make_unique<GlobalFieldCollection>(
       get_hermitian_grid_pts(nb_grid_pts, 0), zpencil_shape, zpencil_loc,
-      SubPtMap_t{}, StorageOrder::ArrayOfStructures,
+      StorageOrder::ArrayOfStructures,  // pixels: first axis fastest
+      SubPtMap_t{}, this->get_collection().get_storage_order(),
       no_ghosts, no_ghosts, device);
 
   if (this->spatial_dim == 3) {
@@ -286,8 +291,9 @@ void FFTEngineBase::initialise_fft_base() {
     ypencil_loc[2] = zpencil_loc[2];  // Same Z offset as Z-pencil
 
     this->work_ypencil = std::make_unique<GlobalFieldCollection>(
-        ypencil_global, ypencil_shape, ypencil_loc, SubPtMap_t{},
-        StorageOrder::ArrayOfStructures, no_ghosts,
+        ypencil_global, ypencil_shape, ypencil_loc,
+        StorageOrder::ArrayOfStructures,  // pixels: first axis fastest
+        SubPtMap_t{}, this->get_collection().get_storage_order(), no_ghosts,
         no_ghosts, device);
 
 #ifdef WITH_MPI

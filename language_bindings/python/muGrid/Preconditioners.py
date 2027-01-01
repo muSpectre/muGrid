@@ -1934,9 +1934,14 @@ class MultigridReferencePreconditioner(Preconditioner):
         # Coarse levels must live where the fine one does: the cycle moves
         # fields straight between levels (restrict/prolong), so a host coarse
         # grid under a device fine grid is a device mismatch, not a slow path.
+        # ... and be laid out as it is: the transfer maps degrees of freedom
+        # as they lie in memory.
         level_kwargs = {"nb_ghosts_left": (1,) * dim,
                         "nb_ghosts_right": (1,) * dim,
-                        "device": decomposition.device}
+                        "device": decomposition.device,
+                        "storage_order": getattr(
+                            decomposition, "_cpp",
+                            decomposition).collection.storage_order}
         comm = communicator if communicator is not None else Communicator()
 
         self.levels = []

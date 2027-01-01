@@ -402,9 +402,11 @@ namespace muGrid {
     const SparseOperatorSoA<HostSpace>&
     GenericLinearOperator::get_apply_operator(
         const DynGridIndex & nb_grid_pts,
-        const Index_t nb_nodal_components) const {
+        const Index_t nb_nodal_components,
+        const StorageOrder storage_order) const {
         // Check if we have a cached operator with matching parameters
-        SparseOperatorCacheKey key{nb_grid_pts, nb_nodal_components};
+        SparseOperatorCacheKey key{nb_grid_pts, nb_nodal_components,
+                                   storage_order};
         if (this->cached_apply_op_.has_value() &&
             this->cached_key_.has_value() &&
             this->cached_key_.value() == key) {
@@ -412,9 +414,13 @@ namespace muGrid {
         }
 
         // Cache invalidated - clear both operators and rebuild
-        // Use HostSpace::storage_order (ArrayOfStructures) for host operators
-        this->cached_apply_op_ = this->create_apply_operator<HostSpace::storage_order>(
-            nb_grid_pts, nb_nodal_components);
+        // The indices follow the layout of the host fields
+        this->cached_apply_op_ =
+            storage_order == StorageOrder::StructureOfArrays
+                ? this->create_apply_operator<StorageOrder::StructureOfArrays>(
+                      nb_grid_pts, nb_nodal_components)
+                : this->create_apply_operator<StorageOrder::ArrayOfStructures>(
+                      nb_grid_pts, nb_nodal_components);
         this->cached_transpose_op_.reset();
         this->cached_key_ = key;
         return this->cached_apply_op_.value();
@@ -424,9 +430,11 @@ namespace muGrid {
     const SparseOperatorSoA<HostSpace>&
     GenericLinearOperator::get_transpose_operator(
         const DynGridIndex & nb_grid_pts,
-        const Index_t nb_nodal_components) const {
+        const Index_t nb_nodal_components,
+        const StorageOrder storage_order) const {
         // Check if we have a cached operator with matching parameters
-        SparseOperatorCacheKey key{nb_grid_pts, nb_nodal_components};
+        SparseOperatorCacheKey key{nb_grid_pts, nb_nodal_components,
+                                   storage_order};
         if (this->cached_transpose_op_.has_value() &&
             this->cached_key_.has_value() &&
             this->cached_key_.value() == key) {
@@ -434,9 +442,13 @@ namespace muGrid {
         }
 
         // Cache invalidated - clear both operators and rebuild
-        // Use HostSpace::storage_order (ArrayOfStructures) for host operators
-        this->cached_transpose_op_ = this->create_transpose_operator<HostSpace::storage_order>(
-            nb_grid_pts, nb_nodal_components);
+        // The indices follow the layout of the host fields
+        this->cached_transpose_op_ =
+            storage_order == StorageOrder::StructureOfArrays
+                ? this->create_transpose_operator<StorageOrder::StructureOfArrays>(
+                      nb_grid_pts, nb_nodal_components)
+                : this->create_transpose_operator<StorageOrder::ArrayOfStructures>(
+                      nb_grid_pts, nb_nodal_components);
         this->cached_apply_op_.reset();
         this->cached_key_ = key;
         return this->cached_transpose_op_.value();
@@ -764,15 +776,24 @@ namespace muGrid {
         const Index_t nb_nodal_components = nodal_field.get_nb_components();
         const Index_t nb_quad_components = quadrature_point_field.get_nb_components();
 
-        // Compute traversal parameters (use HostSpace storage order)
+        // Compute traversal parameters for the layout of the fields
         // is_transpose=false for apply operation
-        const auto params = this->compute_traversal_params<HostSpace::storage_order>(
-            collection, nb_nodal_components, nb_quad_components, false);
+        const auto storage_order{collection.get_storage_order()};
+        const auto params =
+            storage_order == StorageOrder::StructureOfArrays
+                ? this->compute_traversal_params<
+                      StorageOrder::StructureOfArrays>(
+                      collection, nb_nodal_components, nb_quad_components,
+                      false)
+                : this->compute_traversal_params<
+                      StorageOrder::ArrayOfStructures>(
+                      collection, nb_nodal_components, nb_quad_components,
+                      false);
 
         // Get cached sparse operator (row-major for write locality to quad_data)
         const auto & sparse_op = this->get_apply_operator(
             collection.get_nb_subdomain_grid_pts_with_ghosts(),
-            nb_nodal_components);
+            nb_nodal_components, storage_order);
 
         // Get raw data pointers
         const T* nodal_data = nodal_field.data();
@@ -832,15 +853,24 @@ namespace muGrid {
         const Index_t nb_nodal_components = nodal_field.get_nb_components();
         const Index_t nb_quad_components = quadrature_point_field.get_nb_components();
 
-        // Compute traversal parameters (use HostSpace storage order)
+        // Compute traversal parameters for the layout of the fields
         // is_transpose=true for transpose operation
-        const auto params = this->compute_traversal_params<HostSpace::storage_order>(
-            collection, nb_nodal_components, nb_quad_components, true);
+        const auto storage_order{collection.get_storage_order()};
+        const auto params =
+            storage_order == StorageOrder::StructureOfArrays
+                ? this->compute_traversal_params<
+                      StorageOrder::StructureOfArrays>(
+                      collection, nb_nodal_components, nb_quad_components,
+                      true)
+                : this->compute_traversal_params<
+                      StorageOrder::ArrayOfStructures>(
+                      collection, nb_nodal_components, nb_quad_components,
+                      true);
 
         // Get cached sparse operator (col-major for write locality to nodal_data)
         const auto & sparse_op = this->get_transpose_operator(
             collection.get_nb_subdomain_grid_pts_with_ghosts(),
-            nb_nodal_components);
+            nb_nodal_components, storage_order);
 
         // Get raw data pointers
         T* nodal_data = nodal_field.data();

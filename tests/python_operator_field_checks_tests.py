@@ -95,28 +95,3 @@ def test_nodal_moments_reject_sub_points(device):
         operator.compute(fc.real_field("rho2", (), "two"), moments, gradients)
     with pytest.raises(RuntimeError, match="sub-point"):
         operator.compute(rho, fc.real_field("m2", 3, "two"), gradients)
-
-
-@pytest.mark.parametrize("nb_components", [1, 2])
-def test_grid_transfer_rejects_structure_of_arrays_on_the_host(nb_components):
-    """The host kernels address the degrees of freedom of a pixel next to
-    each other. With one value per pixel the two layouts are the same."""
-    AoS = muGrid.StorageOrder.ArrayOfStructures
-    SoA = muGrid.StorageOrder.StructureOfArrays
-
-    def soa_collection(grid):
-        return muGrid.GlobalFieldCollection(list(grid), [], [], AoS, {}, SoA,
-                                            [1, 1], [1, 1])
-
-    coarse, fine = soa_collection((3, 5)), soa_collection((6, 10))
-    c = coarse.real_field("c", (nb_components,))
-    f = fine.real_field("f", (nb_components,))
-    transfer = muGrid.GridTransfer2D()
-    if nb_components == 1:
-        transfer.prolong(c, f)
-        transfer.restrict(f, c)
-    else:
-        with pytest.raises(RuntimeError, match="dof storage"):
-            transfer.prolong(c, f)
-        with pytest.raises(RuntimeError, match="dof storage"):
-            transfer.restrict(f, c)

@@ -32,19 +32,19 @@
 namespace muGrid {
     CartesianDecomposition::CartesianDecomposition(
         const Communicator & comm, Dim_t spatial_dimension,
-        const SubPtMap_t & nb_sub_pts, Device device)
+        const SubPtMap_t & nb_sub_pts, Device device,
+        StorageOrder storage_order)
         : Parent_t{}, comm{comm},
-          collection(spatial_dimension, nb_sub_pts,
-                     StorageOrder::ArrayOfStructures, device) {}
+          collection(spatial_dimension, nb_sub_pts, storage_order, device) {}
 
     CartesianDecomposition::CartesianDecomposition(
         const Communicator & comm, const DynGridIndex & nb_domain_grid_pts,
         const DynGridIndex & nb_subdivisions, const DynGridIndex & nb_ghosts_left,
         const DynGridIndex & nb_ghosts_right, const SubPtMap_t & nb_sub_pts,
-        Device device)
+        Device device, StorageOrder storage_order)
         : Parent_t{}, comm{comm},
-          collection(nb_domain_grid_pts.size(), nb_sub_pts,
-                     StorageOrder::ArrayOfStructures, device) {
+          collection(nb_domain_grid_pts.size(), nb_sub_pts, storage_order,
+                     device) {
         this->initialise(nb_domain_grid_pts, nb_subdivisions, nb_ghosts_left,
                          nb_ghosts_right);
     }
