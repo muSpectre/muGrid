@@ -155,10 +155,16 @@ namespace muGrid {
         }
 
         /* ---------------------------------------------------------------- */
-        void ensure_initialized(int device_id) {
-            auto & runtime{Runtime::get()};
-            Runtime::Token token{0};
-            try {
+        namespace {
+            /**
+             * Starts Kokkos unless it runs. When it throws, `token` is the
+             * teardown registration that the caller cancels, once it holds
+             * neither of the two mutexes: cancelling waits for a teardown
+             * that is running the callback, and the callback waits for
+             * both.
+             */
+            void start(int device_id, Runtime::Token & token) {
+                auto & runtime{Runtime::get()};
                 std::lock_guard<std::mutex> lock{start_mutex()};
                 if (Kokkos::is_initialized()) {
                     return;
@@ -228,21 +234,32 @@ namespace muGrid {
                     settings.set_device_id(device_id);
                 }
                 Kokkos::initialize(settings);
+            }
+        }  // namespace
+
+        /* ---------------------------------------------------------------- */
+        void ensure_initialized(int device_id) {
+            Runtime::Token token{0};
+            try {
+                start(device_id, token);
             } catch (...) {
-                // Not started: nothing to finalise. Outside the start
-                // mutex, which a teardown running the callback waits for.
-                runtime.cancel(token);
+                // Not started: nothing to finalise
+                Runtime::get().cancel(token);
                 throw;
             }
         }
 
         /* ---------------------------------------------------------------- */
         ScopedUse::ScopedUse(int device_id) {
+            Runtime::Token token{0};
             use_mutex().lock_shared();
             try {
-                ensure_initialized(device_id);
+                start(device_id, token);
             } catch (...) {
+                // Released first: a teardown running the callback waits
+                // for this mutex, and cancelling waits for that teardown
                 use_mutex().unlock_shared();
+                Runtime::get().cancel(token);
                 throw;
             }
         }

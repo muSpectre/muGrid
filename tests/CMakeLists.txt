@@ -197,6 +197,9 @@ if(MUGRID_ENABLE_KOKKOS)
     mugrid_add_lifecycle_test(kokkos_refuses_second_copy 1
         "kokkos_refuses_second_copy checked, failed=0"
         $<TARGET_FILE:mugrid_fake_second_kokkos>)
+    mugrid_add_lifecycle_test(kokkos_teardown_during_refused_startup 1
+        "kokkos_teardown_during_refused_startup checked, failed=0"
+        $<TARGET_FILE:mugrid_fake_second_kokkos>)
     if(MUGRID_ENABLE_MPI)
         mugrid_add_lifecycle_test(kokkos_thread_level 1
             "kokkos_thread_level checked, failed=0")

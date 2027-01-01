@@ -643,6 +643,43 @@ namespace {
               "not started");
     }
 
+    /* ------------------------------------------------------------------ */
+    //! A kernel whose start-up of Kokkos is refused (here by a second copy)
+    //! gives up its teardown registration while another thread tears down.
+    //! Neither waits for the other forever.
+    void kokkos_teardown_during_refused_startup(const std::string & library) {
+        void * handle{dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL)};
+        check(handle != nullptr, "loaded " + library);
+#ifdef WITH_MPI
+        muGrid::ensure_mpi_initialized();  // on the thread that finalises
+#endif
+        std::atomic<bool> started{false}, stop{false};
+        std::atomic<int> refused{0};
+        std::thread kernel{[&]() {
+            while (!stop) {
+                try {
+                    const kokkos::ScopedUse use{};
+                    check(false, "Kokkos started next to a second copy");
+                } catch (const muGrid::RuntimeError &) {
+                    ++refused;
+                }
+                started = true;
+            }
+        }};
+        while (!started) {
+            std::this_thread::yield();
+        }
+        Runtime::get().teardown();
+        const int at_teardown{refused};
+        while (refused < at_teardown + 10) {
+            std::this_thread::yield();
+        }
+        stop = true;
+        kernel.join();
+        check(kokkos::get_state() == kokkos::State::NotStarted,
+              "never started");
+    }
+
 #ifdef WITH_MPI
     /* ------------------------------------------------------------------ */
     //! The application starts and stops MPI. Kokkos starts into the running
@@ -717,6 +754,8 @@ int main(int argc, char * argv[]) {
         kokkos_teardown_waits_for_use();
     } else if (mode == "kokkos_teardown_during_startup") {
         kokkos_teardown_during_startup();
+    } else if (mode == "kokkos_teardown_during_refused_startup") {
+        kokkos_teardown_during_refused_startup(argc > 2 ? argv[2] : "");
     } else if (mode == "kokkos_not_started_after_teardown") {
         kokkos_not_started_after_teardown();
     } else if (mode == "kokkos_refuses_second_copy") {
