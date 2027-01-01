@@ -126,10 +126,11 @@ function(mugrid_add_lifecycle_test MODE NP EXPECT)
         set(_launcher ${MPIEXEC_EXECUTABLE} -n ${NP} --oversubscribe)
     endif()
     add_test(NAME mugrid_lifecycle_cxx-${MODE}-np_${NP}
-        COMMAND ${_launcher} $<TARGET_FILE:mugrid_lifecycle_cxx> ${MODE})
+        COMMAND ${_launcher} $<TARGET_FILE:mugrid_lifecycle_cxx> ${MODE}
+                ${ARGN})
     set_tests_properties(mugrid_lifecycle_cxx-${MODE}-np_${NP} PROPERTIES
         PASS_REGULAR_EXPRESSION "${EXPECT}"
-        FAIL_REGULAR_EXPRESSION "lifecycle: FAILED;after MPI_FINALIZE;MPI_ABORT;Segmentation"
+        FAIL_REGULAR_EXPRESSION "lifecycle: FAILED;after MPI_FINALIZE;MPI_ABORT;Segmentation;NOT FINALIZED;Kokkos::finalize;Kokkos ERROR"
         TIMEOUT 120)
 endfunction()
 
@@ -166,6 +167,45 @@ if(MUGRID_ENABLE_MPI)
         "thread_level_too_low checked, failed=0")
     mugrid_add_lifecycle_test(thread_level_raised_too_late 1
         "thread_level_raised_too_late checked, failed=0")
+    mugrid_add_lifecycle_test(funneled_other_thread 1
+        "funneled_other_thread checked, failed=0")
+endif()
+
+# Kokkos inside muGrid (kokkos/kokkos_runtime.hh): started at its first use,
+# after MPI, and finalised by the runtime's teardown, before MPI. The
+# message Kokkos prints at exit if it was never finalised fails a test.
+if(MUGRID_ENABLE_KOKKOS)
+    # A library that exports a Kokkos symbol, as a second copy would
+    add_library(mugrid_fake_second_kokkos SHARED fake_second_kokkos.cc)
+    foreach(NP 1 2)
+        if(MUGRID_ENABLE_MPI)
+            mugrid_add_lifecycle_test(kokkos_started_by_first_use ${NP}
+                "kokkos_started_by_first_use checked, failed=0.*at exit kokkos=finalized state=torn down trigger=atexit errors=0")
+            mugrid_add_lifecycle_test(kokkos_application_owns_mpi ${NP}
+                "kokkos_application_owns_mpi checked, failed=0.*at exit kokkos=finalized state=torn down trigger=MPI_Finalize errors=0")
+        elseif(NP EQUAL 1)
+            mugrid_add_lifecycle_test(kokkos_started_by_first_use ${NP}
+                "kokkos_started_by_first_use checked, failed=0.*at exit kokkos=finalized state=torn down trigger=atexit errors=0")
+        endif()
+    endforeach()
+    mugrid_add_lifecycle_test(kokkos_not_restarted 1
+        "kokkos_not_restarted checked, failed=0.*at exit kokkos=finalized")
+    mugrid_add_lifecycle_test(kokkos_teardown_waits_for_use 1
+        "kokkos_teardown_waits_for_use checked, failed=0.*at exit kokkos=finalized")
+    mugrid_add_lifecycle_test(kokkos_teardown_during_startup 1
+        "kokkos_teardown_during_startup checked, failed=0")
+    mugrid_add_lifecycle_test(kokkos_not_started_after_teardown 1
+        "kokkos_not_started_after_teardown checked, failed=0")
+    mugrid_add_lifecycle_test(kokkos_refuses_second_copy 1
+        "kokkos_refuses_second_copy checked, failed=0"
+        $<TARGET_FILE:mugrid_fake_second_kokkos>)
+    mugrid_add_lifecycle_test(kokkos_teardown_during_refused_startup 1
+        "kokkos_teardown_during_refused_startup checked, failed=0"
+        $<TARGET_FILE:mugrid_fake_second_kokkos>)
+    if(MUGRID_ENABLE_MPI)
+        mugrid_add_lifecycle_test(kokkos_thread_level 1
+            "kokkos_thread_level checked, failed=0")
+    endif()
 endif()
 
 # gpu_runtime.hh must refuse a per-thread default stream (#error): the

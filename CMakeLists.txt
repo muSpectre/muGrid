@@ -188,6 +188,12 @@ endif()
 
 # Build options
 option(MUGRID_ENABLE_MPI "Enable MPI support" ON)
+option(MUGRID_ENABLE_KOKKOS
+       "Build Kokkos into muGrid (fetched at configure time unless FETCHCONTENT_SOURCE_DIR_KOKKOS points at a copy)"
+       OFF)
+option(MUGRID_KOKKOS_OPENMP
+       "With MUGRID_ENABLE_KOKKOS: enable Kokkos' OpenMP backend next to Serial"
+       OFF)
 option(MUGRID_ENABLE_NETCDF "Enable NetCDF I/O" ON)
 option(MUGRID_ENABLE_PYTHON "Enable Python bindings" ON)
 option(MUGRID_ENABLE_TESTS "Enable tests" ON)
@@ -231,6 +237,76 @@ include(Coverage)
 
 # Include FetchContent for downloading dependencies
 include(FetchContent)
+
+# Kokkos, built into muGrid: one copy per process, static, with hidden
+# symbols, so that it cannot mix with a Kokkos another package brings along.
+# It is therefore always built from source as part of this build and never
+# taken from an installation. Offline (no network at configure time): unpack
+# the Kokkos sources of the version below and pass
+# -DFETCHCONTENT_SOURCE_DIR_KOKKOS=<that directory>.
+set(MUGRID_KOKKOS_FETCH_VERSION 5.3.1)
+if(MUGRID_ENABLE_KOKKOS)
+    if(CMAKE_VERSION VERSION_LESS 3.22)
+        message(FATAL_ERROR "MUGRID_ENABLE_KOKKOS needs CMake 3.22 or newer")
+    endif()
+    # EXCLUDE_FROM_ALL: Kokkos is part of muGrid's binaries and is not
+    # installed next to them (its headers, its archives, its CMake package)
+    if(CMAKE_VERSION VERSION_LESS 3.28)
+        FetchContent_Declare(
+            kokkos
+            GIT_REPOSITORY https://github.com/kokkos/kokkos.git
+            GIT_TAG ${MUGRID_KOKKOS_FETCH_VERSION}
+            GIT_SHALLOW TRUE
+        )
+    else()
+        FetchContent_Declare(
+            kokkos
+            GIT_REPOSITORY https://github.com/kokkos/kokkos.git
+            GIT_TAG ${MUGRID_KOKKOS_FETCH_VERSION}
+            GIT_SHALLOW TRUE
+            EXCLUDE_FROM_ALL
+        )
+    endif()
+    set(Kokkos_ENABLE_SERIAL ON CACHE BOOL "" FORCE)
+    set(Kokkos_ENABLE_OPENMP ${MUGRID_KOKKOS_OPENMP} CACHE BOOL "" FORCE)
+    set(Kokkos_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+    set(Kokkos_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(Kokkos_ENABLE_BENCHMARKS OFF CACHE BOOL "" FORCE)
+    # Static, position independent (it ends up in the Python module) and
+    # with hidden symbols; only for Kokkos' own targets
+    set(_mugrid_kokkos_settings
+        BUILD_SHARED_LIBS CMAKE_POSITION_INDEPENDENT_CODE
+        CMAKE_CXX_VISIBILITY_PRESET CMAKE_VISIBILITY_INLINES_HIDDEN)
+    foreach(_setting IN LISTS _mugrid_kokkos_settings)
+        if(DEFINED ${_setting})
+            set(_mugrid_saved_${_setting} "${${_setting}}")
+        endif()
+    endforeach()
+    set(BUILD_SHARED_LIBS OFF)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+    set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+    if(CMAKE_VERSION VERSION_LESS 3.28)
+        FetchContent_GetProperties(kokkos)
+        if(NOT kokkos_POPULATED)
+            FetchContent_Populate(kokkos)
+            add_subdirectory(${kokkos_SOURCE_DIR} ${kokkos_BINARY_DIR}
+                             EXCLUDE_FROM_ALL)
+        endif()
+    else()
+        FetchContent_MakeAvailable(kokkos)
+    endif()
+    foreach(_setting IN LISTS _mugrid_kokkos_settings)
+        if(DEFINED _mugrid_saved_${_setting})
+            set(${_setting} "${_mugrid_saved_${_setting}}")
+            unset(_mugrid_saved_${_setting})
+        else()
+            unset(${_setting})
+        endif()
+    endforeach()
+    message(STATUS "Kokkos ${MUGRID_KOKKOS_FETCH_VERSION} is built into muGrid "
+                   "(OpenMP backend: ${MUGRID_KOKKOS_OPENMP})")
+endif()
 
 # Find or fetch Eigen3
 # Version of Eigen that is required, and fetched if it is not installed
@@ -498,6 +574,18 @@ elseif(MUGRID_NATIVE_ARCH AND MUGRID_HAS_MCPU_NATIVE)
     string(APPEND MUGRID_BUILD_OPTIONS "; arch=-mcpu=native")
 else()
     string(APPEND MUGRID_BUILD_OPTIONS "; arch=default")
+endif()
+# Kokkos, if it is built in, and its host backends
+if(MUGRID_ENABLE_KOKKOS)
+    if(MUGRID_KOKKOS_OPENMP)
+        string(APPEND MUGRID_BUILD_OPTIONS
+               "; kokkos=${MUGRID_KOKKOS_FETCH_VERSION} (Serial, OpenMP)")
+    else()
+        string(APPEND MUGRID_BUILD_OPTIONS
+               "; kokkos=${MUGRID_KOKKOS_FETCH_VERSION} (Serial)")
+    endif()
+else()
+    string(APPEND MUGRID_BUILD_OPTIONS "; kokkos=OFF")
 endif()
 # The GPU kernels are compiled by another compiler with flags of its own
 foreach(_gpu IN ITEMS CUDA HIP)

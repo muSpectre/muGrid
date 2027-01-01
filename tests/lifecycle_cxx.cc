@@ -38,8 +38,12 @@
 // A run prints "lifecycle: ..." lines, which the tests match, and exits
 // with 0 only if every check before the end of main held.
 
+#include "collection/field_collection_global.hh"
 #include "core/exception.hh"
 #include "core/runtime.hh"
+#include "field/field_typed.hh"
+#include "kokkos/kokkos_kernels.hh"
+#include "kokkos/kokkos_runtime.hh"
 #include "mpi/communicator.hh"
 #include "mpi/mpi_environment.hh"
 
@@ -47,8 +51,14 @@
 #include <mpi.h>
 #endif
 
+#ifdef MUGRID_WITH_KOKKOS
+#include <dlfcn.h>
+#endif
+
 #include <atomic>
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
@@ -331,6 +341,67 @@ namespace {
         }
         MPI_Finalize();
     }
+
+    /* ------------------------------------------------------------------ */
+    //! An MPI below 'serialized' takes calls only from the thread that
+    //! initialised it. The first use of muGrid with such an MPI from
+    //! another thread is refused instead of calling MPI there; afterwards
+    //! the first thread can still attach.
+    void funneled_other_thread() {
+        int provided{0};
+        MPI_Init_thread(nullptr, nullptr, MPI_THREAD_FUNNELED, &provided);
+        std::cout << "lifecycle: MPI thread level " << provided << std::endl;
+        const bool restricted{provided < MPI_THREAD_SERIALIZED};
+        std::string message{};
+        bool registered{false}, attached{false};
+        std::thread other{[&]() {
+            try {
+                const auto token{
+                    Runtime::get().on_teardown("other thread", []() {})};
+                registered = token != 0;
+                Runtime::get().cancel(token);
+            } catch (const muGrid::RuntimeError & error) {
+                message = error.what();
+            }
+            attached = Runtime::get().is_attached_to_mpi();
+        }};
+        other.join();
+        if (restricted) {
+            check(!registered && !attached, "not attached from there");
+            check(message.find("only the thread that initialised MPI") !=
+                      std::string::npos,
+                  "refused: " + message);
+#ifdef MUGRID_WITH_KOKKOS
+            // The first use of Kokkos registers with the runtime
+            message.clear();
+            std::thread kernel{[&]() {
+                try {
+                    const muGrid::kokkos::ScopedUse use{};
+                } catch (const muGrid::RuntimeError & error) {
+                    message = error.what();
+                }
+            }};
+            kernel.join();
+            check(message.find("only the thread that initialised MPI") !=
+                      std::string::npos,
+                  "Kokkos refused: " + message);
+            check(muGrid::kokkos::get_state() ==
+                      muGrid::kokkos::State::NotStarted,
+                  "Kokkos not started");
+#endif
+        } else {
+            check(registered && attached, "attached from any thread");
+        }
+        const auto token{Runtime::get().on_teardown("first thread", []() {})};
+        check(token != 0 && Runtime::get().is_attached_to_mpi(),
+              "attached from the first thread");
+#ifdef MUGRID_WITH_KOKKOS
+        muGrid::kokkos::ensure_initialized();
+        check(muGrid::kokkos::get_state() == muGrid::kokkos::State::Running,
+              "Kokkos started from the first thread");
+#endif
+        MPI_Finalize();
+    }
 #endif  // WITH_MPI
 
 }  // namespace
@@ -409,6 +480,320 @@ namespace {
 
 }  // namespace
 
+#ifdef MUGRID_WITH_KOKKOS
+namespace {
+
+    namespace kokkos = muGrid::kokkos;
+
+    //! Fields on a grid of their own, used by the Kokkos kernels
+    struct Grid {
+        muGrid::GlobalFieldCollection collection{
+            muGrid::DynGridIndex{6, 5},
+            muGrid::DynGridIndex{8, 7},
+            muGrid::DynGridIndex{0, 0},
+            {},
+            muGrid::StorageOrder::ArrayOfStructures,
+            muGrid::DynGridIndex{1, 1},
+            muGrid::DynGridIndex{1, 1}};
+        muGrid::TypedFieldBase<muGrid::Real> & u{
+            dynamic_cast<muGrid::TypedFieldBase<muGrid::Real> &>(
+                collection.register_real_field("u", 1))};
+        muGrid::TypedFieldBase<muGrid::Real> & lap{
+            dynamic_cast<muGrid::TypedFieldBase<muGrid::Real> &>(
+                collection.register_real_field("lap", 1))};
+    };
+
+    //! One stencil and one reduction on a linear ramp: the Laplacian of
+    //! i_x + 8 i_y vanishes inside, and the interior sum is known
+    void use_kokkos(Grid & grid) {
+        auto * u{grid.u.data()};
+        for (muGrid::Index_t i{0}; i < 8 * 7; ++i) {
+            u[i] = static_cast<muGrid::Real>(i);
+        }
+        kokkos::laplace(grid.u, grid.lap);
+        muGrid::Real largest{0};
+        for (muGrid::Index_t iy{1}; iy < 6; ++iy) {
+            for (muGrid::Index_t ix{1}; ix < 7; ++ix) {
+                largest = std::max(largest,
+                                   std::abs(grid.lap.data()[ix + 8 * iy]));
+            }
+        }
+        check(largest < 1e-12, "Laplacian of a linear ramp");
+        muGrid::Real expected{0};
+        for (muGrid::Index_t iy{1}; iy < 6; ++iy) {
+            for (muGrid::Index_t ix{1}; ix < 7; ++ix) {
+                expected += static_cast<muGrid::Real>((ix + 8 * iy) *
+                                                      (ix + 8 * iy));
+            }
+        }
+        check(kokkos::vecdot(grid.u, grid.u) == expected, "interior sum");
+    }
+
+    void report_kokkos_at_exit() {
+        std::cout << "lifecycle: at exit kokkos="
+                  << (kokkos::get_state() == kokkos::State::Finalized
+                          ? "finalized"
+                          : "NOT FINALIZED")
+                  << " state="
+                  << muGrid::to_string(Runtime::get().get_state())
+                  << " trigger=" << Runtime::get().get_teardown_trigger()
+                  << " errors=" << Runtime::get().get_teardown_errors().size()
+                  << std::endl;
+    }
+
+    /* ------------------------------------------------------------------ */
+    //! Nothing of Kokkos before its first use; muGrid starts MPI for it in
+    //! a build with MPI and stops both at the end of main. A field that
+    //! outlives the teardown is destroyed without touching Kokkos.
+    void kokkos_started_by_first_use() {
+        std::atexit(&report_kokkos_at_exit);
+        check(kokkos::is_built(), "built with Kokkos");
+        check(kokkos::get_state() == kokkos::State::NotStarted,
+              "not started before its first use");
+        check(Runtime::get().get_state() == Runtime::State::NotStarted,
+              "runtime not started either");
+        static Grid * grid{new Grid{}};  // never destroyed
+        static Grid outlives_main{};     // destroyed after the teardown
+        use_kokkos(*grid);
+        use_kokkos(outlives_main);
+        check(kokkos::get_state() == kokkos::State::Running, "running");
+        check(kokkos::get_concurrency() >= 1, "concurrency");
+        check(!kokkos::get_backend().empty(), "backend");
+#ifdef WITH_MPI
+        check(muGrid::mpi_initialized_by_mugrid(),
+              "MPI started by muGrid, before Kokkos");
+#endif
+        kokkos::ensure_initialized();  // does nothing the second time
+        check(Runtime::get().get_nb_registered() == 1, "one teardown");
+    }
+
+    /* ------------------------------------------------------------------ */
+    //! Started once per process: not again after the teardown
+    void kokkos_not_restarted() {
+        std::atexit(&report_kokkos_at_exit);
+        Grid grid{};
+        use_kokkos(grid);
+        Runtime::get().teardown();
+        check(kokkos::get_state() == kokkos::State::Finalized,
+              "finalised by the teardown");
+        for (int attempt{0}; attempt < 2; ++attempt) {
+            try {
+                use_kokkos(grid);
+                check(false, "Kokkos restarted after the teardown");
+            } catch (const muGrid::RuntimeError & error) {
+                check(std::string(error.what()).find("finalised") !=
+                          std::string::npos,
+                      "says that Kokkos is finalised");
+            }
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    //! A teardown on another thread waits for a kernel in flight, and a
+    //! kernel that comes afterwards is refused
+    void kokkos_teardown_waits_for_use() {
+        std::atexit(&report_kokkos_at_exit);
+        // Started here: in a build with MPI this starts MPI, which must be
+        // finalised by the thread that initialised it
+        kokkos::ensure_initialized();
+        std::atomic<bool> in_use{false}, released{false};
+        std::thread kernel{[&]() {
+            const kokkos::ScopedUse use{};
+            in_use = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            check(kokkos::get_state() == kokkos::State::Running,
+                  "Kokkos is up for as long as it is in use");
+            released = true;
+        }};
+        while (!in_use) {
+            std::this_thread::yield();
+        }
+        Runtime::get().teardown();
+        check(released, "the teardown waited for the kernel");
+        check(kokkos::get_state() == kokkos::State::Finalized,
+              "finalised once the kernel was through");
+        kernel.join();
+        try {
+            const kokkos::ScopedUse use{};
+            check(false, "Kokkos in use after the teardown");
+        } catch (const muGrid::RuntimeError & error) {
+            check(std::string(error.what()).find("finalised") !=
+                      std::string::npos,
+                  "says that Kokkos is finalised");
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    //! A teardown that comes while Kokkos is starting on another thread
+    //! waits for the start-up and finalises what it started: Kokkos is
+    //! never left running behind a finished teardown. Here the start-up is
+    //! held up by the teardown callback that was registered before it.
+    void kokkos_teardown_during_startup() {
+#ifdef WITH_MPI
+        muGrid::ensure_mpi_initialized();  // on the thread that finalises
+#endif
+        std::atomic<bool> tearing_down{false};
+        // Registered first, so it runs last: tells when the teardown is
+        // past the Kokkos callback
+        Runtime::get().on_teardown("first", []() {
+            check(kokkos::get_state() != kokkos::State::Running,
+                  "Kokkos is not running when its callback is through");
+        });
+        std::thread starter{[&]() {
+            for (int attempt{0}; attempt < 2000 && !tearing_down; ++attempt) {
+                std::this_thread::yield();
+            }
+            try {
+                kokkos::ensure_initialized();
+            } catch (const muGrid::RuntimeError &) {
+                // Refused: the teardown came first
+            }
+        }};
+        tearing_down = true;
+        Runtime::get().teardown();
+        starter.join();
+        // Either the start-up won and was finalised by the teardown, or it
+        // lost and was refused; Kokkos never outlives the teardown
+        check(kokkos::get_state() != kokkos::State::Running,
+              "no Kokkos running after the teardown");
+        try {
+            kokkos::ensure_initialized();
+            check(false, "Kokkos started after the teardown");
+        } catch (const muGrid::RuntimeError &) {
+        }
+        check(kokkos::get_state() != kokkos::State::Running,
+              "still none");
+    }
+
+    /* ------------------------------------------------------------------ */
+    //! Not started into a runtime that is already torn down
+    void kokkos_not_started_after_teardown() {
+        Runtime::get().teardown();
+        try {
+            kokkos::ensure_initialized();
+            check(false, "Kokkos started after the teardown");
+        } catch (const muGrid::RuntimeError & error) {
+            check(std::string(error.what()).find("torn down") !=
+                      std::string::npos,
+                  "says that muGrid is torn down");
+        }
+        check(kokkos::get_state() == kokkos::State::NotStarted,
+              "still not started");
+    }
+
+    /* ------------------------------------------------------------------ */
+    //! A second copy of Kokkos in the process is refused, by name
+    void kokkos_refuses_second_copy(const std::string & library) {
+        check(kokkos::find_foreign_kokkos().empty(), "alone at first");
+        void * handle{dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL)};
+        check(handle != nullptr, "loaded " + library);
+        const auto foreign{kokkos::find_foreign_kokkos()};
+        check(foreign.size() == 1 &&
+                  foreign[0].find("fake_second_kokkos") != std::string::npos,
+              "the second copy is found");
+        try {
+            kokkos::ensure_initialized();
+            check(false, "Kokkos started next to a second copy");
+        } catch (const muGrid::RuntimeError & error) {
+            const std::string what{error.what()};
+            check(what.find("Another copy of Kokkos") != std::string::npos &&
+                      what.find("fake_second_kokkos") != std::string::npos,
+                  "names the second copy");
+        }
+        check(kokkos::get_state() == kokkos::State::NotStarted,
+              "not started");
+    }
+
+    /* ------------------------------------------------------------------ */
+    //! A kernel whose start-up of Kokkos is refused (here by a second copy)
+    //! gives up its teardown registration while another thread tears down.
+    //! Neither waits for the other forever.
+    void kokkos_teardown_during_refused_startup(const std::string & library) {
+        void * handle{dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL)};
+        check(handle != nullptr, "loaded " + library);
+#ifdef WITH_MPI
+        muGrid::ensure_mpi_initialized();  // on the thread that finalises
+#endif
+        std::atomic<bool> started{false}, stop{false};
+        std::atomic<int> refused{0};
+        std::thread kernel{[&]() {
+            while (!stop) {
+                try {
+                    const kokkos::ScopedUse use{};
+                    check(false, "Kokkos started next to a second copy");
+                } catch (const muGrid::RuntimeError &) {
+                    ++refused;
+                }
+                started = true;
+            }
+        }};
+        while (!started) {
+            std::this_thread::yield();
+        }
+        Runtime::get().teardown();
+        const int at_teardown{refused};
+        while (refused < at_teardown + 10) {
+            std::this_thread::yield();
+        }
+        stop = true;
+        kernel.join();
+        check(kokkos::get_state() == kokkos::State::NotStarted,
+              "never started");
+    }
+
+#ifdef WITH_MPI
+    /* ------------------------------------------------------------------ */
+    //! The application starts and stops MPI. Kokkos starts into the running
+    //! MPI and is finalised at the start of MPI_Finalize; a field is
+    //! destroyed afterwards.
+    void kokkos_application_owns_mpi() {
+        std::atexit(&report_kokkos_at_exit);
+        int provided{0};
+        MPI_Init_thread(nullptr, nullptr, MPI_THREAD_FUNNELED, &provided);
+        auto * grid{new Grid{}};
+        use_kokkos(*grid);
+        check(!muGrid::mpi_initialized_by_mugrid(), "not muGrid's MPI");
+        check(Runtime::get().is_attached_to_mpi(), "attached to MPI");
+        MPI_Finalize();
+        check(kokkos::get_state() == kokkos::State::Finalized,
+              "finalised at MPI_Finalize");
+        check(Runtime::get().get_teardown_trigger() == "MPI_Finalize",
+              "trigger");
+        delete grid;
+    }
+
+    /* ------------------------------------------------------------------ */
+    //! A threaded backend computes on other threads while the caller may
+    //! be in MPI: an MPI without thread support is refused
+    void kokkos_thread_level() {
+        MPI_Init(nullptr, nullptr);
+        int provided{0};
+        MPI_Query_thread(&provided);
+        const bool threaded{kokkos::get_backend() != "Serial"};
+        std::cout << "lifecycle: backend " << kokkos::get_backend()
+                  << ", MPI thread level " << provided << std::endl;
+        try {
+            kokkos::ensure_initialized();
+            std::cout << "lifecycle: started" << std::endl;
+            check(!threaded || provided >= MPI_THREAD_FUNNELED,
+                  "a threaded backend started with too low a thread level");
+        } catch (const muGrid::RuntimeError & error) {
+            std::cout << "lifecycle: refused" << std::endl;
+            check(threaded && provided < MPI_THREAD_FUNNELED,
+                  std::string("refused: ") + error.what());
+            check(std::string(error.what()).find("funneled") !=
+                      std::string::npos,
+                  "names the level it needs");
+            check(kokkos::get_state() == kokkos::State::NotStarted,
+                  "not started");
+        }
+        MPI_Finalize();
+    }
+#endif  // WITH_MPI
+
+}  // namespace
+#endif  // MUGRID_WITH_KOKKOS
+
 int main(int argc, char * argv[]) {
     const std::string mode{argc > 1 ? argv[1] : ""};
     if (mode == "callbacks") {
@@ -421,6 +806,28 @@ int main(int argc, char * argv[]) {
         concurrent_teardown();
     } else if (mode == "serial") {
         serial();
+#ifdef MUGRID_WITH_KOKKOS
+    } else if (mode == "kokkos_started_by_first_use") {
+        kokkos_started_by_first_use();
+    } else if (mode == "kokkos_not_restarted") {
+        kokkos_not_restarted();
+    } else if (mode == "kokkos_teardown_waits_for_use") {
+        kokkos_teardown_waits_for_use();
+    } else if (mode == "kokkos_teardown_during_startup") {
+        kokkos_teardown_during_startup();
+    } else if (mode == "kokkos_teardown_during_refused_startup") {
+        kokkos_teardown_during_refused_startup(argc > 2 ? argv[2] : "");
+    } else if (mode == "kokkos_not_started_after_teardown") {
+        kokkos_not_started_after_teardown();
+    } else if (mode == "kokkos_refuses_second_copy") {
+        kokkos_refuses_second_copy(argc > 2 ? argv[2] : "");
+#ifdef WITH_MPI
+    } else if (mode == "kokkos_application_owns_mpi") {
+        kokkos_application_owns_mpi();
+    } else if (mode == "kokkos_thread_level") {
+        kokkos_thread_level();
+#endif
+#endif  // MUGRID_WITH_KOKKOS
 #ifdef WITH_MPI
     } else if (mode == "application_owns_mpi") {
         application_owns_mpi();
@@ -438,6 +845,8 @@ int main(int argc, char * argv[]) {
         thread_level_too_low();
     } else if (mode == "thread_level_raised_too_late") {
         thread_level_raised_too_late();
+    } else if (mode == "funneled_other_thread") {
+        funneled_other_thread();
 #endif  // WITH_MPI
     } else {
         std::cout << "lifecycle: unknown mode '" << mode << "'" << std::endl;

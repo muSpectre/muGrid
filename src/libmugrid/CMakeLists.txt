@@ -24,6 +24,9 @@ set(MUGRID_SOURCES
     core/enums.cc
     core/environment.cc
     core/runtime.cc
+    # kokkos/ (compiled in every build; without Kokkos they only refuse)
+    kokkos/kokkos_runtime.cc
+    kokkos/kokkos_kernels.cc
     core/units.cc
     core/type_descriptor.cc
     # grid/
@@ -192,6 +195,22 @@ target_include_directories(muGrid
         $<INSTALL_INTERFACE:include>
 )
 
+# Kokkos, built in. Only the sources in kokkos/ include it, and they are
+# compiled with hidden visibility like Kokkos itself: what they instantiate
+# from Kokkos' headers must not be exported from the Python module, where a
+# second Kokkos in the process could bind to it.
+if(MUGRID_ENABLE_KOKKOS)
+    target_compile_definitions(muGrid PUBLIC MUGRID_WITH_KOKKOS)
+    target_link_libraries(muGrid PUBLIC Kokkos::kokkos)
+    set_source_files_properties(
+        kokkos/kokkos_runtime.cc kokkos/kokkos_kernels.cc
+        PROPERTIES COMPILE_OPTIONS
+        "-fvisibility=hidden;-fvisibility-inlines-hidden")
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(muGrid PUBLIC ${CMAKE_DL_LIBS})
+    endif()
+endif()
+
 # Link Eigen3
 target_link_libraries(muGrid PUBLIC Eigen3::Eigen)
 
@@ -326,7 +345,7 @@ install(TARGETS ${_MUGRID_INSTALL_TARGETS}
 )
 
 # Install header files for each subdirectory
-foreach(subdir core grid field collection mpi operators io util memory fft linalg benchmark)
+foreach(subdir core grid field collection mpi operators io util memory fft linalg benchmark kokkos)
     file(GLOB MUGRID_${subdir}_HEADERS "${subdir}/*.hh")
     install(FILES ${MUGRID_${subdir}_HEADERS}
         DESTINATION include/libmugrid/${subdir}

@@ -1,0 +1,134 @@
+/**
+ * @file   bind_py_kokkos.cc
+ *
+ * @brief  Python bindings for Kokkos inside muGrid
+ *
+ * Copyright © 2027 Lars Pastewka
+ *
+ * µGrid is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public License as
+ * published by the Free Software Foundation, either version 3, or (at
+ * your option) any later version.
+ *
+ * µGrid is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with µGrid; see the file COPYING. If not, write to the
+ * Free Software Foundation, Inc., 59 Temple Place - Suite 330,
+ * Boston, MA 02111-1307, USA.
+ *
+ * Additional permission under GNU GPL version 3 section 7
+ *
+ * If you modify this Program, or any covered work, by linking or combining it
+ * with proprietary FFT implementations or numerical libraries, containing parts
+ * covered by the terms of those libraries' licenses, the licensors of this
+ * Program grant you additional permission to convey the resulting work.
+ *
+ */
+
+#include "bind_py_declarations.hh"
+
+#include "field/field_typed.hh"
+#include "kokkos/kokkos_kernels.hh"
+#include "kokkos/kokkos_runtime.hh"
+
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+
+namespace py = pybind11;
+using namespace pybind11::literals;
+
+using muGrid::HostSpace;
+using muGrid::Real;
+using muGrid::Real32;
+using RealFieldHost = muGrid::TypedField<Real, HostSpace>;
+using Real32FieldHost = muGrid::TypedField<Real32, HostSpace>;
+
+void add_kokkos(py::module & mod) {
+  namespace kokkos = muGrid::kokkos;
+
+  mod.attr("has_kokkos") = kokkos::is_built();
+
+  auto sub{mod.def_submodule(
+      "kokkos",
+      R"pbdoc(
+      Kokkos inside muGrid.
+
+      Kokkos is built into muGrid and is started and stopped by muGrid alone:
+      at the first use, after MPI, and again before MPI is finalised or the
+      process exits. It is never started at import. The functions here are
+      the kernels of the Kokkos gate; they raise a RuntimeError in a build
+      without Kokkos (see ``muGrid.has_kokkos``).
+      )pbdoc")};
+
+  sub.def(
+      "state",
+      []() -> std::string {
+        switch (kokkos::get_state()) {
+        case kokkos::State::NotBuilt:
+          return "not built";
+        case kokkos::State::NotStarted:
+          return "not started";
+        case kokkos::State::Running:
+          return "running";
+        default:
+          return "finalized";
+        }
+      },
+      "\"not built\", \"not started\", \"running\" or \"finalized\".");
+  sub.def("ensure_initialized", &kokkos::ensure_initialized,
+          "device_id"_a = -1,
+          R"pbdoc(
+          Start Kokkos if it is not running.
+
+          MPI is taken as it is or, in a build with MPI, started; another
+          copy of Kokkos in the process is refused. Raises a RuntimeError
+          if Kokkos or muGrid has been torn down already: Kokkos starts
+          once per process.
+          )pbdoc");
+  sub.def("backend", &kokkos::get_backend,
+          "Name of the default execution space, e.g. \"OpenMP\".");
+  sub.def("version", &kokkos::get_version,
+          "Version of the Kokkos that is built in.");
+  sub.def("concurrency", &kokkos::get_concurrency,
+          "Number of threads of the default execution space.");
+  sub.def("find_foreign_kokkos", &kokkos::find_foreign_kokkos,
+          "Loaded libraries, other than muGrid, that export Kokkos.");
+
+  sub.def(
+      "laplace",
+      [](const RealFieldHost & input, RealFieldHost & output, Real scale,
+         bool increment) { kokkos::laplace(input, output, scale, increment); },
+      "input"_a, "output"_a, "scale"_a = 1.0, "increment"_a = false,
+      R"pbdoc(
+      The Laplace stencil on a scalar field, dispatched by Kokkos.
+
+      ``output (+)= scale * (sum of the face neighbours - 2 dim * input)``
+      on every point with all its neighbours in the buffer, as
+      ``LaplaceOperator(scale)`` computes it.
+      )pbdoc");
+  sub.def(
+      "laplace",
+      [](const Real32FieldHost & input, Real32FieldHost & output, Real32 scale,
+         bool increment) { kokkos::laplace(input, output, scale, increment); },
+      "input"_a, "output"_a, "scale"_a = 1.0f, "increment"_a = false);
+  sub.def(
+      "vecdot",
+      [](const RealFieldHost & a, const RealFieldHost & b) {
+        return kokkos::vecdot(a, b);
+      },
+      "a"_a, "b"_a,
+      R"pbdoc(
+      Sum of ``a * b`` over the interior of this process, all components
+      and sub-points, reduced by Kokkos.
+      )pbdoc");
+  sub.def(
+      "vecdot",
+      [](const Real32FieldHost & a, const Real32FieldHost & b) {
+        return kokkos::vecdot(a, b);
+      },
+      "a"_a, "b"_a);
+}

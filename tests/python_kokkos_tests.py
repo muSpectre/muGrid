@@ -1,0 +1,345 @@
+"""
+Kokkos inside muGrid: the gate kernels and the start-up protocol.
+
+In a build with Kokkos, one stencil and one reduction are dispatched by
+Kokkos over unmanaged views of muGrid fields, and must give what the
+hand-written kernels give. Kokkos is started by their first use, never by the
+import, at most once per process, and not next to a second copy of Kokkos.
+What happens at the end of a process is in python_lifecycle_matrix_tests.py,
+whose every cell uses Kokkos in such a build.
+
+In a build without Kokkos the same functions exist and refuse.
+"""
+
+import ctypes
+import glob
+import os
+import subprocess
+import sys
+import textwrap
+
+import numpy as np
+import pytest
+
+import muGrid
+from muGrid import linalg
+from muGrid.Parallel import _MPI_LAUNCHER_SIZE_VARS
+
+with_kokkos = pytest.mark.skipif(not muGrid.has_kokkos,
+                                 reason="muGrid was built without Kokkos")
+subprocess_ok = pytest.mark.skipif(
+    any(var in os.environ for var in _MPI_LAUNCHER_SIZE_VARS),
+    reason="a child process would join the MPI launcher's job",
+)
+
+AoS = muGrid.StorageOrder.ArrayOfStructures
+SoA = muGrid.StorageOrder.StructureOfArrays
+
+
+def _decomposition(comm, nb_grid_pts):
+    dim = len(nb_grid_pts)
+    nb_grid_pts = list(nb_grid_pts[:-1]) + [nb_grid_pts[-1] * comm.size]
+    return muGrid.CartesianDecomposition(
+        comm, nb_grid_pts, [1] * (dim - 1) + [comm.size], (1,) * dim,
+        (1,) * dim)
+
+
+def _field(decomposition, name, dtype, components=()):
+    if dtype == np.float64:
+        return decomposition.real_field(name, components)
+    return muGrid.wrap_field(
+        decomposition.collection._cpp.register_real32_field(
+            name, int(np.prod(components, dtype=int))))
+
+
+def _fill(decomposition, field, seed):
+    """Values that depend on the global position only"""
+    values = sum(np.sin(2 * np.pi * (1 + axis) * x + seed + axis)
+                 for axis, x in enumerate(decomposition.coords))
+    field.s[...] = values
+    decomposition.communicate_ghosts(field)
+
+
+# -- the kernels ----------------------------------------------------------- #
+
+
+@with_kokkos
+@pytest.mark.parametrize("nb_grid_pts", [(7, 5), (6, 5, 4)])
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_laplace_gives_what_the_operator_gives(comm, nb_grid_pts, dtype):
+    decomposition = _decomposition(comm, nb_grid_pts)
+    u = _field(decomposition, "u", dtype)
+    by_kokkos = _field(decomposition, "by_kokkos", dtype)
+    by_hand = _field(decomposition, "by_hand", dtype)
+    _fill(decomposition, u, 1)
+    tolerance = 32 * float(np.finfo(dtype).eps) * float(
+        np.abs(u.s).max()) * 1.5
+
+    muGrid.LaplaceOperator(len(nb_grid_pts), 1.5).apply(u, by_hand)
+    muGrid.kokkos.laplace(u, by_kokkos, 1.5)
+    assert muGrid.kokkos.state() == "running"
+    assert np.abs(by_hand.s).max() > 0.1
+    # On the ghosts too, wherever the stencil has its neighbours
+    np.testing.assert_allclose(by_kokkos.sg, by_hand.sg, rtol=0,
+                               atol=tolerance)
+
+    muGrid.LaplaceOperator(len(nb_grid_pts), -0.5).apply_increment(
+        u, 1.0, by_hand)
+    muGrid.kokkos.laplace(u, by_kokkos, -0.5, increment=True)
+    np.testing.assert_allclose(by_kokkos.sg, by_hand.sg, rtol=0,
+                               atol=tolerance)
+
+
+@with_kokkos
+@pytest.mark.parametrize("nb_grid_pts", [(9,), (7, 5), (6, 5, 4)])
+@pytest.mark.parametrize("dof_order", [AoS, SoA])
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_vecdot_gives_what_the_reduction_gives(nb_grid_pts, dof_order,
+                                               dtype):
+    """Over the interior only, all components and sub-points, in both host
+    layouts"""
+    dim = len(nb_grid_pts)
+    collection = muGrid.GlobalFieldCollection(
+        list(nb_grid_pts), [], [], AoS, {"quad": 2}, dof_order, [1] * dim,
+        [2] * dim)
+    register = (collection._cpp.register_real_field if dtype == np.float64
+                else collection._cpp.register_real32_field)
+    a = muGrid.wrap_field(register("a", 3, "quad"))
+    b = muGrid.wrap_field(register("b", 3, "quad"))
+    rng = np.random.default_rng(3)
+    a.sg[...] = rng.standard_normal(a.sg.shape)
+    b.sg[...] = rng.standard_normal(b.sg.shape)
+
+    expected = float(np.sum(a.s.astype(np.float64) * b.s))
+    got = float(muGrid.kokkos.vecdot(a, b))
+    # Plain floats: pytest.approx refuses NumPy scalars as tolerances
+    eps = float(np.finfo(dtype).eps)
+    assert got == pytest.approx(expected, rel=64 * eps,
+                                abs=64 * eps * a.s.size)
+    assert got == pytest.approx(float(linalg.vecdot(a, b)),
+                                rel=64 * eps, abs=64 * eps * a.s.size)
+    # The ghosts hold other values: leaving them out matters
+    assert abs(float(np.sum(a.sg * b.sg)) - expected) > 1e-3
+
+
+@with_kokkos
+def test_single_precision_vecdot_is_summed_in_double():
+    """The square of a float32 value can leave the float32 range; the sum
+    is formed and returned in double, as by the hand-written reduction"""
+    collection = muGrid.GlobalFieldCollection(
+        [6, 4], nb_ghosts_left=[1, 1], nb_ghosts_right=[1, 1])
+    a = muGrid.wrap_field(collection._cpp.register_real32_field("a", 1))
+    a.s[...] = 1.0
+    a.s[0, 0, 2, 1] = 1e20
+    got = muGrid.kokkos.vecdot(a, a)
+    assert np.isfinite(got)
+    assert got == pytest.approx(1e40, rel=1e-6)
+    assert got == pytest.approx(float(linalg.vecdot(a, a)), rel=1e-12)
+    # ... and keeps what a float32 sum would lose next to the large term
+    small = muGrid.wrap_field(collection._cpp.register_real32_field("s", 1))
+    small.s[...] = 1.0
+    small.s[0, 0, 0, 0] = 3e4
+    assert muGrid.kokkos.vecdot(small, small) == 9e8 + 23
+
+
+@with_kokkos
+def test_vecdot_sums_over_the_ranks_like_the_reduction(comm):
+    decomposition = _decomposition(comm, (6, 4))
+    u = decomposition.real_field("u", (2,))
+    values = sum(np.sin(2 * np.pi * (1 + axis) * x)
+                 for axis, x in enumerate(decomposition.coords))
+    u.s[...] = values
+    decomposition.communicate_ghosts(u)
+    assert comm.sum(muGrid.kokkos.vecdot(u, u)) == pytest.approx(
+        comm.sum(linalg.vecdot(u, u)), rel=1e-13)
+
+
+@with_kokkos
+def test_kernels_check_their_fields(comm):
+    decomposition = _decomposition(comm, (6, 4))
+    scalar = decomposition.real_field("scalar")
+    vector = decomposition.real_field("vector", (2,))
+    other = _decomposition(comm, (6, 4)).real_field("other")
+    with pytest.raises(RuntimeError, match="scalar field"):
+        muGrid.kokkos.laplace(vector, scalar)
+    # In place, a point's result would overwrite what its neighbours read
+    with pytest.raises(RuntimeError, match="different fields"):
+        muGrid.kokkos.laplace(scalar, scalar)
+    with pytest.raises(RuntimeError, match="same field collection"):
+        muGrid.kokkos.laplace(scalar, other)
+    with pytest.raises(RuntimeError, match="same field collection"):
+        muGrid.kokkos.vecdot(scalar, other)
+    with pytest.raises(RuntimeError, match="same number of values"):
+        muGrid.kokkos.vecdot(scalar, vector)
+    no_ghosts = muGrid.GlobalFieldCollection([6, 4])
+    with pytest.raises(RuntimeError, match="ghost layer"):
+        muGrid.kokkos.laplace(no_ghosts.real_field("a"),
+                              no_ghosts.real_field("b"))
+    last_axis_fastest = muGrid.GlobalFieldCollection(
+        [6, 4], [], [], SoA, {}, AoS, [1, 1], [1, 1])
+    with pytest.raises(RuntimeError, match="first axis fastest"):
+        muGrid.kokkos.laplace(last_axis_fastest.real_field("a"),
+                              last_axis_fastest.real_field("b"))
+
+
+@with_kokkos
+def test_what_is_built_in():
+    assert muGrid.kokkos.backend() in ("Serial", "OpenMP", "Cuda", "HIP")
+    major, minor, patch = (int(n) for n in muGrid.kokkos.version().split("."))
+    assert major >= 5
+    muGrid.kokkos.ensure_initialized()
+    muGrid.kokkos.ensure_initialized()  # does nothing the second time
+    assert muGrid.kokkos.concurrency() >= 1
+    assert muGrid.kokkos.find_foreign_kokkos() == []
+
+
+# -- the start-up protocol ------------------------------------------------- #
+
+
+def _run(code, env=None):
+    return subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], capture_output=True,
+        text=True, timeout=120, env=dict(os.environ, **(env or {})))
+
+
+@with_kokkos
+@subprocess_ok
+def test_kokkos_is_not_started_by_the_import():
+    """Neither Kokkos nor MPI nor the runtime: the import must not decide
+    the order in which the three come up"""
+    result = _run("""
+        import muGrid
+        print("STATE", muGrid.kokkos.state(), "|", muGrid.runtime_state(),
+              "|", muGrid._muGrid.mpi_initialized())
+        collection = muGrid.GlobalFieldCollection(
+            [6, 4], nb_ghosts_left=[1, 1], nb_ghosts_right=[1, 1])
+        a, b = collection.real_field("a"), collection.real_field("b")
+        print("STATE", muGrid.kokkos.state(), "|", muGrid.runtime_state())
+        muGrid.kokkos.laplace(a, b)
+        print("STATE", muGrid.kokkos.state(), "|", muGrid.runtime_state(),
+              "|", muGrid._muGrid.runtime_nb_registered())
+        """)
+    assert result.returncode == 0, result.stderr
+    states = [line[6:] for line in result.stdout.splitlines()
+              if line.startswith("STATE ")]
+    assert states == ["not started | not started | False",
+                      "not started | not started",
+                      "running | running | 1"]
+    assert result.stderr == ""
+
+
+@with_kokkos
+@subprocess_ok
+def test_kokkos_starts_once_per_process():
+    """After the teardown Kokkos is gone for good; the kernels say so, and
+    fields that were used with it are still destroyed cleanly"""
+    result = _run("""
+        import muGrid
+        collection = muGrid.GlobalFieldCollection(
+            [6, 4], nb_ghosts_left=[1, 1], nb_ghosts_right=[1, 1])
+        a, b = collection.real_field("a"), collection.real_field("b")
+        muGrid.kokkos.laplace(a, b)
+        muGrid._muGrid.runtime_shutdown(False)
+        print("STATE", muGrid.kokkos.state())
+        for call in (lambda: muGrid.kokkos.laplace(a, b),
+                     lambda: muGrid.kokkos.vecdot(a, b),
+                     muGrid.kokkos.ensure_initialized):
+            try:
+                call()
+                print("STARTED AGAIN")
+            except RuntimeError as error:
+                print("REFUSED", str(error).splitlines()[0])
+        del a, b, collection
+        """)
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert lines[0] == "STATE finalized"
+    assert len(lines) == 4
+    for line in lines[1:]:
+        assert line.startswith("REFUSED Kokkos has been finalised")
+    assert result.stderr == ""
+
+
+@with_kokkos
+@subprocess_ok
+def test_kokkos_is_not_started_after_the_teardown():
+    result = _run("""
+        import muGrid
+        muGrid._muGrid.runtime_shutdown(False)
+        try:
+            muGrid.kokkos.ensure_initialized()
+            print("STARTED")
+        except RuntimeError as error:
+            print("REFUSED", str(error).splitlines()[0])
+        print("STATE", muGrid.kokkos.state())
+        """)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "REFUSED muGrid has been torn down; Kokkos is not started after "
+        "that, since nothing would finalise it",
+        "STATE not started"]
+
+
+def _fake_second_kokkos():
+    """The stand-in for a second copy of Kokkos that the build makes next
+    to the C++ tests"""
+    build = os.environ.get("TESTS_BUILDDIR")
+    found = glob.glob(os.path.join(build, "*mugrid_fake_second_kokkos.*")) \
+        if build else []
+    if not found:
+        pytest.skip("needs TESTS_BUILDDIR, the directory of the built tests")
+    return found[0]
+
+
+@with_kokkos
+@subprocess_ok
+@pytest.mark.parametrize("visible_to_all", [True, False])
+def test_second_copy_of_kokkos_is_refused(visible_to_all):
+    """Two copies of Kokkos in one process would each take themselves for
+    the only one. A copy another package has loaded is named and Kokkos
+    is not started, whether it was loaded for everybody to see or privately,
+    as Python loads extension modules."""
+    library = _fake_second_kokkos()
+    mode = ctypes.RTLD_GLOBAL if visible_to_all else ctypes.RTLD_LOCAL
+    result = _run(f"""
+        import ctypes
+        import muGrid
+        print("BEFORE", muGrid.kokkos.find_foreign_kokkos())
+        second = ctypes.CDLL({library!r}, mode={int(mode)})
+        print("AFTER", len(muGrid.kokkos.find_foreign_kokkos()))
+        try:
+            muGrid.kokkos.ensure_initialized()
+            print("STARTED")
+        except RuntimeError as error:
+            print("REFUSED", str(error).splitlines()[0])
+        print("STATE", muGrid.kokkos.state())
+        """)
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert lines[0] == "BEFORE []"
+    assert lines[1] == "AFTER 1"
+    assert lines[2].startswith("REFUSED Another copy of Kokkos is loaded")
+    assert os.path.basename(library) in lines[2]
+    assert lines[3] == "STATE not started"
+
+
+# -- a build without Kokkos ------------------------------------------------ #
+
+
+@pytest.mark.skipif(muGrid.has_kokkos, reason="muGrid was built with Kokkos")
+def test_build_without_kokkos_says_so():
+    assert muGrid.kokkos.state() == "not built"
+    assert muGrid.kokkos.backend() == ""
+    assert muGrid.kokkos.version() == ""
+    assert muGrid.kokkos.find_foreign_kokkos() == []
+    collection = muGrid.GlobalFieldCollection(
+        [6, 4], nb_ghosts_left=[1, 1], nb_ghosts_right=[1, 1])
+    a, b = collection.real_field("a"), collection.real_field("b")
+    for call in (muGrid.kokkos.ensure_initialized,
+                 muGrid.kokkos.concurrency,
+                 lambda: muGrid.kokkos.laplace(a, b),
+                 lambda: muGrid.kokkos.vecdot(a, b)):
+        with pytest.raises(RuntimeError, match="built without Kokkos"):
+            call()
+    # Nothing was started by asking
+    assert muGrid.runtime_state() in ("not started", "running")

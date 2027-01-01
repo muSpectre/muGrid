@@ -249,6 +249,39 @@ component shape, not with `a * b` flat components, and the views agree.
 For the same reason `GridTransfer` refuses a coarse and a fine tensor field
 in different layouts; the multigrid preconditioners lay out their coarse
 levels as the fine one.
+### Kokkos
+
+```python
+muGrid.has_kokkos          # whether this muGrid was built with Kokkos
+muGrid.kokkos.state()      # "not built", "not started", "running", "finalized"
+muGrid.kokkos.laplace(u, f, scale)
+muGrid.kokkos.vecdot(a, b)
+```
+
+A build with `-DMUGRID_ENABLE_KOKKOS=ON` has [Kokkos](https://kokkos.org)
+built into muGrid (`-DMUGRID_KOKKOS_OPENMP=ON` adds its OpenMP backend to the
+serial one). It is off by default, and so far only two kernels use it: the
+Laplace stencil and an interior dot product, which give what
+`LaplaceOperator` and `linalg.vecdot` give. They exist to prove how Kokkos is
+started and stopped:
+
+- Kokkos is started by the first kernel that uses it, never by `import
+  muGrid`. In a build with MPI, MPI is started first if nobody has.
+- Kokkos is finalised by muGrid's runtime: at the start of `MPI_Finalize`,
+  whoever calls it, or when the process exits. Fields that are still alive
+  then are destroyed without touching Kokkos.
+- Kokkos starts once per process. After the teardown the kernels raise a
+  `RuntimeError`.
+- muGrid's Kokkos is private to it: its symbols are hidden. A second copy of
+  Kokkos loaded by another package is refused with a `RuntimeError` that
+  names the library. Kernels of other packages reach muGrid fields through
+  DLPack or raw pointers.
+- With the OpenMP backend, an MPI that was started by somebody else needs at
+  least the thread level `funneled`.
+
+Kokkos is fetched when the build is configured. Without network access,
+unpack the Kokkos sources and pass
+`-DFETCHCONTENT_SOURCE_DIR_KOKKOS=<directory>`.
 
 ### Communicator
 

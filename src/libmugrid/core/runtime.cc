@@ -325,6 +325,25 @@ namespace muGrid {
         if (impl.state == State::TornDown) {
             return;
         }
+        // Below 'serialized', MPI takes calls only from the thread that
+        // initialised it; what follows are such calls
+        int provided{MPI_THREAD_SINGLE};
+        MPI_Query_thread(&provided);
+        if (provided < MPI_THREAD_SERIALIZED) {
+            int is_main{1};
+            MPI_Is_thread_main(&is_main);
+            if (!is_main) {
+                std::stringstream error{};
+                error << "MPI was initialised with thread level '"
+                      << to_string(thread_level_of(provided)) << "', at "
+                      << "which only the thread that initialised MPI may "
+                      << "call it, but muGrid is first used with MPI from "
+                      << "another thread. Use muGrid on that thread first, "
+                      << "or initialise MPI with MPI_Init_thread and at "
+                      << "least 'serialized'.";
+                throw RuntimeError(error.str());
+            }
+        }
         int keyval{MPI_KEYVAL_INVALID};
         if (MPI_Comm_create_keyval(MPI_COMM_NULL_COPY_FN, &at_mpi_finalize,
                                    &keyval, nullptr) != MPI_SUCCESS ||
