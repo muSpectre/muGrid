@@ -43,12 +43,8 @@ set(MUGRID_TEST_SOURCES
     test_field.cc
     test_field_gpu.cc
     test_field_collection.cc
-    test_field_map.cc
     test_goodies.cc
     test_linalg.cc
-    test_mapped_fields.cc
-    test_mapped_state_fields.cc
-    test_state_field_maps.cc
     test_state_fields.cc
     test_units.cc
     test_fft_engine.cc
@@ -231,7 +227,6 @@ set(MUGRID_MPI_TEST_SOURCES
     main_test_suite.cc
     mpi_test_communicator.cc
     mpi_test_decomposition.cc
-    mpi_test_field_map.cc
 )
 
 # Add MPI NetCDF test if both MPI and NetCDF are available

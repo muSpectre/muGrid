@@ -41,7 +41,7 @@
 
 #include "collection/field_collection_local.hh"
 #include "collection/field_collection_global.hh"
-#include "field/field_map_static.hh"
+#include "field_access.hh"
 #include "field/field_typed.hh"
 
 #include "mpi/communicator.hh"
@@ -126,21 +126,15 @@ namespace muGrid {
 
     // A T4 test field
     muGrid::RealField & t4_field;
-    muGrid::T4FieldMap<Real, Mapping::Mut, FileIOFixture::spatial_dimension,
-                       muGrid::IterUnit::SubPt>
-        t4_field_map;
+    muGrid::testGoodies::SubPtEntries<Real> t4_field_map;
 
     // A T2 test field
     muGrid::RealField & t2_field;
-    muGrid::T2FieldMap<Real, Mapping::Mut, FileIOFixture::spatial_dimension,
-                       muGrid::IterUnit::SubPt>
-        t2_field_map;
+    muGrid::testGoodies::SubPtEntries<Real> t2_field_map;
 
     // A local T1 test field (2 components, 3 quad sub-points)
     muGrid::TypedField<muGrid::Int> & t1_field;
-    muGrid::T1FieldMap<muGrid::Int, Mapping::Mut,
-                       FileIOFixture::spatial_dimension, muGrid::IterUnit::SubPt>
-        t1_field_map;
+    muGrid::testGoodies::SubPtEntries<muGrid::Int> t1_field_map;
   };
   constexpr Index_t FileIOFixture::spatial_dimension;
 }  // namespace muGrid

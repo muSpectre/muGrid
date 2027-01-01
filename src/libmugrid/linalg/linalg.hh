@@ -486,7 +486,7 @@ void scal(const TypedField<Real, MemorySpace>& alpha,
  * the cross product this way avoids the temporaries and the several array
  * passes that an `a[1]*b[2] - a[2]*b[1]`-style expression on field views would
  * allocate. Operates on the FULL buffer (ghosts included), matching the other
- * update operations. Honours both SoA and AoS storage orders.
+ * update operations.
  *
  * `out` must be a distinct field from `a` and `b`: a three-vector cross
  * product cannot be computed safely in place (the first written component

@@ -36,11 +36,6 @@ Program grant you additional permission to convey the resulting work.
 
 import numpy as np
 
-try:
-    from . import _muGrid
-except ImportError:
-    import _muGrid
-
 # CuPy is optional - only imported when GPU fields are used
 _cupy = None
 
@@ -137,33 +132,29 @@ class Field:
         return buf[slices]
 
     def _check_pixel_layout_is_portable(self):
-        """Refuse the pixel layout where its order depends on storage.
+        """Refuse the pixel layout where its order changed with the layout.
 
         The pixel layout folds the sub-points into the last component axis.
-        In array-of-structures storage (the host default) that axis runs
-        component-fastest, ``j = c + C * s``; in structure-of-arrays storage
-        (the device default) sub-point-fastest, ``j = c * S + s``. Each is a
-        zero-copy view only in its own storage order, so ``.p[j]`` would name
-        a different (component, sub-point) pair on host and device for the
-        same data, and the same code would read and write different entries.
-        A copy in one canonical order is not an option either: writes to
-        ``.p`` would go into the copy and be lost. The orders agree when the
-        last component axis or the sub-point count is 1, so only the other
-        case, in structure-of-arrays storage, is refused; ``.s``/``.sg``
-        index components and sub-points separately and are identical in both
-        storage orders.
+        Fields are stored as a structure of arrays, in which that axis runs
+        sub-point-fastest, ``j = c * S + s``. Host fields used to be arrays
+        of structures, in which it ran component-fastest, ``j = c + C * s``,
+        so ``.p[j]`` of the same data would now name a different (component,
+        sub-point) pair than it did, and code written for the old order
+        would read and write other entries without an error. A copy in the
+        old order is not an option: writes to ``.p`` would go into the copy
+        and be lost. The orders agree when the last component axis or the
+        sub-point count is 1, so only the other case is refused;
+        ``.s``/``.sg`` index components and sub-points separately.
         """
         components = tuple(self._cpp.components_shape)
-        if (self._cpp.storage_order == _muGrid.StorageOrder.StructureOfArrays
-                and self._cpp.nb_sub_pts > 1 and components
+        if (self._cpp.nb_sub_pts > 1 and components
                 and components[-1] > 1):
             raise ValueError(
                 f"The pixel layout (.p/.pg) of field '{self._cpp.name}' "
                 f"(components {components}, {self._cpp.nb_sub_pts} "
-                "sub-points) orders components and sub-points differently "
-                "in structure-of-arrays storage (the device default) than "
-                "on the host. Use .s/.sg, which index them separately and "
-                "are the same on host and device.")
+                "sub-points) would merge components and sub-points in "
+                "another order than it did when host fields were arrays of "
+                "structures. Use .s/.sg, which index them separately.")
 
     def _pixel_view(self):
         """
@@ -173,8 +164,8 @@ class Field:
         Built from the C++ pixel shape and strides so it is always a
         zero-copy view with the C++ Pixel element order. A plain
         ``reshape`` cannot do this: merging the component and sub-point
-        axes of the (Fortran-ordered) buffer in C order would silently
-        copy and permute elements whenever both counts exceed one.
+        axes of the buffer in C order would silently copy and permute
+        elements whenever both counts exceed one.
         """
         self._check_pixel_layout_is_portable()
         buf = self._get_buffer()

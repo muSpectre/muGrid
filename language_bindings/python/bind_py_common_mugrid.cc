@@ -66,11 +66,6 @@ void add_version(py::module & mod) {
 }
 
 void add_enums(py::module & mod) {
-    py::enum_<muGrid::StorageOrder>(mod, "StorageOrder")
-        .value("ArrayOfStructures", muGrid::StorageOrder::ArrayOfStructures)
-        .value("StructureOfArrays", muGrid::StorageOrder::StructureOfArrays)
-        .export_values();
-
     py::enum_<muGrid::IterUnit>(mod, "IterUnit")
         .value("Pixel", muGrid::IterUnit::Pixel)
         .value("SubPt", muGrid::IterUnit::SubPt)

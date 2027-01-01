@@ -438,10 +438,10 @@ if __name__ == "__main__":
 
 @unittest.skipUnless(GPU_AVAILABLE, "GPU backend not available")
 class PixelLayoutPortabilityTests(unittest.TestCase):
-    """The pixel layout (.p) folds sub-points into the last component axis in
-    a storage-order-dependent order, so the same code indexed different
-    entries on host and device (audit finding M1). Where the orders differ,
-    the device refuses .p; where they agree, it matches the host."""
+    """The pixel layout (.p) folds sub-points into the last component axis.
+    Host and device fields have the same layout, so they agree wherever .p
+    is given; where the order of the fold changed with the host layout (see
+    Field._check_pixel_layout_is_portable) both refuse it."""
 
     def _fields(self, components, nb_quad):
         out = []
@@ -460,13 +460,13 @@ class PixelLayoutPortabilityTests(unittest.TestCase):
         host, device = self._fields((2,), 3)
         np.testing.assert_array_equal(host.s, cp.asnumpy(device.s))
 
-    def test_pixel_layout_refused_where_orders_differ(self):
+    def test_pixel_layout_refused_where_the_order_changed(self):
         host, device = self._fields((2,), 3)
-        host.p  # array-of-structures: the host order, a view
-        with self.assertRaises(ValueError):
-            device.p
-        with self.assertRaises(ValueError):
-            device.pg
+        for field in (host, device):
+            with self.assertRaises(ValueError):
+                field.p
+            with self.assertRaises(ValueError):
+                field.pg
 
     def test_pixel_layout_agrees_where_orders_coincide(self):
         for components, nb_quad in (((1,), 3), ((), 4), ((3,), 1)):

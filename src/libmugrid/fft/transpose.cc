@@ -73,11 +73,11 @@ namespace muGrid {
                          const DynGridIndex & local_in,
                          const DynGridIndex & local_out, Index_t global_in,
                          Index_t global_out, Index_t axis_in, Index_t axis_out,
-                         Index_t nb_components, StorageOrder layout,
-                         bool on_device, bool single_precision)
+                         Index_t nb_components, bool on_device,
+                         bool single_precision)
         : comm{comm}, local_in{local_in}, local_out{local_out},
           global_in{global_in}, global_out{global_out}, axis_in{axis_in},
-          axis_out{axis_out}, nb_components{nb_components}, layout{layout},
+          axis_out{axis_out}, nb_components{nb_components},
           elem_size{single_precision ? sizeof(std::complex<float>)
                                      : sizeof(std::complex<double>)},
           elem_type{single_precision ? TypeDescriptor::Complex32
@@ -210,108 +210,54 @@ namespace muGrid {
             }
         }
 
-        // For AoS layout, we first create an element type for n_comp complex
-        // values For SoA layout, we create a spatial type and replicate across
-        // components
-        if (this->layout == StorageOrder::ArrayOfStructures) {
-            // AoS: [c0, c1, c2, c0, c1, c2, ...] - components interleaved
-            // Create element type: nb_components complex values
-            MPI_Datatype element_type;
-            MPI_Type_contiguous(static_cast<int>(this->nb_components),
-                                this->elem_mpi_type, &element_type);
-            MPI_Type_commit(&element_type);
+        // Structure of arrays, [x0, x1, ..., y0, y1, ..., z0, z1, ...]: a
+        // spatial type for a single component, replicated across them
 
-            if (dim == 2) {
-                // 2D subarray: [local_shape[0], local_shape[1]] elements
-                // Extract block at [block_start[0], block_start[1]] with size
-                // [block_shape[0], block_shape[1]]
+        MPI_Datatype spatial_type;
 
-                // In column-major (Fortran) order:
-                // - Stride along dim 0 is 1 element
-                // - Stride along dim 1 is local_shape[0] elements
+        if (dim == 2) {
+            int sizes[2] = {static_cast<int>(local_shape[0]),
+                            static_cast<int>(local_shape[1])};
+            int subsizes[2] = {static_cast<int>(block_shape[0]),
+                               static_cast<int>(block_shape[1])};
+            int starts[2] = {static_cast<int>(block_start[0]),
+                             static_cast<int>(block_start[1])};
 
-                // Build using MPI_Type_create_subarray
-                int sizes[2] = {static_cast<int>(local_shape[0]),
-                                static_cast<int>(local_shape[1])};
-                int subsizes[2] = {static_cast<int>(block_shape[0]),
-                                   static_cast<int>(block_shape[1])};
-                int starts[2] = {static_cast<int>(block_start[0]),
-                                 static_cast<int>(block_start[1])};
+            MPI_Type_create_subarray(2, sizes, subsizes, starts,
+                                     MPI_ORDER_FORTRAN, this->elem_mpi_type,
+                                     &spatial_type);
+        } else if (dim == 3) {
+            int sizes[3] = {static_cast<int>(local_shape[0]),
+                            static_cast<int>(local_shape[1]),
+                            static_cast<int>(local_shape[2])};
+            int subsizes[3] = {static_cast<int>(block_shape[0]),
+                               static_cast<int>(block_shape[1]),
+                               static_cast<int>(block_shape[2])};
+            int starts[3] = {static_cast<int>(block_start[0]),
+                             static_cast<int>(block_start[1]),
+                             static_cast<int>(block_start[2])};
 
-                MPI_Type_create_subarray(2, sizes, subsizes, starts,
-                                         MPI_ORDER_FORTRAN, element_type,
-                                         &result);
-            } else if (dim == 3) {
-                // 3D subarray
-                int sizes[3] = {static_cast<int>(local_shape[0]),
-                                static_cast<int>(local_shape[1]),
-                                static_cast<int>(local_shape[2])};
-                int subsizes[3] = {static_cast<int>(block_shape[0]),
-                                   static_cast<int>(block_shape[1]),
-                                   static_cast<int>(block_shape[2])};
-                int starts[3] = {static_cast<int>(block_start[0]),
-                                 static_cast<int>(block_start[1]),
-                                 static_cast<int>(block_start[2])};
-
-                MPI_Type_create_subarray(3, sizes, subsizes, starts,
-                                         MPI_ORDER_FORTRAN, element_type,
-                                         &result);
-            } else {
-                MPI_Type_free(&element_type);
-                throw RuntimeError("Transpose only supports 2D and 3D");
-            }
-
-            MPI_Type_commit(&result);
-            MPI_Type_free(&element_type);
+            MPI_Type_create_subarray(3, sizes, subsizes, starts,
+                                     MPI_ORDER_FORTRAN, this->elem_mpi_type,
+                                     &spatial_type);
         } else {
-            // SoA: [x0, x1, ..., y0, y1, ..., z0, z1, ...]
-            // Create spatial type for single component, then replicate
-
-            MPI_Datatype spatial_type;
-
-            if (dim == 2) {
-                int sizes[2] = {static_cast<int>(local_shape[0]),
-                                static_cast<int>(local_shape[1])};
-                int subsizes[2] = {static_cast<int>(block_shape[0]),
-                                   static_cast<int>(block_shape[1])};
-                int starts[2] = {static_cast<int>(block_start[0]),
-                                 static_cast<int>(block_start[1])};
-
-                MPI_Type_create_subarray(2, sizes, subsizes, starts,
-                                         MPI_ORDER_FORTRAN, this->elem_mpi_type,
-                                         &spatial_type);
-            } else if (dim == 3) {
-                int sizes[3] = {static_cast<int>(local_shape[0]),
-                                static_cast<int>(local_shape[1]),
-                                static_cast<int>(local_shape[2])};
-                int subsizes[3] = {static_cast<int>(block_shape[0]),
-                                   static_cast<int>(block_shape[1]),
-                                   static_cast<int>(block_shape[2])};
-                int starts[3] = {static_cast<int>(block_start[0]),
-                                 static_cast<int>(block_start[1]),
-                                 static_cast<int>(block_start[2])};
-
-                MPI_Type_create_subarray(3, sizes, subsizes, starts,
-                                         MPI_ORDER_FORTRAN, this->elem_mpi_type,
-                                         &spatial_type);
-            } else {
-                throw RuntimeError("Transpose only supports 2D and 3D");
-            }
-            MPI_Type_commit(&spatial_type);
-
-            // Replicate across components with grid-sized stride
-            Index_t grid_size{1};
-            for (Dim_t d{0}; d < dim; ++d) {
-                grid_size *= local_shape[d];
-            }
-            MPI_Aint comp_stride{static_cast<MPI_Aint>(grid_size) *
-                                 static_cast<MPI_Aint>(this->elem_size)};
-
-            MPI_Type_create_hvector(static_cast<int>(this->nb_components), 1,
-                                    comp_stride, spatial_type, &result);
-            MPI_Type_commit(&result);
-            MPI_Type_free(&spatial_type);
+            throw RuntimeError("Transpose only supports 2D and 3D");
         }
+        MPI_Type_commit(&spatial_type);
+
+        // Replicate across components with grid-sized stride
+        Index_t grid_size{1};
+        for (Dim_t d{0}; d < dim; ++d) {
+            grid_size *= local_shape[d];
+        }
+        MPI_Aint comp_stride{static_cast<MPI_Aint>(grid_size) *
+                             static_cast<MPI_Aint>(this->elem_size)};
+
+        MPI_Type_create_hvector(static_cast<int>(this->nb_components), 1,
+                                comp_stride, spatial_type, &result);
+        MPI_Type_commit(&result);
+        MPI_Type_free(&spatial_type);
+    
 
         return result;
     }
@@ -513,7 +459,6 @@ namespace muGrid {
         std::size_t src_spatial{src_pre * src_shape[src_axis] * src_post};
         std::size_t dst_spatial{dst_pre * dst_shape[dst_axis] * dst_post};
         auto ncomp{static_cast<std::size_t>(this->nb_components)};
-        bool aos{this->layout == StorageOrder::ArrayOfStructures};
 
         // Per-peer element counts (in complex scalars, Complex or Complex32)
         // and displacements
@@ -585,30 +530,19 @@ namespace muGrid {
             auto * staging{send_staging +
                            static_cast<std::size_t>(send_displs_el[r]) *
                                this->elem_size};
-            if (aos) {
-                std::size_t width{src_pre * src_counts[r] * ncomp *
-                                  this->elem_size};
-                std::size_t pitch{src_pre * src_shape[src_axis] * ncomp *
-                                  this->elem_size};
+            std::size_t width{src_pre * src_counts[r] * this->elem_size};
+            std::size_t pitch{src_pre * src_shape[src_axis] *
+                              this->elem_size};
+            std::size_t comp_block{src_pre * src_counts[r] * src_post};
+            for (std::size_t c{0}; c < ncomp; ++c) {
                 const char * field{
-                    in + static_cast<std::size_t>(src_displs[r] * src_pre *
-                                                  ncomp) *
+                    in + static_cast<std::size_t>(c * src_spatial +
+                                                  src_displs[r] * src_pre) *
                              this->elem_size};
-                copy2d(staging, field, width, src_post, width, pitch);
-            } else {
-                std::size_t width{src_pre * src_counts[r] * this->elem_size};
-                std::size_t pitch{src_pre * src_shape[src_axis] *
-                                  this->elem_size};
-                std::size_t comp_block{src_pre * src_counts[r] * src_post};
-                for (std::size_t c{0}; c < ncomp; ++c) {
-                    const char * field{
-                        in + static_cast<std::size_t>(c * src_spatial +
-                                                      src_displs[r] * src_pre) *
-                                 this->elem_size};
-                    copy2d(staging + c * comp_block * this->elem_size, field,
-                           width, src_post, width, pitch);
-                }
+                copy2d(staging + c * comp_block * this->elem_size, field,
+                       width, src_post, width, pitch);
             }
+        
         }
         // Exchange the blocks between the staging buffers. The
         // communicator waits for the device pack, keeps the self block
@@ -630,30 +564,19 @@ namespace muGrid {
             auto * staging{recv_staging +
                            static_cast<std::size_t>(recv_displs_el[r]) *
                                this->elem_size};
-            if (aos) {
-                std::size_t width{dst_pre * dst_counts[r] * ncomp *
-                                  this->elem_size};
-                std::size_t pitch{dst_pre * dst_shape[dst_axis] * ncomp *
-                                  this->elem_size};
-                char * field{
-                    out + static_cast<std::size_t>(dst_displs[r] * dst_pre *
-                                                   ncomp) *
+            std::size_t width{dst_pre * dst_counts[r] * this->elem_size};
+            std::size_t pitch{dst_pre * dst_shape[dst_axis] *
                               this->elem_size};
-                copy2d(field, staging, width, dst_post, pitch, width);
-            } else {
-                std::size_t width{dst_pre * dst_counts[r] * this->elem_size};
-                std::size_t pitch{dst_pre * dst_shape[dst_axis] *
-                                  this->elem_size};
-                std::size_t comp_block{dst_pre * dst_counts[r] * dst_post};
-                for (std::size_t c{0}; c < ncomp; ++c) {
-                    char * field{
-                        out + static_cast<std::size_t>(c * dst_spatial +
-                                                       dst_displs[r] * dst_pre) *
-                                  this->elem_size};
-                    copy2d(field, staging + c * comp_block * this->elem_size,
-                           width, dst_post, pitch, width);
-                }
+            std::size_t comp_block{dst_pre * dst_counts[r] * dst_post};
+            for (std::size_t c{0}; c < ncomp; ++c) {
+                char * field{
+                    out + static_cast<std::size_t>(c * dst_spatial +
+                                                   dst_displs[r] * dst_pre) *
+                              this->elem_size};
+                copy2d(field, staging + c * comp_block * this->elem_size,
+                       width, dst_post, pitch, width);
             }
+        
         }
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
         // One synchronisation after the whole unpack, not one per row or

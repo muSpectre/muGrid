@@ -35,6 +35,7 @@
 
 #include "tests.hh"
 #include "test_goodies.hh"
+#include "field_access.hh"
 #include "field/field_typed.hh"
 #include "collection/field_collection_local.hh"
 #include "collection/field_collection_global.hh"
@@ -74,9 +75,10 @@ namespace muGrid {
     // check the strides returned by the field
     auto strides{field.get_strides(IterUnit::Pixel)};
     CHECK_EQ(strides.size(), 3);
-    CHECK_EQ(strides[0], 1);
-    CHECK_EQ(strides[1], MDim * MDim);
-    CHECK_EQ(strides[2], MDim * MDim * len);
+    // one block of all pixels per component, first axis fastest
+    CHECK_EQ(strides[0], len * len);
+    CHECK_EQ(strides[1], 1);
+    CHECK_EQ(strides[2], len);
   }
 
   /* ---------------------------------------------------------------------- */
@@ -97,7 +99,7 @@ namespace muGrid {
 
     auto & clone{field.clone("clone")};
     auto && error{
-        testGoodies::rel_error(field.eigen_pixel(), clone.eigen_pixel())};
+        testGoodies::rel_error(field.eigen_vec(), clone.eigen_vec())};
     CHECK_EQ(error, 0);
 
     // check that overwriting throws an error
@@ -193,22 +195,15 @@ namespace muGrid {
     CHECK_EQ(shape[1], len);
     CHECK_EQ(shape[2], len);
 
-    // check the strides returned by the field, Pixel iterator
-    auto strides{pixel_field.get_strides(IterUnit::Pixel)};
-    CHECK_EQ(strides.size(), 3);
-    CHECK_EQ(strides[0], 1);
-    CHECK_EQ(strides[1], NbComponent);
-    CHECK_EQ(strides[2], NbComponent * len);
-    strides = nodal_field.get_strides(IterUnit::Pixel);
-    CHECK_EQ(strides.size(), 3);
-    CHECK_EQ(strides[0], 1);
-    CHECK_EQ(strides[1], NbComponent * NbNode);
-    CHECK_EQ(strides[2], NbComponent * NbNode * len);
-    strides = quad_field.get_strides(IterUnit::Pixel);
-    CHECK_EQ(strides.size(), 3);
-    CHECK_EQ(strides[0], 1);
-    CHECK_EQ(strides[1], NbComponent * NbQuad);
-    CHECK_EQ(strides[2], NbComponent * NbQuad * len);
+    // check the strides returned by the field, Pixel iterator: one block
+    // of all pixels per entry, the pixels with their first axis fastest
+    for (auto * field : {&pixel_field, &nodal_field, &quad_field}) {
+      const auto strides{field->get_strides(IterUnit::Pixel)};
+      CHECK_EQ(strides.size(), 3);
+      CHECK_EQ(strides[0], nb_pix);
+      CHECK_EQ(strides[1], 1);
+      CHECK_EQ(strides[2], len);
+    }
 
     // check the shape returned by the field, SubPt iterator
     shape = pixel_field.get_shape(IterUnit::SubPt);
@@ -230,40 +225,31 @@ namespace muGrid {
     CHECK_EQ(shape[2], len);
     CHECK_EQ(shape[3], len);
 
-    // check the strides returned by the field, SubPt iterator
-    strides = pixel_field.get_strides(IterUnit::SubPt);
-    CHECK_EQ(strides.size(), 4);
-    CHECK_EQ(strides[0], 1);
-    CHECK_EQ(strides[1], NbComponent);
-    CHECK_EQ(strides[2], NbComponent);
-    CHECK_EQ(strides[3], NbComponent * len);
-    strides = nodal_field.get_strides(IterUnit::SubPt);
-    CHECK_EQ(strides.size(), 4);
-    CHECK_EQ(strides[0], 1);
-    CHECK_EQ(strides[1], NbComponent);
-    CHECK_EQ(strides[2], NbComponent * NbNode);
-    CHECK_EQ(strides[3], NbComponent * NbNode * len);
-    strides = quad_field.get_strides(IterUnit::SubPt);
-    CHECK_EQ(strides.size(), 4);
-    CHECK_EQ(strides[0], 1);
-    CHECK_EQ(strides[1], NbComponent);
-    CHECK_EQ(strides[2], NbComponent * NbQuad);
-    CHECK_EQ(strides[3], NbComponent * NbQuad * len);
+    // check the strides returned by the field, SubPt iterator: the
+    // sub-points are faster than the components
+    const std::vector<std::pair<Field *, Index_t>> fields_and_sub_pts{
+        {&pixel_field, 1}, {&nodal_field, NbNode}, {&quad_field, NbQuad}};
+    for (auto && [field, nb_sub] : fields_and_sub_pts) {
+      const auto strides{field->get_strides(IterUnit::SubPt)};
+      CHECK_EQ(strides.size(), 4);
+      CHECK_EQ(strides[0], nb_sub * nb_pix);
+      CHECK_EQ(strides[1], nb_pix);
+      CHECK_EQ(strides[2], 1);
+      CHECK_EQ(strides[3], len);
+    }
 
     // check element size option
     constexpr size_t elsize{5};
-    strides = quad_field.get_strides(IterUnit::SubPt, elsize);
+    const auto strides{quad_field.get_strides(IterUnit::SubPt, elsize)};
     CHECK_EQ(strides.size(), 4);
-    CHECK_EQ(strides[0], elsize);
-    CHECK_EQ(strides[1], NbComponent * elsize);
-    CHECK_EQ(strides[2], NbComponent * NbQuad * elsize);
-    CHECK_EQ(strides[3], NbComponent * NbQuad * len * elsize);
+    CHECK_EQ(strides[0], NbQuad * nb_pix * elsize);
+    CHECK_EQ(strides[1], nb_pix * elsize);
+    CHECK_EQ(strides[2], elsize);
+    CHECK_EQ(strides[3], len * elsize);
   }
 
-  TEST_CASE("TypedField_local_filling") {
-    static const std::string pixel{"pixel"};
+  TEST_CASE("TypedField_local_sizes") {
     static const std::string quad{"quad"};
-    static const std::string nodal{"nodal"};
     LocalFieldCollection fc{Unknown};
     constexpr Dim_t NbComponents{3}, NbQuadPts{4};
     auto & scalar_field{dynamic_cast<TypedField<Real> &>(
@@ -274,45 +260,14 @@ namespace muGrid {
                              type_to_descriptor<Real>()};
     CHECK(is_same_type);
 
-    CHECK_THROWS_AS(scalar_field.push_back(Real{3}), FieldError);
-    Eigen::Matrix<Real, 1, 1> scalar_mat{};
-    scalar_mat.setZero();
-    CHECK_THROWS_AS(scalar_field.push_back(scalar_mat.array()), FieldError);
-
     fc.set_nb_sub_pts(quad, NbQuadPts);
-    scalar_field.push_back(Real{3});
-    scalar_field.push_back(scalar_mat.array());
-
-    CHECK_THROWS_AS(vector_field.push_back(Real{3}), FieldError);
-
-    Eigen::Matrix<Real, NbComponents, 1> vector_mat{};
-    vector_mat.setZero();
-    vector_field.push_back(vector_mat.array());
-    vector_field.push_back(vector_mat.Ones().array());
-
-    CHECK_THROWS_AS(fc.initialise(), FieldCollectionError);
-    CHECK_EQ(vector_field.get_nb_entries(),
-             scalar_field.get_nb_entries());
-    CHECK_THROWS_AS(fc.initialise(), FieldCollectionError);
     fc.add_pixel(0);
-    CHECK_THROWS_AS(fc.initialise(), FieldCollectionError);
     fc.add_pixel(1);
     CHECK_NOTHROW(fc.initialise());
-  }
-
-  TEST_CASE("TypedField_globel_not_filling") {
-    GlobalFieldCollection fc{twoD};
-    const std::string quad{"quad"};
-    constexpr Dim_t NbComponents{3};
-    auto & scalar_field{dynamic_cast<TypedField<Real> &>(
-        fc.register_field<Real>("scalar_field", 1, quad))};
-    auto & vector_field{dynamic_cast<TypedField<Real> &>(
-        fc.register_field<Real>("vector_field", NbComponents, quad))};
-
-    CHECK_THROWS_AS(scalar_field.push_back(3.7), FieldError);
-    Eigen::Matrix<Real, NbComponents, 1> vector_mat{};
-    vector_mat.setZero();
-    CHECK_THROWS_AS(vector_field.push_back(vector_mat.array()), FieldError);
+    CHECK_EQ(scalar_field.get_nb_entries(), 2 * NbQuadPts);
+    CHECK_EQ(vector_field.get_nb_entries(), scalar_field.get_nb_entries());
+    CHECK_EQ(scalar_field.eigen_vec().size(), 2 * NbQuadPts);
+    CHECK_EQ(vector_field.eigen_vec().size(), 2 * NbQuadPts * NbComponents);
   }
 
   TEST_CASE_FIXTURE(LocalFieldBasicFixture, "set_zero") {
@@ -322,10 +277,10 @@ namespace muGrid {
         fc.register_field<Real>("scalar_field", 1, SubDivision()))};
     auto & vector_field{dynamic_cast<TypedField<Real> &>(
         fc.register_field<Real>("vector_field", NbComponents, SubDivision()))};
-    scalar_field.push_back(1);
-    vector_field.push_back(Eigen::Array<Real, NbComponents, 1>::Ones());
     fc.add_pixel(24);
     fc.initialise();
+    scalar_field.eigen_vec().setOnes();
+    vector_field.eigen_vec().setOnes();
 
     const Eigen::MatrixXd scalar_copy_before{scalar_field.eigen_vec()};
     const Eigen::MatrixXd vector_copy_before{vector_field.eigen_vec()};
@@ -355,8 +310,10 @@ namespace muGrid {
     CHECK_EQ(error, 0.);
   }
 
-  TEST_CASE_FIXTURE(LocalFieldBasicFixture, "eigen_maps") {
-    constexpr Dim_t NbSubPts{2}, NbComponents{3};
+  //! Fields are structures of arrays: one block of all pixels per
+  //! component and sub-point, the sub-points fastest
+  TEST_CASE_FIXTURE(LocalFieldBasicFixture, "entries_are_blocks") {
+    constexpr Dim_t NbSubPts{2}, NbComponents{3}, NbPixels{3};
     fc.set_nb_sub_pts(SubDivision(), NbSubPts);
     auto & vector_field{dynamic_cast<TypedField<Real> &>(
         fc.register_field<Real>("vector_field", NbComponents, SubDivision()))};
@@ -367,8 +324,6 @@ namespace muGrid {
 
     fc.initialise();
 
-    using Map_t = TypedFieldBase<Real>::Eigen_map;
-    using CMap_t = TypedFieldBase<Real>::Eigen_cmap;
     using VecMap_t = TypedFieldBase<Real>::EigenVec_map;
     using VecCMap_t = TypedFieldBase<Real>::EigenVec_cmap;
     VecMap_t vector{vector_field.eigen_vec()};
@@ -380,51 +335,47 @@ namespace muGrid {
       CHECK_EQ(vector(i), cvector(i));
     }
 
-    Map_t quad_map{vector_field.eigen_sub_pt()};
-    CMap_t quad_cmap{cvector_field.eigen_sub_pt()};
-    CHECK_EQ(quad_cmap.cols(), vector_field.get_nb_entries());
-    CHECK_EQ(quad_cmap.rows(), NbComponents);
-    for (int i{0}; i < quad_cmap.rows(); ++i) {
-      for (int j{0}; j < quad_cmap.cols(); ++j) {
-        CHECK_EQ(quad_map(i, j), quad_cmap(i, j));
-        CHECK_EQ(quad_map(i, j), i + NbComponents * j);
+    for (Index_t component{0}; component < NbComponents; ++component) {
+      for (Index_t sub_pt{0}; sub_pt < NbSubPts; ++sub_pt) {
+        for (Index_t pixel{0}; pixel < NbPixels; ++pixel) {
+          const Index_t expected{
+              (component * NbSubPts + sub_pt) * NbPixels + pixel};
+          CHECK_EQ(testGoodies::buffer_index(vector_field, component,
+                                             sub_pt, pixel),
+                   expected);
+          CHECK_EQ(testGoodies::entry(cvector_field, component, sub_pt,
+                                      pixel),
+                   expected);
+        }
       }
     }
-
-    Map_t pixel_map{vector_field.eigen_pixel()};
-    CMap_t pixel_cmap{cvector_field.eigen_pixel()};
-    CHECK_EQ(pixel_cmap.cols(),
-             cvector_field.get_nb_entries() / NbSubPts);
-    CHECK_EQ(pixel_cmap.rows(), NbComponents * NbSubPts);
-    for (int i{0}; i < pixel_cmap.rows(); ++i) {
-      for (int j{0}; j < pixel_cmap.cols(); ++j) {
-        CHECK_EQ(pixel_map(i, j), pixel_cmap(i, j));
-        CHECK_EQ(pixel_map(i, j), i + NbComponents * NbSubPts * j);
-      }
-    }
+    // The strides say the same
+    const auto strides{vector_field.get_strides(IterUnit::SubPt)};
+    REQUIRE_EQ(strides.size(), 3);
+    CHECK_EQ(strides[0], NbSubPts * NbPixels);
+    CHECK_EQ(strides[1], NbPixels);
+    CHECK_EQ(strides[2], 1);
   }
 
   /* ---------------------------------------------------------------------- */
-  //! Per-pixel Eigen maps are column-major matrices with one pixel per
-  //! column: the array-of-structures layout. On structure-of-arrays storage
-  //! they used to read entries of different pixels silently (audit L7).
-  TEST_CASE("eigen_pixel_map_refuses_soa_storage") {
+  //! Global fields: the pixels of a block are ordered with the first axis
+  //! fastest, and a field with several component axes is flattened with
+  //! the last of them fastest
+  TEST_CASE("global_fields_are_structures_of_arrays") {
     const DynGridIndex nb_grid_pts{3, 2};
-    GlobalFieldCollection soa{nb_grid_pts, nb_grid_pts, DynGridIndex{0, 0},
-                              FieldCollection::SubPtMap_t{{"quad", 2}},
-                              StorageOrder::StructureOfArrays};
+    GlobalFieldCollection fc{nb_grid_pts, nb_grid_pts, DynGridIndex{0, 0},
+                             FieldCollection::SubPtMap_t{{"quad", 2}}};
     auto & field{dynamic_cast<TypedField<Real> &>(
-        soa.register_real_field("v", 3, "quad"))};
-    CHECK_THROWS_AS(field.eigen_pixel(), FieldError);
-    CHECK_THROWS_AS(field.eigen_sub_pt(), FieldError);
-    CHECK_NOTHROW(field.eigen_vec());  // flat, layout-independent
-
-    GlobalFieldCollection aos{nb_grid_pts, nb_grid_pts, DynGridIndex{0, 0},
-                              FieldCollection::SubPtMap_t{{"quad", 2}},
-                              StorageOrder::ArrayOfStructures};
-    auto & aos_field{dynamic_cast<TypedField<Real> &>(
-        aos.register_real_field("v", 3, "quad"))};
-    CHECK_NOTHROW(aos_field.eigen_pixel());
+        fc.register_real_field("t", Shape_t{2, 3}, "quad"))};
+    const auto strides{field.get_strides(IterUnit::SubPt)};
+    REQUIRE_EQ(strides.size(), 5);
+    const Index_t nb_pixels{6};
+    CHECK_EQ(strides[0], 3 * 2 * nb_pixels);
+    CHECK_EQ(strides[1], 2 * nb_pixels);
+    CHECK_EQ(strides[2], nb_pixels);
+    CHECK_EQ(strides[3], 1);
+    CHECK_EQ(strides[4], 3);
+    CHECK_EQ(field.get_buffer_size(), 2 * 3 * 2 * nb_pixels);
   }
 
   }  // namespace field_test

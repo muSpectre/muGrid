@@ -38,7 +38,6 @@
 #include "fft/fft_engine.hh"
 #include "fft/fft_utils.hh"
 #include "field/field_typed.hh"
-#include "field/field_map.hh"
 #include "memory/memory_space.hh"
 
 #include <cmath>
@@ -194,10 +193,14 @@ TEST_CASE("test_fft_engine_2d_roundtrip") {
       dynamic_cast<TypedField<Complex> &>(fourier_field);
 
   // Initialize real field with a simple pattern
-  auto real_map = real_typed.get_pixel_map();
+  // One value per pixel and component, each component a block of its own
+  Real * real_values{real_typed.data()};
+  const Index_t nb_real_pixels{real_typed.get_collection().get_nb_pixels()};
+  const Index_t real_block{
+      real_typed.get_collection().get_nb_buffer_pixels()};
   Index_t i = 0;
-  for (auto && val : real_map) {
-    val(0) = std::sin(2 * M_PI * i / (16 * 20));
+  for (Index_t pixel = 0; pixel < nb_real_pixels; ++pixel) {
+    real_values[pixel] = std::sin(2 * M_PI * i / (16 * 20));
     ++i;
   }
 
@@ -242,10 +245,14 @@ TEST_CASE("test_fft_engine_3d_roundtrip") {
       dynamic_cast<TypedField<Complex> &>(fourier_field);
 
   // Initialize real field with a simple pattern
-  auto real_map = real_typed.get_pixel_map();
+  // One value per pixel and component, each component a block of its own
+  Real * real_values{real_typed.data()};
+  const Index_t nb_real_pixels{real_typed.get_collection().get_nb_pixels()};
+  const Index_t real_block{
+      real_typed.get_collection().get_nb_buffer_pixels()};
   Index_t i = 0;
-  for (auto && val : real_map) {
-    val(0) = std::sin(2 * M_PI * i / (8 * 10 * 12)) +
+  for (Index_t pixel = 0; pixel < nb_real_pixels; ++pixel) {
+    real_values[pixel] = std::sin(2 * M_PI * i / (8 * 10 * 12)) +
              std::cos(4 * M_PI * i / (8 * 10 * 12));
     ++i;
   }
@@ -295,12 +302,16 @@ TEST_CASE("test_fft_engine_2d_with_ghosts") {
       dynamic_cast<TypedField<Real> &>(real_field);
 
   // Initialize real field via pixel map (only iterates over core region)
-  auto real_map = real_typed.get_pixel_map();
+  // One value per pixel and component, each component a block of its own
+  Real * real_values{real_typed.data()};
+  const Index_t nb_real_pixels{real_typed.get_collection().get_nb_pixels()};
+  const Index_t real_block{
+      real_typed.get_collection().get_nb_buffer_pixels()};
   Index_t i = 0;
   std::vector<Real> original_core;
-  for (auto && val : real_map) {
+  for (Index_t pixel = 0; pixel < nb_real_pixels; ++pixel) {
     Real v = std::sin(2 * M_PI * i / (16 * 20));
-    val(0) = v;
+    real_values[pixel] = v;
     original_core.push_back(v);
     ++i;
   }
@@ -314,8 +325,8 @@ TEST_CASE("test_fft_engine_2d_with_ghosts") {
   // Apply normalization and compare (only core region via pixel map)
   Real norm = engine.normalisation();
   i = 0;
-  for (auto && val : real_map) {
-    Real result = val(0) * norm;
+  for (Index_t pixel = 0; pixel < nb_real_pixels; ++pixel) {
+    Real result = real_values[pixel] * norm;
     Real expected = original_core[i];
     if (std::abs(expected) < 1e-14) {
       CHECK_LT(std::abs(result), 1e-10);
@@ -347,11 +358,15 @@ TEST_CASE("test_fft_engine_vector_field") {
       dynamic_cast<TypedField<Real> &>(real_field);
 
   // Initialize real field
-  auto real_map = real_typed.get_pixel_map();
+  // One value per pixel and component, each component a block of its own
+  Real * real_values{real_typed.data()};
+  const Index_t nb_real_pixels{real_typed.get_collection().get_nb_pixels()};
+  const Index_t real_block{
+      real_typed.get_collection().get_nb_buffer_pixels()};
   Index_t i = 0;
-  for (auto && val : real_map) {
-    val(0) = std::sin(2 * M_PI * i / (8 * 10));
-    val(1) = std::cos(2 * M_PI * i / (8 * 10));
+  for (Index_t pixel = 0; pixel < nb_real_pixels; ++pixel) {
+    real_values[pixel] = std::sin(2 * M_PI * i / (8 * 10));
+    real_values[real_block + pixel] = std::cos(2 * M_PI * i / (8 * 10));
     ++i;
   }
 

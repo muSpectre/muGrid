@@ -94,14 +94,9 @@ namespace muGrid {
     FieldCollection::FieldCollection(ValidityDomain domain,
                                      Dim_t spatial_dimension,
                                      const SubPtMap_t & nb_sub_pts,
-                                     StorageOrder storage_order, Device device)
+                                     Device device)
         : domain{domain}, spatial_dim{spatial_dimension},
-          nb_sub_pts{nb_sub_pts},
-          // Use StructureOfArrays storage order for device memory
-          // to ensure optimal memory coalescing on GPU
-          storage_order{device.is_device() ? StorageOrder::StructureOfArrays
-                                           : storage_order},
-          device{device} {
+          nb_sub_pts{nb_sub_pts}, device{device} {
         assert_device_backend_available(device);
         this->set_nb_sub_pts(PixelTag, 1);
     }
@@ -133,7 +128,7 @@ namespace muGrid {
           nb_sub_pts{std::move(other.nb_sub_pts)},
           nb_pixels{other.nb_pixels},
           nb_buffer_pixels{other.nb_buffer_pixels},
-          storage_order{other.storage_order}, device{other.device},
+          device{other.device},
           initialised{other.initialised},
           pixel_indices{std::move(other.pixel_indices)} {}
 
@@ -152,7 +147,6 @@ namespace muGrid {
         this->nb_sub_pts = std::move(other.nb_sub_pts);
         this->nb_pixels = other.nb_pixels;
         this->nb_buffer_pixels = other.nb_buffer_pixels;
-        this->storage_order = other.storage_order;
         this->device = other.device;
         this->initialised = other.initialised;
         this->pixel_indices = std::move(other.pixel_indices);
@@ -466,15 +460,10 @@ namespace muGrid {
     }
 
     /* ---------------------------------------------------------------------- */
-    StorageOrder FieldCollection::get_storage_order() const {
-        return this->storage_order;
-    }
-
     //! check whether two field collections have the same memory layout
     bool FieldCollection::has_same_memory_layout(
         const FieldCollection & other) const {
         return this->get_pixels_shape() == other.get_pixels_shape() and
-               this->get_storage_order() == other.get_storage_order() and
                this->get_pixels_strides() == other.get_pixels_strides();
     }
 

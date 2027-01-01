@@ -78,10 +78,10 @@ namespace muGrid {
 
   TEST_CASE_FIXTURE(LocalFieldBasicFixtureFilled, "cycle_test") {
     auto & current_field{state_field.current()};
-    current_field.eigen_sub_pt().setZero();
+    current_field.eigen_vec().setZero();
     for (Dim_t i{0}; i < NbMemory(); ++i) {
       state_field.cycle();
-      auto map{state_field.current().eigen_sub_pt()};
+      auto map{state_field.current().eigen_vec()};
       map.setOnes();
       map *= (i + 1);
     }

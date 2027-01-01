@@ -64,14 +64,10 @@ namespace muGrid {
     struct SparseOperatorCacheKey {
         DynGridIndex nb_grid_pts;
         Index_t nb_nodal_components;
-        //! layout of the fields the indices address (host operators only:
-        //! the device layout is fixed)
-        StorageOrder storage_order{StorageOrder::ArrayOfStructures};
 
         bool operator==(const SparseOperatorCacheKey & other) const {
             return nb_grid_pts == other.nb_grid_pts &&
-                   nb_nodal_components == other.nb_nodal_components &&
-                   storage_order == other.storage_order;
+                   nb_nodal_components == other.nb_nodal_components;
         }
     };
 
@@ -495,8 +491,7 @@ namespace muGrid {
          */
         const SparseOperatorSoA<HostSpace> &
         get_apply_operator(const DynGridIndex & nb_grid_pts,
-                           const Index_t nb_nodal_components,
-                           const StorageOrder storage_order) const;
+                           const Index_t nb_nodal_components) const;
 
         /**
          * @brief Get or create sparse operator for transpose operation
@@ -507,12 +502,10 @@ namespace muGrid {
          */
         const SparseOperatorSoA<HostSpace> &
         get_transpose_operator(const DynGridIndex & nb_grid_pts,
-                               const Index_t nb_nodal_components,
-                               const StorageOrder storage_order) const;
+                               const Index_t nb_nodal_components) const;
 
         /**
          * @brief Create sparse operator with row-major ordering
-         * @tparam storage_order Storage order for index computation
          * @param nb_grid_pts number of process-local (subdomain) grid points
          * with ghosts
          * @param nb_nodal_components number of components in nodal field
@@ -521,21 +514,15 @@ namespace muGrid {
          * Row-major order groups entries by quad index, providing write
          * locality for apply_increment (scatter to quad_data).
          *
-         * The storage_order template parameter determines how indices are
-         * computed:
-         * - ArrayOfStructures: indices = (pixel_offset * pts + pt) * comps +
-         * comp
-         * - StructureOfArrays: indices = comp * total_elements + pixel_offset *
-         * pts + pt
+         * Fields are structures of arrays, so the indices are
+         * comp * total_elements + pixel_offset * pts + pt.
          */
-        template <StorageOrder storage_order>
         SparseOperatorSoA<HostSpace>
         create_apply_operator(const DynGridIndex & nb_grid_pts,
                               const Index_t nb_nodal_components) const;
 
         /**
          * @brief Create sparse operator with column-major ordering
-         * @tparam storage_order Storage order for index computation
          * @param nb_grid_pts number of process-local (subdomain) grid points
          * with ghosts
          * @param nb_nodal_components number of components in nodal field
@@ -544,21 +531,15 @@ namespace muGrid {
          * Column-major order groups entries by nodal index, providing write
          * locality for transpose_increment (scatter to nodal_data).
          *
-         * The storage_order template parameter determines how indices are
-         * computed:
-         * - ArrayOfStructures: indices = (pixel_offset * pts + pt) * comps +
-         * comp
-         * - StructureOfArrays: indices = comp * total_elements + pixel_offset *
-         * pts + pt
+         * Fields are structures of arrays, so the indices are
+         * comp * total_elements + pixel_offset * pts + pt.
          */
-        template <StorageOrder storage_order>
         SparseOperatorSoA<HostSpace>
         create_transpose_operator(const DynGridIndex & nb_grid_pts,
                                   const Index_t nb_nodal_components) const;
 
         /**
          * @brief Compute grid traversal parameters
-         * @tparam storage_order Storage order for stride computation
          * @param collection The field collection
          * @param nb_nodal_components Number of nodal components
          * @param nb_quad_components Number of quadrature components
@@ -570,11 +551,9 @@ namespace muGrid {
          * ghost size. This allows computing results in ghost regions where
          * the stencil has valid input data.
          *
-         * For ArrayOfStructures: stride_x = elems_per_pixel
-         * For StructureOfArrays: stride_x = 1 (pixels consecutive per
-         * component)
+         * Fields are structures of arrays: stride_x = 1 (pixels consecutive
+         * per component).
          */
-        template <StorageOrder storage_order>
         GridTraversalParams
         compute_traversal_params(const GlobalFieldCollection & collection,
                                  Index_t nb_nodal_components,
@@ -647,7 +626,7 @@ namespace muGrid {
         /**
          * Get or create device-space sparse operator for apply operation.
          * On a miss (or a different grid/component count) the operator is
-         * built on the host with DeviceSpace::storage_order indices and
+         * built on the host and
          * deep-copied to the device; the host cache is not involved.
          *
          * @tparam DeviceSpace Target device memory space
@@ -746,18 +725,13 @@ namespace muGrid {
         const DynGridIndex & nb_grid_pts, Index_t nb_nodal_components) const {
         // Rebuild when the cache is empty or was built for a different grid /
         // number of components (the precomputed indices are grid-specific).
-        const SparseOperatorCacheKey key{nb_grid_pts, nb_nodal_components,
-                                         DeviceSpace::storage_order};
+        const SparseOperatorCacheKey key{nb_grid_pts, nb_nodal_components};
         const bool stale = this->cached_device_key_.has_value() &&
                            !(this->cached_device_key_.value() == key);
         if (!this->cached_device_apply_op_.has_value() || stale) {
-            // Create operator with SoA indices (device storage order) and copy
-            // it to the device. Device fields are StructureOfArrays so that
-            // consecutive threads (consecutive pixels) access consecutive
-            // addresses and loads coalesce.
+            // Create the operator on the host and copy it to the device
             auto host_soa_op =
-                this->create_apply_operator<DeviceSpace::storage_order>(
-                    nb_grid_pts, nb_nodal_components);
+                this->create_apply_operator(nb_grid_pts, nb_nodal_components);
             this->cached_device_apply_op_ =
                 muGrid::deep_copy_sparse_operator<DeviceSpace, HostSpace>(
                     host_soa_op);
@@ -777,16 +751,14 @@ namespace muGrid {
         const DynGridIndex & nb_grid_pts, Index_t nb_nodal_components) const {
         // Rebuild when the cache is empty or was built for a different grid /
         // number of components (the precomputed indices are grid-specific).
-        const SparseOperatorCacheKey key{nb_grid_pts, nb_nodal_components,
-                                         DeviceSpace::storage_order};
+        const SparseOperatorCacheKey key{nb_grid_pts, nb_nodal_components};
         const bool stale = this->cached_device_key_.has_value() &&
                            !(this->cached_device_key_.value() == key);
         if (!this->cached_device_transpose_op_.has_value() || stale) {
-            // Create operator with SoA indices (device storage order) and copy
-            // it to the device (see get_device_apply_operator()).
+            // Create the operator on the host and copy it to the device
             auto host_soa_op =
-                this->create_transpose_operator<DeviceSpace::storage_order>(
-                    nb_grid_pts, nb_nodal_components);
+                this->create_transpose_operator(nb_grid_pts,
+                                                nb_nodal_components);
             this->cached_device_transpose_op_ =
                 muGrid::deep_copy_sparse_operator<DeviceSpace, HostSpace>(
                     host_soa_op);

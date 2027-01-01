@@ -113,10 +113,9 @@ class FFTEngine : public FFTEngineBase {
             const DynGridIndex & nb_ghosts_right = DynGridIndex{},
             const SubPtMap_t & nb_sub_pts = {},
             Device device = memory_space_to_device<MemorySpace>(),
-            const std::string & decomposition = "auto",
-            StorageOrder storage_order = StorageOrder::ArrayOfStructures)
+            const std::string & decomposition = "auto")
       : Parent_t{nb_domain_grid_pts, comm, nb_ghosts_left, nb_ghosts_right,
-                 nb_sub_pts, device, decomposition, storage_order},
+                 nb_sub_pts, device, decomposition},
         backend{create_fft_backend<MemorySpace>()} {
     // Only a decomposed engine hands transform output to MPI, which is not
     // ordered against the FFT stream; see FFT1DBackend::set_nd_host_sync.
@@ -405,23 +404,18 @@ class FFTEngine : public FFTEngineBase {
     const Index_t nb_fourier_pixels{Fx * (dim > 1 ? Ny : 1) *
                                     (dim > 2 ? Nz : 1)};
 
-    // Per-axis element strides folded from the ghost layout and AoS/SoA
-    // component layout, mirroring the double serial-nd fast path.
-    const bool r_soa{real_field.get_storage_order() ==
-                     StorageOrder::StructureOfArrays};
-    const Index_t r_comp{r_soa ? nb_buf_pixels : Index_t{1}};
-    const Index_t r_x{r_soa ? Index_t{1} : nb_dof};
-    const Index_t r_y{r_soa ? lwx : nb_dof * lwx};
-    const Index_t r_z{r_soa ? lwx * lwy : nb_dof * lwx * lwy};
-    const Index_t r_base{r_soa ? ghost_pixel_offset
-                               : ghost_pixel_offset * nb_dof};
+    // Per-axis element strides folded from the ghost layout and the
+    // component blocks, mirroring the double serial-nd fast path.
+    const Index_t r_comp{nb_buf_pixels};
+    const Index_t r_x{1};
+    const Index_t r_y{lwx};
+    const Index_t r_z{lwx * lwy};
+    const Index_t r_base{ghost_pixel_offset};
 
-    const bool f_soa{cplx_field.get_storage_order() ==
-                     StorageOrder::StructureOfArrays};
-    const Index_t f_comp{f_soa ? nb_fourier_pixels : Index_t{1}};
-    const Index_t f_x{f_soa ? Index_t{1} : nb_dof};
-    const Index_t f_y{f_soa ? Fx : nb_dof * Fx};
-    const Index_t f_z{f_soa ? Fx * Ny : nb_dof * Fx * Ny};
+    const Index_t f_comp{nb_fourier_pixels};
+    const Index_t f_x{1};
+    const Index_t f_y{Fx};
+    const Index_t f_z{Fx * Ny};
 
     // shape/axes in row-major order: {component, [Nz,] [Ny,] Nx}; the
     // half-complex (x) axis is last, the component axis (0) is a batch axis.
@@ -478,30 +472,16 @@ class FFTEngine : public FFTEngineBase {
     Index_t Nx{nb_grid_pts[0]};
     Index_t Fx{Nx / 2 + 1};
 
-    StorageOrder storage_order{input.get_storage_order()};
-    bool is_soa{(storage_order == StorageOrder::StructureOfArrays)};
-
     Index_t nb_buffer_pixels{local_with_ghosts[0]};
     Index_t ghost_offset{ghosts_left[0]};
 
-    if (is_soa) {
-      // SoA: DOFs in separate blocks
-      for (Index_t comp{0}; comp < nb_dof; ++comp) {
-        backend->r2c(Nx, 1,
-                     input_ptr + ghost_offset + comp * nb_buffer_pixels,
-                     1, Nx,
-                     output_ptr + comp * Fx,
-                     1, Fx);
-      }
-    } else {
-      // AoS: DOFs interleaved
-      for (Index_t comp{0}; comp < nb_dof; ++comp) {
-        backend->r2c(Nx, 1,
-                     input_ptr + ghost_offset * nb_dof + comp,
-                     nb_dof, Nx * nb_dof,
-                     output_ptr + comp,
-                     nb_dof, Fx * nb_dof);
-      }
+    // SoA: DOFs in separate blocks
+    for (Index_t comp{0}; comp < nb_dof; ++comp) {
+      backend->r2c(Nx, 1,
+                   input_ptr + ghost_offset + comp * nb_buffer_pixels,
+                   1, Nx,
+                   output_ptr + comp * Fx,
+                   1, Fx);
     }
   }
 
@@ -523,30 +503,16 @@ class FFTEngine : public FFTEngineBase {
     Index_t Nx{nb_grid_pts[0]};
     Index_t Fx{Nx / 2 + 1};
 
-    StorageOrder storage_order{output.get_storage_order()};
-    bool is_soa{(storage_order == StorageOrder::StructureOfArrays)};
-
     Index_t nb_buffer_pixels{local_with_ghosts[0]};
     Index_t ghost_offset{ghosts_left[0]};
 
-    if (is_soa) {
-      // SoA: DOFs in separate blocks
-      for (Index_t comp{0}; comp < nb_dof; ++comp) {
-        backend->c2r(Nx, 1,
-                     input_ptr + comp * Fx,
-                     1, Fx,
-                     output_ptr + ghost_offset + comp * nb_buffer_pixels,
-                     1, Nx);
-      }
-    } else {
-      // AoS: DOFs interleaved
-      for (Index_t comp{0}; comp < nb_dof; ++comp) {
-        backend->c2r(Nx, 1,
-                     input_ptr + comp,
-                     nb_dof, Fx * nb_dof,
-                     output_ptr + ghost_offset * nb_dof + comp,
-                     nb_dof, Nx * nb_dof);
-      }
+    // SoA: DOFs in separate blocks
+    for (Index_t comp{0}; comp < nb_dof; ++comp) {
+      backend->c2r(Nx, 1,
+                   input_ptr + comp * Fx,
+                   1, Fx,
+                   output_ptr + ghost_offset + comp * nb_buffer_pixels,
+                   1, Nx);
     }
   }
 
@@ -570,11 +536,8 @@ class FFTEngine : public FFTEngineBase {
     Index_t Fx{Nx / 2 + 1};
     Index_t Ny{nb_grid_pts[1]};
 
-    // Storage order: SoA on GPU, AoS on CPU
+    // Structure of arrays: components are in separate blocks
     // For SoA: components are in separate blocks, stride between X elements = 1
-    // For AoS: components are interleaved, stride between X elements = nb_dof
-    StorageOrder storage_order{input.get_storage_order()};
-    bool is_soa{(storage_order == StorageOrder::StructureOfArrays)};
 
     Index_t nb_buffer_pixels{local_with_ghosts[0] * local_with_ghosts[1]};
     Index_t ghost_pixel_offset{
@@ -585,28 +548,21 @@ class FFTEngine : public FFTEngineBase {
 
     // Compute strides based on storage order
     // For SoA: consecutive X elements have stride 1, component offset = comp * nb_pixels
-    // For AoS: consecutive X elements have stride nb_dof, component offset = comp
     auto get_soa_strides = [&](Index_t nb_pixels, Index_t row_width) {
       // Returns: {comp_offset_factor, x_stride, row_dist}
       // comp_offset = comp * comp_offset_factor
       // For SoA: x_stride=1, row_dist=row_width
       return std::make_tuple(nb_pixels, Index_t{1}, row_width);
     };
-    auto get_aos_strides = [&](Index_t /*nb_pixels*/, Index_t row_width) {
-      // For AoS: x_stride=nb_dof, row_dist=row_width*nb_dof
-      return std::make_tuple(Index_t{1}, nb_dof, row_width * nb_dof);
-    };
 
     // Input field strides
     auto [in_comp_factor, in_x_stride, in_row_dist] =
-        is_soa ? get_soa_strides(nb_buffer_pixels, local_with_ghosts[0])
-               : get_aos_strides(nb_buffer_pixels, local_with_ghosts[0]);
-    Index_t in_base_offset{is_soa ? ghost_pixel_offset : ghost_pixel_offset * nb_dof};
+        get_soa_strides(nb_buffer_pixels, local_with_ghosts[0]);
+    Index_t in_base_offset{ghost_pixel_offset};
 
     // Work buffer strides (same storage order as input/output)
     auto [work_comp_factor, work_x_stride, work_row_dist] =
-        is_soa ? get_soa_strides(nb_work_pixels, Fx)
-               : get_aos_strides(nb_work_pixels, Fx);
+        get_soa_strides(nb_work_pixels, Fx);
 
     Index_t work_size{nb_work_pixels * nb_dof};
     CT * work_ptr{this->template get_work_buffer<CT>(0, work_size)};
@@ -623,16 +579,13 @@ class FFTEngine : public FFTEngineBase {
     }
 
     // Check output storage order (should match work buffer storage order)
-    StorageOrder out_storage_order{output.get_storage_order()};
-    bool out_is_soa{(out_storage_order == StorageOrder::StructureOfArrays)};
 
     // Output field strides
     auto [out_comp_factor, out_x_stride, out_row_dist] =
-        out_is_soa ? get_soa_strides(nb_fourier_pixels, Fx)
-                   : get_aos_strides(nb_fourier_pixels, Fx);
+        get_soa_strides(nb_fourier_pixels, Fx);
 
     // Step 2 & 3: Transpose/copy and c2c FFT along Y
-    Transpose * transpose = this->get_transpose_xy(nb_dof, storage_order, std::is_same_v<CT, Complex32>);
+    Transpose * transpose = this->get_transpose_xy(nb_dof, std::is_same_v<CT, Complex32>);
     if (transpose != nullptr) {
       // MPI path: transpose to output, then c2c on output
       transpose->forward(work_ptr, output_ptr);
@@ -642,8 +595,7 @@ class FFTEngine : public FFTEngineBase {
 
       // Recalculate output strides for MPI path (different shape)
       auto [mpi_out_comp_factor, mpi_out_x_stride, mpi_out_row_dist] =
-          out_is_soa ? get_soa_strides(local_fourier_pixels, local_fx)
-                     : get_aos_strides(local_fourier_pixels, local_fx);
+          get_soa_strides(local_fourier_pixels, local_fx);
 
       // For c2c along Y: stride is between Y elements (row distance)
       // batch dimension is X
@@ -692,14 +644,12 @@ class FFTEngine : public FFTEngineBase {
     CT * output_ptr =
         static_cast<CT *>(output.get_void_data_ptr(!is_device));
 
-    // Storage order: SoA on GPU, AoS on CPU
-    StorageOrder storage_order{input.get_storage_order()};
-    bool is_soa{(storage_order == StorageOrder::StructureOfArrays)};
+    // Structure of arrays: components are in separate blocks
 
     Transpose * transpose_xy =
-        this->get_transpose_xy(nb_dof, storage_order, std::is_same_v<CT, Complex32>);
+        this->get_transpose_xy(nb_dof, std::is_same_v<CT, Complex32>);
     Transpose * transpose_yz =
-        this->get_transpose_yz(nb_dof, storage_order, std::is_same_v<CT, Complex32>);
+        this->get_transpose_yz(nb_dof, std::is_same_v<CT, Complex32>);
 
     bool need_mpi_path{(transpose_xy != nullptr || transpose_yz != nullptr)};
 
@@ -715,19 +665,12 @@ class FFTEngine : public FFTEngineBase {
       // SoA: x_stride=1, y_dist=row_x, z_dist=row_x*rows_y
       return std::make_tuple(nb_pixels, Index_t{1}, row_x, row_x * rows_y);
     };
-    auto get_aos_strides_3d = [&](Index_t /*nb_pixels*/, Index_t row_x, Index_t rows_y) {
-      // AoS: x_stride=nb_comp, y_dist=row_x*nb_comp, z_dist=row_x*rows_y*nb_comp
-      return std::make_tuple(Index_t{1}, nb_dof, row_x * nb_dof,
-                             row_x * rows_y * nb_dof);
-    };
 
     // Input field strides
     auto [in_comp_factor, in_x_stride, in_y_dist, in_z_dist] =
-        is_soa ? get_soa_strides_3d(nb_buffer_pixels, local_with_ghosts[0],
-                                    local_with_ghosts[1])
-               : get_aos_strides_3d(nb_buffer_pixels, local_with_ghosts[0],
+        get_soa_strides_3d(nb_buffer_pixels, local_with_ghosts[0],
                                     local_with_ghosts[1]);
-    Index_t in_base_offset{is_soa ? ghost_pixel_offset : ghost_pixel_offset * nb_dof};
+    Index_t in_base_offset{ghost_pixel_offset};
 
     if (need_mpi_path) {
       // MPI path with transposes. Set up the Y-pencil layout [Fx/P2, Ny, Nz/P1]
@@ -740,8 +683,7 @@ class FFTEngine : public FFTEngineBase {
       Index_t ypencil_size{nb_ypencil_pixels * nb_dof};
 
       auto [work_y_comp_factor, work_y_x_stride, work_y_y_dist, work_y_z_dist] =
-          is_soa ? get_soa_strides_3d(nb_ypencil_pixels, local_yfx, Ny)
-                 : get_aos_strides_3d(nb_ypencil_pixels, local_yfx, Ny);
+          get_soa_strides_3d(nb_ypencil_pixels, local_yfx, Ny);
 
       CT * work_y_ptr{this->template get_work_buffer<CT>(1, ypencil_size)};
 
@@ -787,8 +729,7 @@ class FFTEngine : public FFTEngineBase {
         Index_t zpencil_size{nb_zpencil_pixels * nb_dof};
         auto [work_z_comp_factor, work_z_x_stride, work_z_y_dist,
               work_z_z_dist] =
-            is_soa ? get_soa_strides_3d(nb_zpencil_pixels, Fx, local_real[1])
-                   : get_aos_strides_3d(nb_zpencil_pixels, Fx, local_real[1]);
+            get_soa_strides_3d(nb_zpencil_pixels, Fx, local_real[1]);
         CT * work_z_ptr{this->template get_work_buffer<CT>(0, zpencil_size)};
 
         // Step 1: r2c FFT along X for each DOF
@@ -833,12 +774,8 @@ class FFTEngine : public FFTEngineBase {
       Index_t fourier_size{nb_fourier_pixels * nb_dof};
 
       // Output field strides
-      StorageOrder out_storage_order{output.get_storage_order()};
-      bool out_is_soa{(out_storage_order == StorageOrder::StructureOfArrays)};
       auto [out_comp_factor, out_x_stride, out_y_dist, out_z_dist] =
-          out_is_soa ? get_soa_strides_3d(nb_fourier_pixels, fourier_local[0],
-                                          fourier_local[1])
-                     : get_aos_strides_3d(nb_fourier_pixels, fourier_local[0],
+          get_soa_strides_3d(nb_fourier_pixels, fourier_local[0],
                                           fourier_local[1]);
 
       if (transpose_yz != nullptr) {
@@ -851,28 +788,13 @@ class FFTEngine : public FFTEngineBase {
 
       // Step 4: c2c FFT along Z for each DOF
       // For SoA: Batch all local_fx * local_fy transforms together
-      // For AoS: Batch local_fx transforms per Y row
-      if (out_is_soa) {
-        Index_t batch_z{fourier_local[0] * fourier_local[1]};
-        for (Index_t comp{0}; comp < nb_dof; ++comp) {
-          Index_t comp_offset{comp * out_comp_factor};
-          backend->c2c_forward(Nz, batch_z, output_ptr + comp_offset,
-                               out_z_dist, Index_t{1},
-                               output_ptr + comp_offset,
-                               out_z_dist, Index_t{1});
-        }
-      } else {
-        // AoS: X elements are separated by out_x_stride
-        for (Index_t comp{0}; comp < nb_dof; ++comp) {
-          Index_t comp_offset{comp * out_comp_factor};
-          for (Index_t iy{0}; iy < fourier_local[1]; ++iy) {
-            Index_t idx{comp_offset + iy * out_y_dist};
-            backend->c2c_forward(Nz, fourier_local[0], output_ptr + idx,
-                                 out_z_dist, out_x_stride,
-                                 output_ptr + idx,
-                                 out_z_dist, out_x_stride);
-          }
-        }
+      Index_t batch_z{fourier_local[0] * fourier_local[1]};
+      for (Index_t comp{0}; comp < nb_dof; ++comp) {
+        Index_t comp_offset{comp * out_comp_factor};
+        backend->c2c_forward(Nz, batch_z, output_ptr + comp_offset,
+                             out_z_dist, Index_t{1},
+                             output_ptr + comp_offset,
+                             out_z_dist, Index_t{1});
       }
     } else {
       // Serial path: all dimensions are local
@@ -880,11 +802,8 @@ class FFTEngine : public FFTEngineBase {
       Index_t work_size{nb_fourier_pixels * nb_dof};
 
       // Output (Fourier) field strides
-      StorageOrder out_storage_order{output.get_storage_order()};
-      bool out_is_soa{(out_storage_order == StorageOrder::StructureOfArrays)};
       auto [out_comp_factor, out_x_stride, out_y_dist, out_z_dist] =
-          out_is_soa ? get_soa_strides_3d(nb_fourier_pixels, Fx, Ny)
-                     : get_aos_strides_3d(nb_fourier_pixels, Fx, Ny);
+          get_soa_strides_3d(nb_fourier_pixels, Fx, Ny);
 
       if (backend->supports_nd()) {
         // Fast path: one planned transform over all three axes plus the
@@ -892,7 +811,7 @@ class FFTEngine : public FFTEngineBase {
         // no intermediate copy, no axis-by-axis re-dispatch. The half-complex
         // (x) axis must be last in `axes`; the component axis (0) is a
         // non-transformed batch axis. Strides fold in the input ghost layout
-        // and the AoS/SoA component layout, so no repacking is needed.
+        // and the component blocks, so no repacking is needed.
         std::vector<Index_t> shape{nb_dof, Nz, Ny, Nx};
         std::vector<Index_t> axes{1, 2, 3};
         std::vector<Index_t> in_strides{in_comp_factor, in_z_dist, in_y_dist,
@@ -906,8 +825,7 @@ class FFTEngine : public FFTEngineBase {
 
       // Work/output buffer strides (same storage order as input)
       auto [work_comp_factor, work_x_stride, work_y_dist, work_z_dist] =
-          is_soa ? get_soa_strides_3d(nb_fourier_pixels, Fx, Ny)
-                 : get_aos_strides_3d(nb_fourier_pixels, Fx, Ny);
+          get_soa_strides_3d(nb_fourier_pixels, Fx, Ny);
 
       CT * work_ptr{this->template get_work_buffer<CT>(0, work_size)};
 
@@ -940,29 +858,13 @@ class FFTEngine : public FFTEngineBase {
 
       // Step 3: c2c FFT along Z for each DOF
       // For SoA: Batch all Fx*Ny transforms together with dist=1
-      // For AoS: Batch Fx transforms per Y row with dist=work_x_stride
-      if (is_soa) {
-        // SoA: consecutive XY elements are separated by 1
-        for (Index_t comp{0}; comp < nb_dof; ++comp) {
-          Index_t comp_offset{comp * work_comp_factor};
-          backend->c2c_forward(Nz, Fx * Ny, work_ptr + comp_offset,
-                               work_z_dist, Index_t{1},
-                               work_ptr + comp_offset,
-                               work_z_dist, Index_t{1});
-        }
-      } else {
-        // AoS: X elements are separated by work_x_stride (nb_dof)
-        // Batch Fx transforms per Y row
-        for (Index_t comp{0}; comp < nb_dof; ++comp) {
-          Index_t comp_offset{comp * work_comp_factor};
-          for (Index_t iy{0}; iy < Ny; ++iy) {
-            Index_t idx{comp_offset + iy * work_y_dist};
-            backend->c2c_forward(Nz, Fx, work_ptr + idx,
-                                 work_z_dist, work_x_stride,
-                                 work_ptr + idx,
-                                 work_z_dist, work_x_stride);
-          }
-        }
+      // SoA: consecutive XY elements are separated by 1
+      for (Index_t comp{0}; comp < nb_dof; ++comp) {
+        Index_t comp_offset{comp * work_comp_factor};
+        backend->c2c_forward(Nz, Fx * Ny, work_ptr + comp_offset,
+                             work_z_dist, Index_t{1},
+                             work_ptr + comp_offset,
+                             work_z_dist, Index_t{1});
       }
 
       // Copy from work to output (same storage order)
@@ -990,9 +892,7 @@ class FFTEngine : public FFTEngineBase {
     Index_t Fx{Nx / 2 + 1};
     Index_t Ny{nb_grid_pts[1]};
 
-    // Storage order: SoA on GPU, AoS on CPU
-    StorageOrder storage_order{output.get_storage_order()};
-    bool is_soa{(storage_order == StorageOrder::StructureOfArrays)};
+    // Structure of arrays: components are in separate blocks
 
     Index_t nb_buffer_pixels{local_with_ghosts[0] * local_with_ghosts[1]};
     Index_t ghost_pixel_offset{
@@ -1002,21 +902,15 @@ class FFTEngine : public FFTEngineBase {
     auto get_soa_strides = [&](Index_t nb_pixels, Index_t row_width) {
       return std::make_tuple(nb_pixels, Index_t{1}, row_width);
     };
-    auto get_aos_strides = [&](Index_t /*nb_pixels*/, Index_t row_width) {
-      return std::make_tuple(Index_t{1}, nb_dof, row_width * nb_dof);
-    };
 
     // Output field strides
     auto [out_comp_factor, out_x_stride, out_row_dist] =
-        is_soa ? get_soa_strides(nb_buffer_pixels, local_with_ghosts[0])
-               : get_aos_strides(nb_buffer_pixels, local_with_ghosts[0]);
-    Index_t out_base_offset{is_soa ? ghost_pixel_offset : ghost_pixel_offset * nb_dof};
+        get_soa_strides(nb_buffer_pixels, local_with_ghosts[0]);
+    Index_t out_base_offset{ghost_pixel_offset};
 
     // Input (Fourier) field storage order should match
-    StorageOrder in_storage_order{input.get_storage_order()};
-    bool in_is_soa{(in_storage_order == StorageOrder::StructureOfArrays)};
 
-    Transpose * transpose = this->get_transpose_xy(nb_dof, storage_order, std::is_same_v<CT, Complex32>);
+    Transpose * transpose = this->get_transpose_xy(nb_dof, std::is_same_v<CT, Complex32>);
     if (transpose != nullptr) {
       Index_t local_fx{this->nb_fourier_subdomain_grid_pts[0]};
       Index_t local_fourier_pixels{local_fx * Ny};
@@ -1024,8 +918,7 @@ class FFTEngine : public FFTEngineBase {
 
       // Input strides for MPI path
       auto [in_comp_factor, in_x_stride, in_row_dist] =
-          in_is_soa ? get_soa_strides(local_fourier_pixels, local_fx)
-                    : get_aos_strides(local_fourier_pixels, local_fx);
+          get_soa_strides(local_fourier_pixels, local_fx);
 
       CT * temp_ptr{this->template get_work_buffer<CT>(0, local_fourier_size)};
       deep_copy<CT, MemorySpace>(temp_ptr, input_ptr, local_fourier_size);
@@ -1047,8 +940,7 @@ class FFTEngine : public FFTEngineBase {
 
       // Work buffer strides (same storage order)
       auto [work_comp_factor, work_x_stride, work_row_dist] =
-          is_soa ? get_soa_strides(nb_work_pixels, Fx)
-                 : get_aos_strides(nb_work_pixels, Fx);
+          get_soa_strides(nb_work_pixels, Fx);
 
       // Step 3: c2r IFFT along X for each component
       for (Index_t comp{0}; comp < nb_dof; ++comp) {
@@ -1068,8 +960,7 @@ class FFTEngine : public FFTEngineBase {
 
       // Input strides
       auto [in_comp_factor, in_x_stride, in_row_dist] =
-          in_is_soa ? get_soa_strides(nb_fourier_pixels, Fx)
-                    : get_aos_strides(nb_fourier_pixels, Fx);
+          get_soa_strides(nb_fourier_pixels, Fx);
 
       // Work buffer uses same storage order
       CT * temp_ptr{this->template get_work_buffer<CT>(0, fourier_size)};
@@ -1117,9 +1008,7 @@ class FFTEngine : public FFTEngineBase {
     RT * output_ptr =
         static_cast<RT *>(output.get_void_data_ptr(!is_device));
 
-    // Storage order: SoA on GPU, AoS on CPU
-    StorageOrder storage_order{output.get_storage_order()};
-    bool is_soa{(storage_order == StorageOrder::StructureOfArrays)};
+    // Structure of arrays: components are in separate blocks
 
     Index_t nb_buffer_pixels{
         local_with_ghosts[0] * local_with_ghosts[1] * local_with_ghosts[2]};
@@ -1131,27 +1020,19 @@ class FFTEngine : public FFTEngineBase {
     auto get_soa_strides_3d = [&](Index_t nb_pixels, Index_t row_x, Index_t rows_y) {
       return std::make_tuple(nb_pixels, Index_t{1}, row_x, row_x * rows_y);
     };
-    auto get_aos_strides_3d = [&](Index_t /*nb_pixels*/, Index_t row_x, Index_t rows_y) {
-      return std::make_tuple(Index_t{1}, nb_dof, row_x * nb_dof,
-                             row_x * rows_y * nb_dof);
-    };
 
     // Output field strides
     auto [out_comp_factor, out_x_stride, out_y_dist, out_z_dist] =
-        is_soa ? get_soa_strides_3d(nb_buffer_pixels, local_with_ghosts[0],
-                                    local_with_ghosts[1])
-               : get_aos_strides_3d(nb_buffer_pixels, local_with_ghosts[0],
+        get_soa_strides_3d(nb_buffer_pixels, local_with_ghosts[0],
                                     local_with_ghosts[1]);
-    Index_t out_base_offset{is_soa ? ghost_pixel_offset : ghost_pixel_offset * nb_dof};
+    Index_t out_base_offset{ghost_pixel_offset};
 
     // Input (Fourier) field storage order should match
-    StorageOrder in_storage_order{input.get_storage_order()};
-    bool in_is_soa{(in_storage_order == StorageOrder::StructureOfArrays)};
 
     Transpose * transpose_xy =
-        this->get_transpose_xy(nb_dof, storage_order, std::is_same_v<CT, Complex32>);
+        this->get_transpose_xy(nb_dof, std::is_same_v<CT, Complex32>);
     Transpose * transpose_yz =
-        this->get_transpose_yz(nb_dof, storage_order, std::is_same_v<CT, Complex32>);
+        this->get_transpose_yz(nb_dof, std::is_same_v<CT, Complex32>);
 
     bool need_mpi_path{(transpose_xy != nullptr || transpose_yz != nullptr)};
 
@@ -1164,9 +1045,7 @@ class FFTEngine : public FFTEngineBase {
 
       // Input field strides
       auto [in_comp_factor, in_x_stride, in_y_dist, in_z_dist] =
-          in_is_soa ? get_soa_strides_3d(nb_fourier_pixels, fourier_local[0],
-                                         fourier_local[1])
-                    : get_aos_strides_3d(nb_fourier_pixels, fourier_local[0],
+          get_soa_strides_3d(nb_fourier_pixels, fourier_local[0],
                                          fourier_local[1]);
 
       CT * temp_ptr{this->template get_work_buffer<CT>(0, fourier_size)};
@@ -1174,28 +1053,13 @@ class FFTEngine : public FFTEngineBase {
 
       // Step 1: c2c IFFT along Z for each component
       // For SoA: Batch all local_fx * local_fy transforms together
-      // For AoS: Batch local_fx transforms per Y row
-      if (in_is_soa) {
-        Index_t batch_z{fourier_local[0] * fourier_local[1]};
-        for (Index_t comp{0}; comp < nb_dof; ++comp) {
-          Index_t comp_offset{comp * in_comp_factor};
-          backend->c2c_backward(Nz, batch_z, temp_ptr + comp_offset,
-                                in_z_dist, Index_t{1},
-                                temp_ptr + comp_offset,
-                                in_z_dist, Index_t{1});
-        }
-      } else {
-        // AoS: X elements are separated by in_x_stride
-        for (Index_t comp{0}; comp < nb_dof; ++comp) {
-          Index_t comp_offset{comp * in_comp_factor};
-          for (Index_t iy{0}; iy < fourier_local[1]; ++iy) {
-            Index_t idx{comp_offset + iy * in_y_dist};
-            backend->c2c_backward(Nz, fourier_local[0], temp_ptr + idx,
-                                  in_z_dist, in_x_stride,
-                                  temp_ptr + idx,
-                                  in_z_dist, in_x_stride);
-          }
-        }
+      Index_t batch_z{fourier_local[0] * fourier_local[1]};
+      for (Index_t comp{0}; comp < nb_dof; ++comp) {
+        Index_t comp_offset{comp * in_comp_factor};
+        backend->c2c_backward(Nz, batch_z, temp_ptr + comp_offset,
+                              in_z_dist, Index_t{1},
+                              temp_ptr + comp_offset,
+                              in_z_dist, Index_t{1});
       }
 
       // Y-pencil work buffer [Fx/P2, Ny, Nz/P1]
@@ -1207,8 +1071,7 @@ class FFTEngine : public FFTEngineBase {
 
       // Y-pencil strides
       auto [work_y_comp_factor, work_y_x_stride, work_y_y_dist, work_y_z_dist] =
-          is_soa ? get_soa_strides_3d(nb_ypencil_pixels, local_yfx, Ny)
-                 : get_aos_strides_3d(nb_ypencil_pixels, local_yfx, Ny);
+          get_soa_strides_3d(nb_ypencil_pixels, local_yfx, Ny);
 
       CT * work_y_ptr{this->template get_work_buffer<CT>(1, ypencil_size)};
 
@@ -1274,8 +1137,7 @@ class FFTEngine : public FFTEngineBase {
         Index_t zpencil_size{nb_zpencil_pixels * nb_dof};
         auto [work_z_comp_factor, work_z_x_stride, work_z_y_dist,
               work_z_z_dist] =
-            is_soa ? get_soa_strides_3d(nb_zpencil_pixels, Fx, local_real[1])
-                   : get_aos_strides_3d(nb_zpencil_pixels, Fx, local_real[1]);
+            get_soa_strides_3d(nb_zpencil_pixels, Fx, local_real[1]);
         CT * work_z_ptr{this->template get_work_buffer<CT>(2, zpencil_size)};
 
         // Step 4a: Transpose X<->Y backward (gather X, scatter Y across P2)
@@ -1306,8 +1168,7 @@ class FFTEngine : public FFTEngineBase {
 
       // Input strides
       auto [in_comp_factor, in_x_stride, in_y_dist, in_z_dist] =
-          in_is_soa ? get_soa_strides_3d(nb_fourier_pixels, Fx, Ny)
-                    : get_aos_strides_3d(nb_fourier_pixels, Fx, Ny);
+          get_soa_strides_3d(nb_fourier_pixels, Fx, Ny);
 
       if (backend->supports_nd()) {
         // Fast path: single planned inverse transform over all three axes plus
@@ -1334,29 +1195,13 @@ class FFTEngine : public FFTEngineBase {
 
       // Step 1: c2c IFFT along Z for each component
       // For SoA: Batch all Fx*Ny transforms together with dist=1
-      // For AoS: Batch Fx transforms per Y row with dist=in_x_stride
-      if (in_is_soa) {
-        // SoA: consecutive XY elements are separated by 1
-        for (Index_t comp{0}; comp < nb_dof; ++comp) {
-          Index_t comp_offset{comp * in_comp_factor};
-          backend->c2c_backward(Nz, Fx * Ny, work_ptr + comp_offset,
-                                in_z_dist, Index_t{1},
-                                work_ptr + comp_offset,
-                                in_z_dist, Index_t{1});
-        }
-      } else {
-        // AoS: X elements are separated by in_x_stride (nb_dof)
-        // Batch Fx transforms per Y row
-        for (Index_t comp{0}; comp < nb_dof; ++comp) {
-          Index_t comp_offset{comp * in_comp_factor};
-          for (Index_t iy{0}; iy < Ny; ++iy) {
-            Index_t idx{comp_offset + iy * in_y_dist};
-            backend->c2c_backward(Nz, Fx, work_ptr + idx,
-                                  in_z_dist, in_x_stride,
-                                  work_ptr + idx,
-                                  in_z_dist, in_x_stride);
-          }
-        }
+      // SoA: consecutive XY elements are separated by 1
+      for (Index_t comp{0}; comp < nb_dof; ++comp) {
+        Index_t comp_offset{comp * in_comp_factor};
+        backend->c2c_backward(Nz, Fx * Ny, work_ptr + comp_offset,
+                              in_z_dist, Index_t{1},
+                              work_ptr + comp_offset,
+                              in_z_dist, Index_t{1});
       }
 
       // Step 2: c2c IFFT along Y for each component
@@ -1441,7 +1286,6 @@ extern template class FFTEngine<CUDASpace>;
 #if defined(MUGRID_ENABLE_HIP)
 extern template class FFTEngine<ROCmSpace>;
 #endif
-
 }  // namespace muGrid
 
 #endif  // SRC_LIBMUGRID_FFT_FFT_ENGINE_HH_

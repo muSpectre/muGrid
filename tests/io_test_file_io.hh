@@ -40,7 +40,7 @@
 
 #include "collection/field_collection_local.hh"
 #include "collection/field_collection_global.hh"
-#include "field/field_map_static.hh"
+#include "field_access.hh"
 
 #include "mpi/communicator.hh"
 
@@ -89,21 +89,15 @@ namespace muGrid {
 
     // A T4 test field
     muGrid::TypedField<Real> & t4_field;
-    muGrid::T4FieldMap<Real, Mapping::Mut, FileIOFixture::spatial_dimension,
-                       muGrid::IterUnit::SubPt>
-        t4_field_map;
+    muGrid::testGoodies::SubPtEntries<Real> t4_field_map;
 
     // A T2 test field
     muGrid::TypedField<Real> & t2_field;
-    muGrid::T2FieldMap<Real, Mapping::Mut, FileIOFixture::spatial_dimension,
-                       muGrid::IterUnit::SubPt>
-        t2_field_map;
+    muGrid::testGoodies::SubPtEntries<Real> t2_field_map;
 
     // A local T1 test field
     muGrid::TypedField<int> & t1_field;
-    muGrid::T1FieldMap<int, Mapping::Mut, FileIOFixture::spatial_dimension,
-                       muGrid::IterUnit::SubPt>
-        t1_field_map;
+    muGrid::testGoodies::SubPtEntries<int> t1_field_map;
 
     // Some global attributes
     std::string global_att_1_name{"att_1"};
@@ -147,15 +141,11 @@ namespace muGrid {
 
     // A T1 test field
     muGrid::TypedField<Real> & t1_f;
-    muGrid::T1FieldMap<Real, Mapping::Mut, FileIOFixture::spatial_dimension,
-                       muGrid::IterUnit::SubPt>
-        t1_f_map;
+    muGrid::testGoodies::SubPtEntries<Real> t1_f_map;
 
     // A T2 test field
     muGrid::TypedField<Real> & t2_f;
-    muGrid::T2FieldMap<Real, Mapping::Mut, FileIOFixture::spatial_dimension,
-                       muGrid::IterUnit::SubPt>
-        t2_f_map;
+    muGrid::testGoodies::SubPtEntries<Real> t2_f_map;
   };
 
   constexpr Dim_t FileIOFixture::spatial_dimension;

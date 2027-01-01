@@ -96,14 +96,11 @@ inline bool has_ghosts(const GlobalFieldCollection& coll) {
  * that together cover the interior (non-ghost) values of a field of `coll`
  * with `nb_components_per_pixel` degrees of freedom per pixel exactly once.
  *
- * The degrees of freedom of a pixel sit next to each other (array of
- * structures: value `c` of pixel `p` is at `p * nb_components_per_pixel + c`)
- * or each forms a block of its own (structure of arrays: at
- * `c * nb_buffer_pixels + p`); the pixels are ordered the same way in both.
- * With x as the fastest pixel index (`is_row`) a segment is the interior of
- * one grid row -- all its values in array-of-structures order, those of one
- * degree of freedom in structure-of-arrays order, which is walked block by
- * block. Otherwise a segment is what is contiguous of a single pixel.
+ * Each degree of freedom forms a block of its own (structure of arrays:
+ * value `c` of pixel `p` is at `c * nb_buffer_pixels + p`), which is walked
+ * block by block. With x as the fastest pixel index (`is_row`) a segment is
+ * the interior of one grid row of one degree of freedom. Otherwise a segment
+ * is a single value.
  */
 template <typename Run>
 void for_interior_segments(const GlobalFieldCollection& coll,
@@ -119,22 +116,6 @@ void for_interior_segments(const GlobalFieldCollection& coll,
         throw FieldError(std::string(name) +
                          " only supports 1D, 2D and 3D fields");
     }
-    // Scalar fields are the same in both orders
-    const auto order{coll.get_storage_order()};
-    const bool soa{nb_components_per_pixel > 1 &&
-                   order == StorageOrder::StructureOfArrays};
-    if (nb_components_per_pixel > 1 && !soa &&
-        order != StorageOrder::ArrayOfStructures) {
-        std::stringstream error{};
-        error << name
-              << ": interior (ghost-skipping) reductions over fields with "
-                 "more than one degree of freedom per pixel require "
-                 "array-of-structures or structure-of-arrays storage, but "
-                 "the field collection uses "
-              << order << " storage order";
-        throw FieldError(error.str());
-    }
-
     // Interior bounds; unused trailing dimensions degenerate to one pass
     Index_t start[3]{0, 0, 0};
     Index_t end[3]{1, 1, 1};
@@ -145,32 +126,27 @@ void for_interior_segments(const GlobalFieldCollection& coll,
         stride[d] = strides[d];
     }
 
-    const Index_t nb_blocks{soa ? nb_components_per_pixel : Index_t{1}};
-    const Index_t block_stride{soa ? coll.get_nb_buffer_pixels()
-                                   : Index_t{0}};
-    // Buffer values per pixel within a block, and between two pixels
-    const Index_t per_pixel{soa ? Index_t{1} : nb_components_per_pixel};
+    // Structure of arrays: one block of all buffer pixels per component
+    const Index_t block_stride{coll.get_nb_buffer_pixels()};
     const bool is_row{stride[0] == 1};
-    const Index_t row_len{(end[0] - start[0]) * per_pixel};
+    const Index_t row_len{end[0] - start[0]};
 
-    for (Index_t block = 0; block < nb_blocks; ++block) {
+    for (Index_t block = 0; block < nb_components_per_pixel; ++block) {
         const Index_t base{block * block_stride};
         for (Index_t iz = start[2]; iz < end[2]; ++iz) {
             for (Index_t iy = start[1]; iy < end[1]; ++iy) {
                 if (is_row) {
                     if (row_len > 0) {
-                        run(base + (start[0] + iy * stride[1] +
-                                    iz * stride[2]) *
-                                       per_pixel,
+                        run(base + start[0] + iy * stride[1] +
+                                iz * stride[2],
                             row_len, true);
                     }
                     continue;
                 }
                 for (Index_t ix = start[0]; ix < end[0]; ++ix) {
-                    run(base + (ix * stride[0] + iy * stride[1] +
-                                iz * stride[2]) *
-                                   per_pixel,
-                        per_pixel, false);
+                    run(base + ix * stride[0] + iy * stride[1] +
+                            iz * stride[2],
+                        1, false);
                 }
             }
         }
@@ -446,17 +422,12 @@ void scal_field_host(const TypedField<TA, HostSpace>& alpha,
         for (Index_t i{0}; i < npix * ncomp; ++i) {
             xd[i] *= ad[i];
         }
-    } else if (x.get_storage_order() == StorageOrder::StructureOfArrays) {
+    } else {
+        // One block of npix values per component
         for (Index_t c{0}; c < ncomp; ++c) {
             TX* xc = xd + c * npix;
             for (Index_t i{0}; i < npix; ++i) {
                 xc[i] *= ad[i];
-            }
-        }
-    } else {
-        for (Index_t i{0}; i < npix; ++i) {
-            for (Index_t c{0}; c < ncomp; ++c) {
-                xd[i * ncomp + c] *= ad[i];
             }
         }
     }
@@ -662,27 +633,17 @@ void scal<HostSpace>(const TypedField<Real32, HostSpace>& alpha,
 
 namespace internal {
 
-// out = a x b for the npix three-vectors held by the buffers. `soa` selects
-// the storage order: SoA keeps each component in a contiguous block of npix
-// values, AoS interleaves the three components of a pixel.
+// out = a x b for the npix three-vectors held by the buffers, each component
+// in a contiguous block of npix values
 template <typename T>
-void cross_buffers(const T* a, const T* b, T* out, Index_t npix, bool soa) {
-    if (soa) {
-        const T* a0 = a; const T* a1 = a + npix; const T* a2 = a + 2 * npix;
-        const T* b0 = b; const T* b1 = b + npix; const T* b2 = b + 2 * npix;
-        T* o0 = out; T* o1 = out + npix; T* o2 = out + 2 * npix;
-        for (Index_t i{0}; i < npix; ++i) {
-            o0[i] = a1[i] * b2[i] - a2[i] * b1[i];
-            o1[i] = a2[i] * b0[i] - a0[i] * b2[i];
-            o2[i] = a0[i] * b1[i] - a1[i] * b0[i];
-        }
-    } else {
-        for (Index_t i{0}; i < npix; ++i) {
-            const T* A = a + 3 * i; const T* B = b + 3 * i; T* O = out + 3 * i;
-            O[0] = A[1] * B[2] - A[2] * B[1];
-            O[1] = A[2] * B[0] - A[0] * B[2];
-            O[2] = A[0] * B[1] - A[1] * B[0];
-        }
+void cross_buffers(const T* a, const T* b, T* out, Index_t npix) {
+    const T* a0 = a; const T* a1 = a + npix; const T* a2 = a + 2 * npix;
+    const T* b0 = b; const T* b1 = b + npix; const T* b2 = b + 2 * npix;
+    T* o0 = out; T* o1 = out + npix; T* o2 = out + 2 * npix;
+    for (Index_t i{0}; i < npix; ++i) {
+        o0[i] = a1[i] * b2[i] - a2[i] * b1[i];
+        o1[i] = a2[i] * b0[i] - a0[i] * b2[i];
+        o2[i] = a0[i] * b1[i] - a1[i] * b0[i];
     }
 }
 
@@ -692,7 +653,7 @@ void cross_buffers(const T* a, const T* b, T* out, Index_t npix, bool soa) {
 // accuracy for single-precision fields.
 template <typename RT, typename CT>
 void leray_buffers(const RT* k, const RT* invk, const CT* N,
-                   CT* out, Index_t npix, bool soa) {
+                   CT* out, Index_t npix) {
     using Acc = std::complex<double>;
     auto project = [](const RT* K, const RT* IK, const CT* const NN[3],
                       CT* const O[3]) {
@@ -703,20 +664,12 @@ void leray_buffers(const RT* k, const RT* invk, const CT* N,
             O[c][0] = CT(Acc(O[c][0]) - static_cast<double>(K[c]) * s);
         }
     };
-    if (soa) {
-        for (Index_t i{0}; i < npix; ++i) {
-            const RT K[3]{k[i], k[npix + i], k[2 * npix + i]};
-            const RT IK[3]{invk[i], invk[npix + i], invk[2 * npix + i]};
-            const CT* const NN[3]{N + i, N + npix + i, N + 2 * npix + i};
-            CT* const O[3]{out + i, out + npix + i, out + 2 * npix + i};
-            project(K, IK, NN, O);
-        }
-    } else {
-        for (Index_t i{0}; i < npix; ++i) {
-            const CT* const NN[3]{N + 3 * i, N + 3 * i + 1, N + 3 * i + 2};
-            CT* const O[3]{out + 3 * i, out + 3 * i + 1, out + 3 * i + 2};
-            project(k + 3 * i, invk + 3 * i, NN, O);
-        }
+    for (Index_t i{0}; i < npix; ++i) {
+        const RT K[3]{k[i], k[npix + i], k[2 * npix + i]};
+        const RT IK[3]{invk[i], invk[npix + i], invk[2 * npix + i]};
+        const CT* const NN[3]{N + i, N + npix + i, N + 2 * npix + i};
+        CT* const O[3]{out + i, out + npix + i, out + 2 * npix + i};
+        project(K, IK, NN, O);
     }
 }
 
@@ -742,10 +695,8 @@ static void cross_host(const TypedField<T, HostSpace>& a,
         throw FieldError(
             "cross: output must be a field distinct from both inputs");
     }
-    const bool soa =
-        (out.get_storage_order() == StorageOrder::StructureOfArrays);
     internal::cross_buffers<T>(a.view().data(), b.view().data(),
-                               out.view().data(), npix, soa);
+                               out.view().data(), npix);
 }
 
 template <>
@@ -785,12 +736,9 @@ void leray_project<HostSpace>(const TypedField<Real, HostSpace>& k,
     internal::check_three_vector("leray_project", invk, out);
     internal::check_three_vector("leray_project", N, out);
     internal::check_three_vector("leray_project", out, out);
-    // k, invk, N and out share a collection, hence a storage order.
     const Index_t npix = out.get_nb_entries();
-    const bool soa =
-        (out.get_storage_order() == StorageOrder::StructureOfArrays);
     internal::leray_buffers(k.view().data(), invk.view().data(),
-                            N.view().data(), out.view().data(), npix, soa);
+                            N.view().data(), out.view().data(), npix);
 }
 
 template <>
@@ -803,10 +751,8 @@ void leray_project<HostSpace>(const TypedField<Real32, HostSpace>& k,
     internal::check_three_vector("leray_project", N, out);
     internal::check_three_vector("leray_project", out, out);
     const Index_t npix = out.get_nb_entries();
-    const bool soa =
-        (out.get_storage_order() == StorageOrder::StructureOfArrays);
     internal::leray_buffers(k.view().data(), invk.view().data(),
-                            N.view().data(), out.view().data(), npix, soa);
+                            N.view().data(), out.view().data(), npix);
 }
 
 /* ---------------------------------------------------------------------- */

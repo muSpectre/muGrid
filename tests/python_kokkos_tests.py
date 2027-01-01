@@ -32,9 +32,6 @@ subprocess_ok = pytest.mark.skipif(
     reason="a child process would join the MPI launcher's job",
 )
 
-AoS = muGrid.StorageOrder.ArrayOfStructures
-SoA = muGrid.StorageOrder.StructureOfArrays
-
 
 def _decomposition(comm, nb_grid_pts):
     dim = len(nb_grid_pts)
@@ -92,16 +89,12 @@ def test_laplace_gives_what_the_operator_gives(comm, nb_grid_pts, dtype):
 
 @with_kokkos
 @pytest.mark.parametrize("nb_grid_pts", [(9,), (7, 5), (6, 5, 4)])
-@pytest.mark.parametrize("dof_order", [AoS, SoA])
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
-def test_vecdot_gives_what_the_reduction_gives(nb_grid_pts, dof_order,
-                                               dtype):
-    """Over the interior only, all components and sub-points, in both host
-    layouts"""
+def test_vecdot_gives_what_the_reduction_gives(nb_grid_pts, dtype):
+    """Over the interior only, all components and sub-points"""
     dim = len(nb_grid_pts)
     collection = muGrid.GlobalFieldCollection(
-        list(nb_grid_pts), [], [], AoS, {"quad": 2}, dof_order, [1] * dim,
-        [2] * dim)
+        list(nb_grid_pts), [], [], {"quad": 2}, [1] * dim, [2] * dim)
     register = (collection._cpp.register_real_field if dtype == np.float64
                 else collection._cpp.register_real32_field)
     a = muGrid.wrap_field(register("a", 3, "quad"))
@@ -176,7 +169,7 @@ def test_kernels_check_their_fields(comm):
         muGrid.kokkos.laplace(no_ghosts.real_field("a"),
                               no_ghosts.real_field("b"))
     last_axis_fastest = muGrid.GlobalFieldCollection(
-        [6, 4], [], [], SoA, {}, AoS, [1, 1], [1, 1])
+        [6, 4], [8, 6], [-1, -1], [6, 1], {}, [1, 1], [1, 1])
     with pytest.raises(RuntimeError, match="first axis fastest"):
         muGrid.kokkos.laplace(last_axis_fastest.real_field("a"),
                               last_axis_fastest.real_field("b"))

@@ -13,9 +13,8 @@ These tests verify that linalg operations (norm_sq, vecdot, axpy_norm_sq)
 correctly exclude ghost regions from their computations. This is essential
 for MPI-parallel computations where ghost values are duplicated.
 
-The tests specifically cover the SoA (Structure of Arrays) memory layout
-used on GPUs, which requires different memory access patterns than the
-AoS (Array of Structures) layout used on CPUs.
+Fields are structures of arrays in every memory space, so the same tests
+cover host and device.
 
 Copyright © 2025 Lars Pastewka
 
@@ -64,8 +63,7 @@ GPU_AVAILABLE = muGrid.has_gpu
 class TestLinalgGhostExclusion:
     """Test that linalg operations correctly exclude ghost regions.
 
-    These tests run on both CPU and GPU to verify consistent behavior
-    across different memory layouts (AoS for CPU, SoA for GPU).
+    These tests run on both CPU and GPU to verify consistent behavior.
     """
 
     def test_norm_sq_excludes_ghosts(self, device):
@@ -549,8 +547,7 @@ class TestAsymmetricGhosts:
 class TestDeepCopy:
     """Test deep_copy between CPU and GPU fields.
 
-    deep_copy performs automatic layout conversion between AoS (CPU) and SoA
-    (GPU) formats, so logical field values are preserved across the copy.
+    Logical field values are preserved across the copy.
     """
 
     def setup_method(self, method):

@@ -32,8 +32,7 @@ data structure is instantiated and tested with.
 - `muGrid::DynGridIndex` (alias `GridShape`) — integer coordinates with a
   dimension chosen at run time (up to 4), used where templating on the
   dimension is impossible, e.g. in the Python bindings.
-- `muGrid::IterUnit` and `muGrid::StorageOrder` — enumerations controlling
-  iteration units and in-memory storage order.
+- `muGrid::IterUnit` — enumeration of the iteration units.
 
 ## The field abstraction
 
@@ -53,16 +52,13 @@ $255 \times 255 \times 255$ voxels: the solver treats it as a vector of length
 $3^2 \cdot 255^3$, the FFT sees a four-dimensional array of shape
 $255 \times 255 \times 255 \times 3^2$, and the constitutive laws see a
 sequence of second-rank tensors (shape $255^3 \times 3 \times 3$). To reconcile
-these interpretations without copying data, µGrid splits a field into three
-parts:
+these interpretations without copying data, µGrid splits a field into two
+parts and hands out its memory with shapes and strides:
 
 - **Storage — the field.** Owns the memory. It knows the scalar type, the
   number of pixels/voxels, the number of sub-points per pixel and the number of
   scalar components per sub-point (e.g. 9 for an asymmetric second-rank tensor
   in 3D).
-- **Representation — the field map.** Defines how to interpret per-pixel data
-  (vector, matrix, …), which mathematical operations are available, and allows
-  iterating pixel by pixel or sub-point by sub-point.
 - **Access / management — the field collection.** Maps a pixel/voxel coordinate
   or index to the position of the associated data. Because this mapping is
   identical for every field on the same domain, it is held once by the
@@ -108,7 +104,7 @@ their component shape.
 Fields have protected constructors: they are created only through a
 collection's `register_*` methods, which return a reference while the
 collection keeps the field in a `std::unique_ptr`. Fields therefore cannot be
-copied or freed while field maps refer to them.
+copied or freed behind the back of the collection.
 
 - `muGrid::Field` — abstract base for all fields (name, shape, sub-points,
   storage order, device).
@@ -120,42 +116,21 @@ copied or freed while field maps refer to them.
 - `muGrid::StateField` / `muGrid::TypedStateField<T>` — a current value plus a
   fixed number of old values (see [State fields](#state-fields)).
 
-Host fields expose their memory as Eigen maps (`eigen_vec()`, `eigen_mat()`,
-`eigen_sub_pt()`, `eigen_pixel()`), which is convenient for solver-level
-vector operations.
-
-## Field maps
-
-Field maps are light-weight handles (cheap to create and destroy) that are
-iterable and give per-pixel or per-sub-point access to a field's data. The map
-type defines what dereferencing an iterator or `operator[]` returns.
-
-Statically sized maps (`field_map_static.hh`) know the iterate size at compile
-time, so their iterates are fixed-size Eigen objects and linear algebra on them
-is vectorised:
-
-- `muGrid::ScalarFieldMap<T, Mutability, IterUnit>`
-- `muGrid::ArrayFieldMap<T, Mutability, NbRow, NbCol, IterUnit>` and
-  `muGrid::MatrixFieldMap<T, Mutability, NbRow, NbCol, IterUnit>`
-- `muGrid::T1FieldMap`, `T2FieldMap`, `T4FieldMap` — first-, second- and
-  fourth-rank tensor maps of a given spatial dimension.
-
-`Mutability` is `muGrid::Mapping::Const` or `muGrid::Mapping::Mut`; `IterUnit`
-is `IterUnit::Pixel` or `IterUnit::SubPt`. The dynamically sized
-`muGrid::FieldMap<T, Mutability>` supports the same operations with run-time
-iterate size; linear algebra on its iterates cannot be specialised for a fixed
-size and is therefore slower.
+Fields are stored as a structure of arrays in every memory space: each entry
+(one component on one sub-point) is a block of all buffer pixels, the blocks
+follow each other with the sub-points fastest and the component indices after
+them (last index fastest), and the pixels of a block are ordered with their
+first index fastest. `Field::get_strides(IterUnit)` gives the strides of the
+(components, sub-point, pixels) axes, and the value of flattened component
+`c` on sub-point `s` of buffer pixel `p` is
 
 ```cpp
-#include "field_map_static.hh"
-
-muGrid::MatrixFieldMap<muGrid::Real, muGrid::Mapping::Mut, 2, 2,
-                       muGrid::IterUnit::Pixel>
-    strain_map{strain};
-for (auto && tensor : strain_map) {
-    // `tensor` is an Eigen 2x2 map referencing this pixel's data
-}
+field.data()[(c * field.get_nb_sub_pts() + s) *
+                 field.get_collection().get_nb_buffer_pixels() + p]
 ```
+
+Host fields expose their whole buffer as a flat Eigen vector (`eigen_vec()`),
+which is convenient for solver-level vector operations.
 
 ## State fields
 
@@ -163,18 +138,9 @@ Internal variables of inelastic materials (damage, plastic strain, …) need a
 current value plus one or more old values. A **state field** holds this history
 in one object: `current()` gives read/write access to the current value and
 `old(n)` read-only access to the value $n$ steps ago; `cycle()` advances the
-history. **State field maps** (`MatrixStateFieldMap`, `T2StateFieldMap`, …)
-iterate over current and old values together. State fields are created with
+history. State fields are created with
 `register_state_field<T>(prefix, nb_memory, nb_components)` or the typed
 `register_real_state_field` etc.
-
-## Mapped fields
-
-When a field is used by a single owner (e.g. a material's internal variable),
-a **mapped field** bundles the field and its map into one object
-(`MappedScalarField`, `MappedMatrixField`, `MappedT2Field`, `MappedT4Field`, …,
-and `MappedStateField` variants), removing the bookkeeping of keeping the two
-in sync.
 
 ## Domain decomposition and ghosts
 

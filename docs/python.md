@@ -37,7 +37,7 @@ raises if it is missing.
 muGrid.GlobalFieldCollection(nb_grid_pts, nb_sub_pts=None,
                              nb_ghosts_left=None, nb_ghosts_right=None,
                              device=None, ghosts=None,
-                             nb_subdomain_grid_pts=None, storage_order=None)
+                             nb_subdomain_grid_pts=None)
 ```
 
 All arguments after `nb_grid_pts` are keyword arguments.
@@ -51,7 +51,6 @@ All arguments after `nb_grid_pts` are keyword arguments.
 | `ghosts` | Ghost specification, mutually exclusive with `nb_ghosts_left`/`nb_ghosts_right` (see [Ghost specification](#ghost-specification)). |
 | `device` | Device string or `Device` (see [Device selection](#device-selection)). Default `"cpu"`. |
 | `nb_subdomain_grid_pts` | Local subdomain size, if the collection holds only part of the grid. |
-| `storage_order` | A `StorageOrder`; default is the memory space's native order. |
 
 ```python
 fc = muGrid.GlobalFieldCollection([64, 64])
@@ -140,18 +139,17 @@ $(n_1, \dots, n_d)$:
 The SubPt views always carry the sub-point axis, even for $S = 1$. The Pixel
 views fold the sub-points into the last component axis; a scalar field with
 $S = 1$ has no leading axis in `p`/`pg`. For example, a 3×3 tensor on two
-quadrature points of an 11×12 grid has `s.shape == (3, 3, 2, 11, 12)` and
-`p.shape == (3, 6, 11, 12)`. For fields without ghosts, `s`/`sg` (and `p`/`pg`)
+quadrature points of an 11×12 grid has `s.shape == (3, 3, 2, 11, 12)`, and a
+scalar on the same points `s.shape == (1, 2, 11, 12)` and
+`p.shape == (2, 11, 12)`. For fields without ghosts, `s`/`sg` (and `p`/`pg`)
 have the same shape.
 
-The order of the folded Pixel axis depends on the storage order: component
-fastest in array-of-structures storage (the host default), sub-point fastest in
-structure-of-arrays storage (the device default). Each is a zero-copy view only
-in its own storage order, so when the two orders disagree — more than one
-sub-point *and* a last component axis longer than one — `p`/`pg` raise
-`ValueError` on structure-of-arrays storage. Use `s`/`sg` for such fields; they
-index components and sub-points separately and are identical in both storage
-orders.
+The folded Pixel axis runs sub-point fastest: entry $j = c\,S + s$ for the
+last component index $c$ and sub-point $s$. Host fields used to be stored as
+arrays of structures, in which this axis ran component fastest, so for fields
+with more than one sub-point *and* a last component axis longer than one the
+same index would now name another entry. `p`/`pg` raise `ValueError` for such
+fields; use `s`/`sg`, which index components and sub-points separately.
 
 Field quantities come first in the index order, so NumPy broadcasting over the
 spatial axes makes per-pixel operations natural:
@@ -224,31 +222,32 @@ ghost layers of any width: when a layer is wider than a neighbouring rank's
 interior (or a rank owns no grid points), data is relayed through intermediate
 ranks, so the ghost width can be chosen from the stencil alone.
 
-### Host memory layout
+### Memory layout
+
+Fields are stored as a structure of arrays, on the CPU and on a GPU: each
+entry of a field (one component on one sub-point) is a block of all pixels of
+its own. The blocks follow each other with the sub-points fastest and the
+component indices after them, the last component index fastest. Within a
+block the pixels are ordered with their first index fastest.
+
+The array views of a field (`.s`, `.p`, `.sg`, `.pg`) index (components,
+sub-point, pixels) whatever the layout; the layout is in their strides. The
+views are therefore not contiguous NumPy arrays: each block is
+Fortran-contiguous, the whole array is neither C- nor Fortran-contiguous.
+Code that needs one flat view of a field can reverse the pixel axes:
 
 ```python
-muGrid.CartesianDecomposition(..., storage_order="soa")
-muGrid.FFTEngine(..., storage_order="soa")
+a = field.s
+flat = a.transpose((0, 1) + tuple(range(a.ndim - 1, 1, -1))).reshape(-1)
+assert np.shares_memory(flat, a)
 ```
 
-On the CPU the components of a pixel sit next to each other in memory by
-default (array of structures, `"aos"`); with `storage_order="soa"` each
-component forms a block of its own (structure of arrays), the order device
-memory always has. The pixels are ordered the same way in both, first axis
-fastest. The array views of a field (`.s`, `.p`, `.sg`, `.pg`) have the same
-shape and content either way, and every operator, the FFT engine, the halo
-exchange, the `linalg` reductions and NetCDF files give the same results;
-which layout is faster depends on the kernel, the compiler flags and the CPU
-(see `examples/benchmark_host_layout.py`). `field.storage_order` and
-`collection.storage_order` report the layout.
+Host fields were arrays of structures (components of a pixel next to each
+other) up to version 1.7. Results, array shapes and NetCDF files are the
+same; what changed is the memory behind the views, the order of the folded
+`p` axis (see above) and how several component indices are flattened in the
+buffer.
 
-The layouts differ in how several component indices are flattened: a field
-with components `(a, b)` keeps `a` fastest in array-of-structures order and
-`b` fastest in structure-of-arrays order. Register such a field with its
-component shape, not with `a * b` flat components, and the views agree.
-For the same reason `GridTransfer` refuses a coarse and a fine tensor field
-in different layouts; the multigrid preconditioners lay out their coarse
-levels as the fine one.
 ### Kokkos
 
 ```python
@@ -1039,14 +1038,6 @@ allocator serves device memory; see [GPU](gpu.md#device-memory-allocation).
 
 Iteration unit: `Pixel` (iterate over pixels) or `SubPt` (iterate over
 sub-points).
-
-### StorageOrder
-
-| Value | Description |
-|-------|-------------|
-| `ArrayOfStructures` | Components of a pixel consecutive in memory (host default). |
-| `StructureOfArrays` | Pixels of a component consecutive in memory (device default). |
-| `Automatic` | Inherit the storage order from the field collection. |
 
 ### FEMElement
 

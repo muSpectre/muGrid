@@ -58,7 +58,6 @@ using muGrid::Index_t;
 using muGrid::Int;
 using muGrid::LocalFieldCollection;
 using muGrid::Real;
-using muGrid::StorageOrder;
 using muGrid::Uint;
 using pybind11::literals::operator""_a;
 
@@ -523,12 +522,6 @@ void add_field_collection(py::module & mod) {
         .def("set_nb_sub_pts", &FieldCollection::set_nb_sub_pts, "tag"_a,
              "nb_sub_pts"_a)
         .def_property_readonly("domain", &FieldCollection::get_domain)
-        .def_property_readonly(
-            "storage_order", &FieldCollection::get_storage_order,
-            "Where the components of a pixel sit in the memory of the "
-            "fields: next to each other (ArrayOfStructures) or each "
-            "component as a block of its own (StructureOfArrays, always so "
-            "on a device).")
         .def_property_readonly("is_initialised",
                                &FieldCollection::is_initialised)
         .def("get_field",
@@ -622,10 +615,6 @@ void add_global_field_collection(py::module & mod) {
             global grid
         sub_pts : dict, optional
             Mapping of sub-point names to counts (e.g., {"quad": 4})
-        storage_order : StorageOrder, optional
-            Memory layout for field data (default: ArrayOfStructures);
-            ignored for device collections, which always use
-            StructureOfArrays
         nb_ghosts_left : tuple of int, optional
             Ghost layers on low-index side of each dimension
         nb_ghosts_right : tuple of int, optional
@@ -643,12 +632,10 @@ void add_global_field_collection(py::module & mod) {
         // Following Python's "initialization is instantiation" idiom
         .def(py::init<const DynGridIndex &, const DynGridIndex &,
                       const DynGridIndex &, const FieldCollection::SubPtMap_t &,
-                      StorageOrder, const DynGridIndex &, const DynGridIndex &,
-                      Device>(),
+                      const DynGridIndex &, const DynGridIndex &, Device>(),
              "nb_domain_grid_pts"_a, "nb_subdomain_grid_pts"_a = DynGridIndex{},
              "subdomain_locations"_a = DynGridIndex{},
              "sub_pts"_a = FieldCollection::SubPtMap_t{},
-             "storage_order"_a = StorageOrder::ArrayOfStructures,
              "nb_ghosts_left"_a = DynGridIndex{},
              "nb_ghosts_right"_a = DynGridIndex{},
              "device"_a = Device::cpu())
@@ -656,23 +643,9 @@ void add_global_field_collection(py::module & mod) {
         .def(
             py::init<const DynGridIndex &, const DynGridIndex &, const DynGridIndex &,
                      const DynGridIndex &, const FieldCollection::SubPtMap_t &,
-                     StorageOrder, const DynGridIndex &, const DynGridIndex &,
-                     Device>(),
+                     const DynGridIndex &, const DynGridIndex &, Device>(),
             "nb_domain_grid_pts"_a, "nb_subdomain_grid_pts"_a,
             "subdomain_locations"_a, "pixels_strides"_a, "sub_pts"_a,
-            "storage_order"_a = StorageOrder::ArrayOfStructures,
-            "nb_ghosts_left"_a = DynGridIndex{},
-            "nb_ghosts_right"_a = DynGridIndex{},
-            "device"_a = Device::cpu())
-        // Constructor with explicit pixel storage order
-        .def(
-            py::init<const DynGridIndex &, const DynGridIndex &, const DynGridIndex &,
-                     StorageOrder, const FieldCollection::SubPtMap_t &,
-                     StorageOrder, const DynGridIndex &, const DynGridIndex &,
-                     Device>(),
-            "nb_domain_grid_pts"_a, "nb_subdomain_grid_pts"_a,
-            "subdomain_locations"_a, "pixels_storage_order"_a, "sub_pts"_a,
-            "storage_order"_a = StorageOrder::ArrayOfStructures,
             "nb_ghosts_left"_a = DynGridIndex{},
             "nb_ghosts_right"_a = DynGridIndex{},
             "device"_a = Device::cpu())

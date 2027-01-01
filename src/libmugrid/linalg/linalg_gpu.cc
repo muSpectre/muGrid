@@ -1308,8 +1308,8 @@ void cross_device(const TypedField<T, DeviceSpace>& a,
             "cross: output must be a field distinct from both inputs");
     }
     using DS = DeviceScalar<T>;
-    const bool soa =
-        (out.get_storage_order() == StorageOrder::StructureOfArrays);
+    // Every space stores fields as a structure of arrays
+    const bool soa = true;
     const int num_blocks =
         (npix + gpu_kernels::BLOCK_SIZE - 1) / gpu_kernels::BLOCK_SIZE;
     GPU_LAUNCH_KERNEL(gpu_kernels::cross_kernel<DS>, num_blocks,
@@ -1568,8 +1568,8 @@ void scal_complex_field_device(const TypedField<RT, DeviceSpace>& alpha,
         // would be an invalid configuration
         return;
     }
-    const bool soa =
-        (x.get_storage_order() == StorageOrder::StructureOfArrays);
+    // Every space stores fields as a structure of arrays
+    const bool soa = true;
     const bool alpha_per_comp = (alpha.get_nb_components() == ncomp &&
                                  ncomp != 1);
     const int num_blocks = (n2 + gpu_kernels::BLOCK_SIZE - 1) /
@@ -1594,8 +1594,8 @@ void scal_real_field_device(const TypedField<RT, DeviceSpace>& alpha,
     if (n <= 0) {
         return;
     }
-    const bool soa =
-        (x.get_storage_order() == StorageOrder::StructureOfArrays);
+    // Every space stores fields as a structure of arrays
+    const bool soa = true;
     const bool alpha_per_comp = (alpha.get_nb_components() == ncomp &&
                                  ncomp != 1);
     const int num_blocks = (n + gpu_kernels::BLOCK_SIZE - 1) /
@@ -1654,8 +1654,8 @@ void leray_project_device(const TypedField<RT, DeviceSpace>& k,
         // would be an invalid configuration
         return;
     }
-    const bool soa =
-        (out.get_storage_order() == StorageOrder::StructureOfArrays);
+    // Every space stores fields as a structure of arrays
+    const bool soa = true;
     const int num_blocks =
         (npix + gpu_kernels::BLOCK_SIZE - 1) / gpu_kernels::BLOCK_SIZE;
     auto kern = gpu_kernels::leray_kernel<RT>;

@@ -32,13 +32,6 @@ python3 examples/benchmark_homogenization.py --render-only \
 python3 examples/benchmark_homogenization_preconditioner.py --render-only \
     --doc-out docs/benchmark_homogenization_preconditioner.md
 
-# Host memory layout — AoS vs SoA on the CPU. Tolerant: there is no page until
-# job_host_layout_*.sh has appended `host_layout` rows to the DB. (Add the page
-# to the navigation in mkdocs.yml when it is first generated.)
-python3 examples/benchmark_host_layout.py --render-only \
-    --doc-out docs/benchmark_host_layout.md \
-    || echo "  (no host_layout rows in the DB yet — no docs/benchmark_host_layout.md)"
-
 echo
 echo "Done. Pages regenerated:"
 echo "  docs/benchmark.md"

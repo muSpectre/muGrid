@@ -46,7 +46,6 @@
 
 #include "collection/field_collection.hh"
 #include "core/types.hh"
-#include "field/field_map_static.hh"
 #include "io/file_io_base.hh"
 #include "mpi/communicator.hh"
 
@@ -931,7 +930,7 @@ namespace muGrid {
 
     //! The field that the actual NetCDF read/write calls operate on. For
     //! host-resident fields this is simply `get_field()`. For device-resident
-    //! (GPU) fields it is a lazily-created host-resident (AoS) staging mirror
+    //! (GPU) fields it is a lazily-created host-resident staging mirror
     //! with identical topology, so that the host-based NetCDF code path can be
     //! reused unchanged. Buffer pointer, index map and strides must all be
     //! taken from this field.

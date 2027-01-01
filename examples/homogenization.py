@@ -342,16 +342,6 @@ parser.add_argument(
 )
 
 parser.add_argument(
-    "--host-layout",
-    choices=["aos", "soa"],
-    default="aos",
-    help="Where the components of a pixel sit in host (CPU) memory: 'aos' "
-    "(next to each other) or 'soa' (each component as a block of its own, "
-    "the order device memory always has). Changes no result, only the memory "
-    "the kernels walk through (default: aos)",
-)
-
-parser.add_argument(
     "--element",
     choices=["p1", "q1"],
     default="q1",
@@ -549,7 +539,6 @@ if use_fft_decomposition:
         nb_ghosts_right=(1,) * dim,
         nb_sub_pts={"quad": nb_quad},
         device=device,
-        storage_order=args.host_layout,
     )
     fc = decomposition.real_space_collection
 else:
@@ -561,7 +550,6 @@ else:
         nb_ghosts_right=(1,) * dim,
         nb_sub_pts={"quad": nb_quad},  # Use actual quad count from operator
         device=device,
-        storage_order=args.host_layout,
     )
     fc = decomposition
 
@@ -1541,10 +1529,9 @@ if args.json or args.json_out:
             "kernel": args.kernel,
             "preconditioner": args.preconditioner,
             "precision": args.precision,
-            # As the fields are laid out, not as asked for
-            "host_layout": (
-                "soa" if u_field._cpp.storage_order
-                == muGrid.StorageOrder.StructureOfArrays else "aos"),
+            # Structure of arrays since host fields have one layout; rows
+            # measured before that have "aos" or nothing here
+            "host_layout": "soa",
             "preconditioner_precision": np.dtype(prec_dtype).name,
             "scale_file": args.scale_file,
             # How the domain was actually split, not how it was asked for: the

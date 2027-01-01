@@ -35,9 +35,7 @@ set(MUGRID_SOURCES
     # field/
     field/field.cc
     field/field_typed.cc
-    field/field_map.cc
     field/state_field.cc
-    field/state_field_map.cc
     # collection/
     collection/field_collection.cc
     collection/field_collection_global.cc

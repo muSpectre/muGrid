@@ -32,19 +32,17 @@
 namespace muGrid {
     CartesianDecomposition::CartesianDecomposition(
         const Communicator & comm, Dim_t spatial_dimension,
-        const SubPtMap_t & nb_sub_pts, Device device,
-        StorageOrder storage_order)
+        const SubPtMap_t & nb_sub_pts, Device device)
         : Parent_t{}, comm{comm},
-          collection(spatial_dimension, nb_sub_pts, storage_order, device) {}
+          collection(spatial_dimension, nb_sub_pts, device) {}
 
     CartesianDecomposition::CartesianDecomposition(
         const Communicator & comm, const DynGridIndex & nb_domain_grid_pts,
         const DynGridIndex & nb_subdivisions, const DynGridIndex & nb_ghosts_left,
         const DynGridIndex & nb_ghosts_right, const SubPtMap_t & nb_sub_pts,
-        Device device, StorageOrder storage_order)
+        Device device)
         : Parent_t{}, comm{comm},
-          collection(nb_domain_grid_pts.size(), nb_sub_pts, storage_order,
-                     device) {
+          collection(nb_domain_grid_pts.size(), nb_sub_pts, device) {
         this->initialise(nb_domain_grid_pts, nb_subdivisions, nb_ghosts_left,
                          nb_ghosts_right);
     }
@@ -99,8 +97,7 @@ namespace muGrid {
         if (subdomain_strides.get_dim() == 0) {
             this->collection.initialise(
                 nb_domain_grid_pts, nb_subdomain_grid_pts, subdomain_locations,
-                StorageOrder::ArrayOfStructures, nb_ghosts_left,
-                nb_ghosts_right);
+                nb_ghosts_left, nb_ghosts_right);
         } else {
             this->check_dimension(subdomain_strides, "subdomain_strides");
             this->collection.initialise(
@@ -304,8 +301,8 @@ namespace muGrid {
         // first axis fastest, each slower axis stepping over at least a whole
         // row of the previous one. check_ghost_layout refuses anything else
         // (e.g. a collection with row-major pixel storage) instead of
-        // exchanging the wrong slices. The dof layout (AoS or SoA) is handled
-        // through the SubPt strides.
+        // exchanging the wrong slices. The dof layout is taken from the SubPt
+        // strides.
 
         // For each direction...
         for (Dim_t direction{0}; direction < nb_directions; ++direction) {
@@ -326,19 +323,14 @@ namespace muGrid {
             // pitch block_stride.
             auto block_len{strides[strides.size() - spatial_dims + direction]};
 
-            // Detect SoA (Structure of Arrays) layout vs AoS (Array of
-            // Structures). In SoA, spatial indices are fastest (stride = 1),
-            // components are slowest. In AoS, components are fastest
-            // (stride = 1), spatial indices are slower.
-            auto first_spatial_stride{strides[strides.size() - spatial_dims]};
-            bool is_soa{strides[0] > first_spatial_stride};
-
+            // Fields are structures of arrays: spatial indices are fastest,
+            // components and sub-points slowest.
+            //
             // Block stride: for non-last directions, use the next spatial
-            // stride. For the last direction:
-            // - AoS: use nb_total_elements (one big block)
-            // - SoA: use the stride of the last non-spatial dimension (just
-            //   before the spatial dimensions). This ensures we get the right
-            //   number of blocks to cover all component/sub_pt combinations.
+            // stride. For the last direction, use the stride of the last
+            // non-spatial dimension (just before the spatial dimensions):
+            // that of one block of pixels. This ensures we get the right
+            // number of blocks to cover all component/sub_pt combinations.
             Index_t last_non_spatial_stride{
                 strides.size() > static_cast<size_t>(spatial_dims)
                     ? strides[strides.size() - spatial_dims - 1]
@@ -346,7 +338,7 @@ namespace muGrid {
             auto block_stride{
                 direction < spatial_dims - 1
                     ? strides[strides.size() - spatial_dims + direction + 1]
-                    : (is_soa ? last_non_spatial_stride : nb_total_elements)};
+                    : last_non_spatial_stride};
 
             // Number of blocks for single slice
             auto nb_blocks{nb_total_elements / block_stride};
@@ -508,21 +500,17 @@ namespace muGrid {
         }
 #endif
         // The slice layout along the last axis, as in communicate_ghosts:
-        // `nb_blocks` blocks `block_stride` apart (one for AoS, one per
-        // component for SoA), in each of which k consecutive slices are one
+        // `nb_blocks` blocks `block_stride` apart (one per component and
+        // sub-point), in each of which k consecutive slices are one
         // contiguous run of k * block_len elements -- so every message is a
         // contiguous run and goes to MPI without packing.
         const auto strides{field.get_strides(IterUnit::SubPt)};
         const auto nb_total{static_cast<Index_t>(field.get_buffer_size())};
         const auto block_len{strides[strides.size() - spatial_dims + last]};
-        const auto first_spatial_stride{strides[strides.size() - spatial_dims]};
-        const bool is_soa{strides[0] > first_spatial_stride};
-        const Index_t last_non_spatial_stride{
+        const Index_t block_stride{
             strides.size() > static_cast<size_t>(spatial_dims)
                 ? strides[strides.size() - spatial_dims - 1]
                 : nb_total};
-        const Index_t block_stride{is_soa ? last_non_spatial_stride
-                                          : nb_total};
         const Index_t nb_blocks{nb_total / block_stride};
 
         const auto n{this->get_nb_subdomain_grid_pts_without_ghosts()[last]};
@@ -703,19 +691,14 @@ namespace muGrid {
             // Calculate memory layout
             auto block_len{strides[strides.size() - spatial_dims + direction]};
 
-            // Detect SoA (Structure of Arrays) layout vs AoS (Array of
-            // Structures). In SoA, spatial indices are fastest (stride = 1),
-            // components are slowest. In AoS, components are fastest
-            // (stride = 1), spatial indices are slower.
-            auto first_spatial_stride{strides[strides.size() - spatial_dims]};
-            bool is_soa{strides[0] > first_spatial_stride};
-
+            // Fields are structures of arrays: spatial indices are fastest,
+            // components and sub-points slowest.
+            //
             // Block stride: for non-last directions, use the next spatial
-            // stride. For the last direction:
-            // - AoS: use nb_total_elements (one big block)
-            // - SoA: use the stride of the last non-spatial dimension (just
-            //   before the spatial dimensions). This ensures we get the right
-            //   number of blocks to cover all component/sub_pt combinations.
+            // stride. For the last direction, use the stride of the last
+            // non-spatial dimension (just before the spatial dimensions):
+            // that of one block of pixels. This ensures we get the right
+            // number of blocks to cover all component/sub_pt combinations.
             Index_t last_non_spatial_stride{
                 strides.size() > static_cast<size_t>(spatial_dims)
                     ? strides[strides.size() - spatial_dims - 1]
@@ -723,7 +706,7 @@ namespace muGrid {
             auto block_stride{
                 direction < spatial_dims - 1
                     ? strides[strides.size() - spatial_dims + direction + 1]
-                    : (is_soa ? last_non_spatial_stride : nb_total_elements)};
+                    : last_non_spatial_stride};
 
             // Number of blocks for single slice
             auto nb_blocks{nb_total_elements / block_stride};

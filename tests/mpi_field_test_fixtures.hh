@@ -5,7 +5,7 @@
  *
  * @date   17 May 2020
  *
- * @brief  Useful fixtures to perform tests on pre-created fields, field_maps,
+ * @brief  Useful fixtures to perform tests on pre-created fields,
  *         and field_collections
  *
  * Copyright © 2020 Till Junge
@@ -42,8 +42,6 @@
 
 #include "field/field_typed.hh"
 #include "collection/field_collection_global.hh"
-#include "field/field_map.hh"
-#include "field/field_map_static.hh"
 
 #include "core/coordinates.hh"
 #include "mpi/communicator.hh"
@@ -86,9 +84,7 @@ namespace muGrid {
                                            PixelTag))},
           quad_pt_field{dynamic_cast<RealField &>(
               this->fc.register_real_field("quad_pt_field",
-                                           NbComponent, "quad"))},
-          pixel_map{pixel_field}, quad_pt_map{quad_pt_field},
-          pixel_quad_pt_map{quad_pt_field, IterUnit::Pixel} {};
+                                           NbComponent, "quad"))} {};
 
     const DynGridIndex nb_domain_grid_pts;
     const DynGridIndex subdomain_locations;
@@ -97,13 +93,6 @@ namespace muGrid {
 
     RealField & pixel_field;
     RealField & quad_pt_field;
-
-    // mapping over their natural subdivision
-    FieldMap<Real, Mapping::Mut> pixel_map;
-    FieldMap<Real, Mapping::Mut> quad_pt_map;
-
-    // mapping over their pixel-aggregate view
-    FieldMap<Real, Mapping::Mut> pixel_quad_pt_map;
   };
 
   /* ---------------------------------------------------------------------- */
@@ -122,9 +111,7 @@ namespace muGrid {
                                            PixelTag))},
           quad_pt_field{dynamic_cast<RealField &>(
               this->fc.register_real_field("quad_pt_field",
-                                           NbComponent, "quad"))},
-          pixel_map{pixel_field}, quad_pt_map{quad_pt_field},
-          pixel_quad_pt_map{quad_pt_field, IterUnit::Pixel} {};
+                                           NbComponent, "quad"))} {};
 
     const DynGridIndex nb_domain_grid_pts;
     const DynGridIndex subdomain_locations;
@@ -133,13 +120,6 @@ namespace muGrid {
 
     RealField & pixel_field;
     RealField & quad_pt_field;
-
-    // mapping over their natural subdivision
-    FieldMap<Real, Mapping::Mut> pixel_map;
-    FieldMap<Real, Mapping::Mut> quad_pt_map;
-
-    // mapping over their pixel-aggregate view
-    FieldMap<Real, Mapping::Mut> pixel_quad_pt_map;
   };
 }  // namespace muGrid
 

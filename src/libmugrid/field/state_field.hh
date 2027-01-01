@@ -48,9 +48,12 @@
 #define SRC_LIBMUGRID_STATE_FIELD_HH_
 
 #include "core/types.hh"
+#include "core/enums.hh"
 #include "core/type_descriptor.hh"
+#include "collection/field_collection.hh"
 #include "util/ref_vector.hh"
-#include "field/state_field_map.hh"
+
+#include <memory>
 
 #include <string>
 #include <vector>
@@ -201,10 +204,6 @@ namespace muGrid {
     RefVector<Field> fields{};
   };
 
-  //! forward-declaration for friending
-  template <typename T, Mapping Mutability>
-  class StateFieldMap;
-
   /**
    * The `TypedStateField` class is a byte compatible daughter class of the
    * `StateField` class, and it can return fully typed `Field` references.
@@ -266,12 +265,6 @@ namespace muGrid {
    protected:
     //! give access to the protected state field constructor
     friend FieldCollection;
-
-    //! give access to `get_fields()`
-    friend class StateFieldMap<T, Mapping::Const>;
-
-    //! give access to `get_fields()`
-    friend class StateFieldMap<T, Mapping::Mut>;
 
     //! return a reference to the storage of the constituent fields
     RefVector<Field> & get_fields();

@@ -40,6 +40,7 @@
 #include "grid/iterators.hh"
 #include "core/units.hh"
 #include "util/math.hh"
+#include "field/field_typed.hh"
 #include "field/state_field.hh"
 #include "io/type_descriptor_netcdf.hh"
 
@@ -1034,7 +1035,6 @@ namespace muGrid {
     std::string field_name{fc_local.get_name()};
     if (initialised_GFC_local_pixels) {
       const std::string pixel{"pixel"};
-      const Dim_t Dim{oneD};
       muGrid::TypedFieldBase<muGrid::Index_t> & local_pixels{
           static_cast<muGrid::TypedFieldBase<muGrid::Index_t> &>(
               GFC_local_pixels.template register_field<muGrid::Index_t>(
@@ -1042,9 +1042,8 @@ namespace muGrid {
       // fill the global fc with the default value -1
       local_pixels.eigen_vec().setConstant(GFC_LOCAL_PIXELS_DEFAULT_VALUE);
 
-      muGrid::T1FieldMap<muGrid::Index_t, Mapping::Mut, Dim,
-                         muGrid::IterUnit::Pixel>
-          local_pixels_map{local_pixels};
+      // One entry per pixel
+      muGrid::Index_t * local_pixel_offsets{local_pixels.data()};
 
       if (this->open_mode == FileIOBase::OpenMode::Write ||
           this->open_mode == FileIOBase::OpenMode::Overwrite) {
@@ -1060,10 +1059,7 @@ namespace muGrid {
           std::uint64_t offset{local_offset + local_pixel_number_n};
           // netcdf offers only int or long long int but not long int
           muGrid::Index_t offset_lli{static_cast<muGrid::Index_t>(offset)};
-          Eigen::Map<Eigen::Matrix<muGrid::Index_t, 1, 1>, 0,
-                     Eigen::Stride<0, 0>>
-              fill_value(&offset_lli);
-          local_pixels_map[local_pixel_id] = fill_value;
+          local_pixel_offsets[local_pixel_id] = offset_lli;
         }
       }
     } else {
@@ -2426,16 +2422,14 @@ namespace muGrid {
       const muGrid::FieldCollection & device_coll{
           device_field.get_collection()};
 
-      // Build a host-resident, array-of-structures clone of the collection so
-      // that the existing host I/O path (buffer offset, index map, strides)
-      // remains valid without modification. The subsequent deep_copy then
-      // performs the SoA->AoS conversion and the device->host transfer.
+      // Build a host-resident clone of the collection for the host I/O path
+      // (buffer offset, index map, strides). The subsequent deep_copy is the
+      // device->host transfer.
       if (auto * gfc = dynamic_cast<const muGrid::GlobalFieldCollection *>(
               &device_coll)) {
         this->host_mirror_collection =
             std::make_unique<muGrid::GlobalFieldCollection>(
-                gfc->get_empty_clone(muGrid::Device::cpu(),
-                                     muGrid::StorageOrder::ArrayOfStructures));
+                gfc->get_empty_clone(muGrid::Device::cpu()));
       } else if (auto * lfc =
                      dynamic_cast<const muGrid::LocalFieldCollection *>(
                          &device_coll)) {
@@ -2502,19 +2496,12 @@ namespace muGrid {
     for (size_t i = 0; i < pixel_offsets.size(); ++i) {
       pixel_offset += pixel_offsets[i] * pixel_strides[i];
     }
-    // Convert to a scalar offset to the first interior element. In
-    // array-of-structures storage each pixel occupies nb_dof_per_pixel
-    // contiguous scalars, so the interior begins nb_dof_per_pixel * pixel
-    // offset in. In structure-of-arrays storage consecutive pixels of a
-    // component are unit-strided, so the interior of component 0 begins just
-    // pixel_offset in (the index map's component stride, which equals the
-    // buffer pixel count, then jumps between component planes).
-    const Index_t dofs_per_pixel{
-        field.get_storage_order() == StorageOrder::ArrayOfStructures
-            ? field.get_nb_dof_per_pixel()
-            : Index_t{1}};
+    // Convert to a scalar offset to the first interior element. Consecutive
+    // pixels of a component are unit-strided, so the interior of component
+    // 0 begins pixel_offset in (the index map's component stride, which
+    // equals the buffer pixel count, then jumps between component planes).
     const Index_t byte_offset{
-        pixel_offset * dofs_per_pixel *
+        pixel_offset *
         static_cast<Index_t>(field.get_element_size_in_bytes())};
 
     return buf_ptr + byte_offset;
@@ -2608,12 +2595,15 @@ namespace muGrid {
     std::vector<IOSize_t>
         counts{};  // intermediate storage container for counts
 
-    muGrid::T1FieldMap<muGrid::Index_t, Mapping::Mut, 1,
-                       muGrid::IterUnit::Pixel>
-        local_pixels_map{local_pixels};  // to find number of pixels on proc
-
-    for (auto & val : local_pixels_map) {
-      auto & offset{val(0)};
+    // One entry per pixel: its offset in the file, or the default value
+    // for a pixel that is not part of the local collection
+    const auto & local_pixels_typed{
+        muGrid::TypedField<muGrid::Index_t>::safe_cast(local_pixels)};
+    const muGrid::Index_t * local_pixel_offsets{local_pixels_typed.data()};
+    const muGrid::Index_t nb_local_pixel_entries{
+        local_pixels_typed.get_nb_entries()};
+    for (muGrid::Index_t entry{0}; entry < nb_local_pixel_entries; ++entry) {
+      const auto & offset{local_pixel_offsets[entry]};
       if (offset != GFC_LOCAL_PIXELS_DEFAULT_VALUE) {
         IOSize_t count{};
         for (auto & dim : this->netcdf_dims) {
@@ -3000,7 +2990,10 @@ namespace muGrid {
           if (status != NC_NOERR) {
             throw FileIOError(ncmu_strerror(status));
           }
-          buf_ptr = this->increment_buf_ptr(buf_ptr, get_nb_from_shape(counts));
+          // The values of a pixel are a whole block of pixels apart
+          // (structure of arrays), which the index map says; the next
+          // pixel is the next value of each block
+          buf_ptr = this->increment_buf_ptr(buf_ptr, 1);
         } else {
           // zero-size request: participate in the collective, write nothing
           status = ncmu_put_varm_unified(
@@ -3078,7 +3071,10 @@ namespace muGrid {
           if (status != NC_NOERR) {
             throw FileIOError(ncmu_strerror(status));
           }
-          buf_ptr = this->increment_buf_ptr(buf_ptr, get_nb_from_shape(counts));
+          // The values of a pixel are a whole block of pixels apart
+          // (structure of arrays), which the index map says; the next
+          // pixel is the next value of each block
+          buf_ptr = this->increment_buf_ptr(buf_ptr, 1);
         } else {
           // zero-size request: participate in the collective, read nothing
           status = ncmu_get_varm_unified(
@@ -3209,12 +3205,15 @@ namespace muGrid {
 
     std::vector<IOSize_t>
         starts{};  // intermediate storage container for starts
-    muGrid::T1FieldMap<muGrid::Index_t, Mapping::Mut, 1,
-                       muGrid::IterUnit::Pixel>
-        local_pixels_map{local_pixels};
-
-    for (auto & val : local_pixels_map) {
-      auto & offset{val(0)};
+    // One entry per pixel: its offset in the file, or the default value
+    // for a pixel that is not part of the local collection
+    const auto & local_pixels_typed{
+        muGrid::TypedField<muGrid::Index_t>::safe_cast(local_pixels)};
+    const muGrid::Index_t * local_pixel_offsets{local_pixels_typed.data()};
+    const muGrid::Index_t nb_local_pixel_entries{
+        local_pixels_typed.get_nb_entries()};
+    for (muGrid::Index_t entry{0}; entry < nb_local_pixel_entries; ++entry) {
+      const auto & offset{local_pixel_offsets[entry]};
       if (offset != GFC_LOCAL_PIXELS_DEFAULT_VALUE) {
         IOSize_t start{};
         for (auto & dim : this->netcdf_dims) {
@@ -3672,12 +3671,15 @@ namespace muGrid {
 
     std::vector<IOSize_t>
         starts{};  // intermediate storage container for starts
-    muGrid::T1FieldMap<muGrid::Index_t, Mapping::Mut, 1,
-                       muGrid::IterUnit::Pixel>
-        local_pixels_map{local_pixels};
-
-    for (auto & val : local_pixels_map) {
-      auto & offset{val(0)};
+    // One entry per pixel: its offset in the file, or the default value
+    // for a pixel that is not part of the local collection
+    const auto & local_pixels_typed{
+        muGrid::TypedField<muGrid::Index_t>::safe_cast(local_pixels)};
+    const muGrid::Index_t * local_pixel_offsets{local_pixels_typed.data()};
+    const muGrid::Index_t nb_local_pixel_entries{
+        local_pixels_typed.get_nb_entries()};
+    for (muGrid::Index_t entry{0}; entry < nb_local_pixel_entries; ++entry) {
+      const auto & offset{local_pixel_offsets[entry]};
       if (offset != GFC_LOCAL_PIXELS_DEFAULT_VALUE) {
         IOSize_t start{};
         for (auto & dim : this->netcdf_dims) {

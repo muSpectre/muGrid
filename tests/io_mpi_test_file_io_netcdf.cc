@@ -44,7 +44,7 @@
 #include "io/file_io_netcdf.hh"
 #include "collection/field_collection_global.hh"
 #include "field/field_typed.hh"
-#include "field/field_map_static.hh"
+#include "field_access.hh"
 #include "core/coordinates.hh"
 
 using muGrid::operator<<;
@@ -329,12 +329,10 @@ namespace muGrid {
           nb_sub_pts);
       muGrid::TypedField<Real> & t2_field_2{global_fc_2.register_real_field(
           "T2_test_field", muGrid::ipow(spatial_dimension, 2))};
-      muGrid::T2FieldMap<Real, Mapping::Mut, Dim, muGrid::IterUnit::SubPt>
-          t2_field_map_2{t2_field_2};
+      muGrid::testGoodies::SubPtEntries<Real> t2_field_map_2{t2_field_2};
       muGrid::TypedField<Real> & t2_field_1{global_fc_1.register_real_field(
           "T2_test_field", muGrid::ipow(spatial_dimension, 2))};
-      muGrid::T2FieldMap<Real, Mapping::Mut, Dim, muGrid::IterUnit::SubPt>
-          t2_field_map_1{t2_field_1};
+      muGrid::testGoodies::SubPtEntries<Real> t2_field_map_1{t2_field_1};
 
       // local field collection
       // FIXME(pastewka): I/O of local field collections does not work if processors are empty
@@ -367,14 +365,12 @@ namespace muGrid {
       muGrid::TypedField<int> & t1_field_2{
           local_fc_2.register_field<muGrid::Int>(
               "T1_int_field", muGrid::ipow(spatial_dimension, 1), quad)};
-      muGrid::T1FieldMap<int, Mapping::Mut, Dim, muGrid::IterUnit::SubPt>
-          t1_field_map_2{t1_field_2};
+      muGrid::testGoodies::SubPtEntries<int> t1_field_map_2{t1_field_2};
 
       muGrid::TypedField<int> & t1_field_1{
           local_fc_1.register_field<muGrid::Int>(
               "T1_int_field", muGrid::ipow(spatial_dimension, 1), quad)};
-      muGrid::T1FieldMap<int, Mapping::Mut, Dim, muGrid::IterUnit::SubPt>
-          t1_field_map_1{t1_field_1};
+      muGrid::testGoodies::SubPtEntries<int> t1_field_map_1{t1_field_1};
       */
 
       // write with comm_2 (two procs) ------------------------------------- //
@@ -633,7 +629,7 @@ namespace muGrid {
       file_io_r.read(0, this->names);
       
       // Verification
-      if (this->pixel_map.size() > 0) {
+      if (this->pixel_field.get_nb_entries() > 0) {
           CHECK(this->pixel_field.eigen_vec().mean() != -123.45);
       }
     }

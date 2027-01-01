@@ -14,37 +14,39 @@ $P$ the number of MPI ranks, and $C$ the number of degrees of freedom per pixel
 ## Storage order
 
 A field with $C$ degrees of freedom per pixel on $M$ pixels (ghosts included)
-is stored in one of two orders. Writing $c \in \{0, \dots, C-1\}$ for the
-degree of freedom and $p \in \{0, \dots, M-1\}$ for the linear pixel index
+is stored as a structure of arrays (SoA) in every memory space (`HostSpace`,
+`CUDASpace`, `ROCmSpace`). Writing $c \in \{0, \dots, C-1\}$ for the degree
+of freedom and $p \in \{0, \dots, M-1\}$ for the linear pixel index
 (column-major, axis 0 fastest), the memory offset of entry $(c, p)$ is
 
 $$
-\text{AoS (array of structures):}\quad c + C\,p, \qquad\qquad
-\text{SoA (structure of arrays):}\quad c\,M + p .
+c\,M + p .
 $$
 
-AoS is the default in host memory (`HostSpace`), SoA in device memory
-(`CUDASpace`, `ROCmSpace`). For a pixel with grid index
-$(i_0, i_1, i_2)$ on a subdomain of $(n_0, n_1, n_2)$ points,
-$p = i_0 + n_0 i_1 + n_0 n_1 i_2$, so the stride between neighbours along axis
-0 is $C$ in AoS and $1$ in SoA, and the offset between consecutive components
-is $1$ in AoS and $M$ in SoA. Kernels are written against these strides and
-therefore run on either layout.
+For a pixel with grid index $(i_0, i_1, i_2)$ on a subdomain of
+$(n_0, n_1, n_2)$ points, $p = i_0 + n_0 i_1 + n_0 n_1 i_2$, so the stride
+between neighbours along axis 0 is $1$ and the offset between consecutive
+components is $M$. A degree of freedom is one component on one sub-point: with
+$S$ sub-points, $c = c_\text{comp}\,S + s$, and several component indices
+are flattened with the last one fastest. Kernels are written against these
+strides.
 
-The two defaults follow from the memory systems:
+The order follows from the memory systems:
 
-- **GPU (SoA).** Consecutive threads process consecutive pixels. With SoA they
-  read consecutive addresses of one component, which the hardware coalesces
-  into a single memory transaction. SoA also gives every component unit stride
-  along axis 0, which cuFFT requires for the real side of real-to-complex and
+- **GPU.** Consecutive threads process consecutive pixels. They read
+  consecutive addresses of one component, which the hardware coalesces into a
+  single memory transaction. Every component also has unit stride along axis
+  0, which cuFFT requires for the real side of real-to-complex and
   complex-to-real transforms (see [Backends](#backends)).
-- **CPU (AoS).** Pointwise operations (constitutive updates, tensor
-  contractions, the fused stiffness kernel) touch all $C$ values of a pixel at
-  once; with AoS these share a cache line.
+- **CPU.** The compiler vectorises a kernel along the pixels of one
+  component. Host fields were arrays of structures (offset $c + C\,p$, the
+  $C$ values of a pixel in one cache line) up to version 1.7; measured on the
+  fused stiffness kernel, SoA is faster wherever the build may use the CPU's
+  vector instructions and on Arm, and slower only in double precision on
+  x86-64 built for the SSE2 baseline.
 
-FFT work buffers use the storage order of the memory space they live in, so no
-layout conversion takes place inside the transform; the engine reads the order
-from each field and computes the strides per buffer.
+FFT work buffers have the same order, so no layout conversion takes place
+inside the transform.
 
 ## FFT engine design
 
@@ -119,18 +121,16 @@ One-dimensional transforms are serial only.
   serial runs.
 - **Per-axis path.** Used under MPI and as the fallback. Each pass loops over
   the $C$ degrees of freedom and issues one batched one-dimensional transform
-  per degree of freedom, batched over the pixel rows of the local block. On SoA
-  storage each such batch has unit element stride, which satisfies cuFFT's
-  real-side requirement; on AoS storage the element stride is $C$, which
-  PocketFFT accepts. Batching over degrees of freedom instead would need
+  per degree of freedom, batched over the pixel rows of the local block.
+  Each such batch has unit element stride, which satisfies cuFFT's
+  real-side requirement. Batching over degrees of freedom instead would need
   non-unit strides on the GPU. The cost is one backend call per degree of
   freedom and pass.
 
 ### Transposes
 
 The `Transpose` class redistributes data between the two layouts of a
-transpose. It takes the storage order of the fields, so both AoS and SoA are
-handled without conversion.
+transpose.
 
 - **Host memory.** Blocks are described by MPI derived datatypes
   (`MPI_Type_create_subarray`, replicated over components with
@@ -320,10 +320,9 @@ For a displacement field with $d$ components on a subdomain of
 $n_0 \times n_1 \times n_2$ points (ghosts included), the strides of the
 component index $c$ and the grid indices are
 
-| | $c$ | $i_0$ | $i_1$ | $i_2$ |
-|---|---|---|---|---|
-| CPU (AoS) | $1$ | $d$ | $d\,n_0$ | $d\,n_0 n_1$ |
-| GPU (SoA) | $n_0 n_1 n_2$ | $1$ | $n_0$ | $n_0 n_1$ |
+| $c$ | $i_0$ | $i_1$ | $i_2$ |
+|---|---|---|---|
+| $n_0 n_1 n_2$ | $1$ | $n_0$ | $n_0 n_1$ |
 
 Data pointers are offset by the left ghost layers, so index 0 is the first
 owned point and index $-1$ the left ghost. The CPU and GPU kernels are

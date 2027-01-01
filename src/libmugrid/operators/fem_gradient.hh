@@ -590,14 +590,9 @@ namespace muGrid {
         }
 
         //! Common validation plus the operator-specific component-count check.
-        //! `expected_storage_order` is the dof interleaving the calling
-        //! kernel was written for (AoS on host, SoA on device: on the device
-        //! consecutive threads handle consecutive pixels, so with SoA their
-        //! loads hit consecutive addresses and coalesce).
         const GlobalFieldCollection &
         validate_fields(const Field & nodal_field, const Field & gradient_field,
                         Index_t & nb_components,
-                        const StorageOrder expected_storage_order,
                         const bool is_transpose = false) const {
             // Same collection, global, matching dimension, ghost layers for
             // the operation at hand.
@@ -635,15 +630,8 @@ namespace muGrid {
             }
 
             // The traversal kernels hard-code dense column-major pixel
-            // addressing and a fixed dof interleaving.
+            // addressing.
             this->check_pixel_storage_order(global_fc, operator_name());
-            this->check_dof_storage_order(
-                global_fc, expected_storage_order,
-                std::max(nodal_field.get_nb_components() *
-                             nodal_field.get_nb_sub_pts(),
-                         gradient_field.get_nb_components() *
-                             gradient_field.get_nb_sub_pts()),
-                operator_name());
 
             const Index_t nb_nodal_components = nodal_field.get_nb_components();
             const Index_t nb_grad_components =
@@ -677,34 +665,22 @@ namespace muGrid {
             const auto nb_grid_pts =
                 collection.get_nb_subdomain_grid_pts_with_ghosts();
             const Index_t nb_sub = this->get_nb_input_components();
-            const bool soa{collection.get_storage_order() ==
-                           StorageOrder::StructureOfArrays};
             HostStrides strides{};
             Index_t span = 1;
             for (Dim_t d = 0; d < Dim; ++d) {
-                // AoS: components fastest, then sub-points, then the axes.
-                // SoA: the axes fastest, then sub-points, then components.
-                strides.nodal[d] = soa ? span : nb_components * nb_sub * span;
-                strides.grad[d] =
-                    soa ? span : nb_components * DIM * NB_QUAD * span;
+                // The axes fastest, then sub-points, then components
+                strides.nodal[d] = span;
+                strides.grad[d] = span;
                 span *= nb_grid_pts[d];
             }
             // The gradient field has the components (nodal component,
-            // direction) on the quadrature points. Array of structures
-            // runs through these indices first to last, structure of arrays
-            // last to first, so the nodal component is the fastest index in
-            // the one and the slowest in the other.
-            if (soa) {
-                strides.grad_q = span;
-                strides.grad_d = span * NB_QUAD;
-                strides.grad_c = span * NB_QUAD * DIM;
-                strides.nodal_c = span * nb_sub;
-            } else {
-                strides.grad_q = nb_components * DIM;
-                strides.nodal_c = 1;
-                strides.grad_c = 1;
-                strides.grad_d = nb_components;
-            }
+            // direction) on the quadrature points. The buffer runs through
+            // these indices last to first, so the nodal component is the
+            // slowest index.
+            strides.grad_q = span;
+            strides.grad_d = span * NB_QUAD;
+            strides.grad_c = span * NB_QUAD * DIM;
+            strides.nodal_c = span * nb_sub;
             return strides;
         }
 
@@ -714,9 +690,8 @@ namespace muGrid {
                         bool increment) const {
             Index_t nb_components;
             const auto & collection =
-                this->validate_fields(
-                    nodal_field, gradient_field, nb_components,
-                    nodal_field.get_collection().get_storage_order());
+                this->validate_fields(nodal_field, gradient_field,
+                                      nb_components);
             const auto nb_grid_pts =
                 collection.get_nb_subdomain_grid_pts_with_ghosts();
             const T * nodal = nodal_field.data();
@@ -745,9 +720,8 @@ namespace muGrid {
                             const std::vector<Real> & weights) const {
             Index_t nb_components;
             const auto & collection =
-                this->validate_fields(
-                    nodal_field, gradient_field, nb_components,
-                    nodal_field.get_collection().get_storage_order(), true);
+                this->validate_fields(nodal_field, gradient_field,
+                                      nb_components, true);
             const auto nb_grid_pts =
                 collection.get_nb_subdomain_grid_pts_with_ghosts();
             const auto nb_owned =
@@ -793,8 +767,7 @@ namespace muGrid {
             Index_t nb_components;
             const auto & collection =
                 this->validate_fields(nodal_field, gradient_field,
-                                      nb_components,
-                                      StorageOrder::StructureOfArrays);
+                                      nb_components);
             const auto nb_grid_pts =
                 collection.get_nb_subdomain_grid_pts_with_ghosts();
             const T * nodal = nodal_field.view().data();
@@ -836,8 +809,7 @@ namespace muGrid {
             Index_t nb_components;
             const auto & collection =
                 this->validate_fields(nodal_field, gradient_field,
-                                      nb_components,
-                                      StorageOrder::StructureOfArrays, true);
+                                      nb_components, true);
             const auto nb_grid_pts =
                 collection.get_nb_subdomain_grid_pts_with_ghosts();
             const auto nb_owned =

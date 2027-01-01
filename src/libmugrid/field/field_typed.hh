@@ -50,9 +50,6 @@
 namespace muGrid {
 
   //! forward declaration
-  template <typename T, Mapping Mutability>
-  class FieldMap;
-  //! forward declaration
   template <typename T, typename MemorySpace = HostSpace>
   class TypedFieldBase;
 
@@ -184,92 +181,10 @@ namespace muGrid {
 
     //! return a vector map onto the underlying data (host-space only)
     template <typename M = MemorySpace>
-    std::enable_if_t<is_host_space_v<M>, Eigen_map> eigen_mat();
-    //! return a const vector map onto the underlying data (host-space only)
-    template <typename M = MemorySpace>
-    std::enable_if_t<is_host_space_v<M>, Eigen_cmap> eigen_mat() const;
-
-    //! return a vector map onto the underlying data (host-space only)
-    template <typename M = MemorySpace>
     std::enable_if_t<is_host_space_v<M>, EigenVec_map> eigen_vec();
     //! return a const vector map onto the underlying data (host-space only)
     template <typename M = MemorySpace>
     std::enable_if_t<is_host_space_v<M>, EigenVec_cmap> eigen_vec() const;
-
-    /**
-     * return a matrix map onto the underlying data with one column per
-     * quadrature point (host-space only)
-     */
-    template <typename M = MemorySpace>
-    std::enable_if_t<is_host_space_v<M>, Eigen_map> eigen_sub_pt();
-    /**
-     * return a const matrix map onto the underlying data with one column per
-     * quadrature point (host-space only)
-     */
-    template <typename M = MemorySpace>
-    std::enable_if_t<is_host_space_v<M>, Eigen_cmap> eigen_sub_pt() const;
-
-    /**
-     * return a matrix map onto the underlying data with one column per
-     * pixel (host-space only)
-     */
-    template <typename M = MemorySpace>
-    std::enable_if_t<is_host_space_v<M>, Eigen_map> eigen_pixel();
-    /**
-     * return a const matrix map onto the underlying data with one column per
-     * pixel (host-space only)
-     */
-    template <typename M = MemorySpace>
-    std::enable_if_t<is_host_space_v<M>, Eigen_cmap> eigen_pixel() const;
-
-    template <typename T_int, Mapping Mutability>
-    friend class FieldMap;
-
-    /**
-     * convenience function returns a map of this field, iterable per pixel.
-     * (host-space only)
-     *
-     * @param nb_rows optional specification of the number of rows for the
-     * iterate. If left to default value, a matrix of shape `nb_components`
-     * × `nb_quad_pts` is used
-     */
-    template <typename M = MemorySpace>
-    std::enable_if_t<is_host_space_v<M>, FieldMap<T, Mapping::Mut>>
-    get_pixel_map(const Index_t & nb_rows = Unknown);
-
-    /**
-     * convenience function returns a const map of this field, iterable per
-     * pixel. (host-space only)
-     *
-     * @param nb_rows optional specification of the number of rows for the
-     * iterate. If left to default value, a matrix of shape `nb_components`
-     * × `nb_quad_pts` is used
-     */
-    template <typename M = MemorySpace>
-    std::enable_if_t<is_host_space_v<M>, FieldMap<T, Mapping::Const>>
-    get_pixel_map(const Index_t & nb_rows = Unknown) const;
-
-    /**
-     * convenience function returns a map of this field, iterable per quadrature
-     * point. (host-space only)
-     *
-     * @param nb_rows optional specification of the number of rows for the
-     * iterate. If left to default value, a column vector is used
-     */
-    template <typename M = MemorySpace>
-    std::enable_if_t<is_host_space_v<M>, FieldMap<T, Mapping::Mut>>
-    get_sub_pt_map(const Index_t & nb_rows = Unknown);
-
-    /**
-     * convenience function returns a const  map of this field, iterable per
-     * quadrature point. (host-space only)
-     *
-     * @param nb_rows optional specification of the number of rows for the
-     * iterate. If left to default value, a column vector is used
-     */
-    template <typename M = MemorySpace>
-    std::enable_if_t<is_host_space_v<M>, FieldMap<T, Mapping::Const>>
-    get_sub_pt_map(const Index_t & nb_rows = Unknown) const;
 
     /**
      * Get the raw data pointer. Only available for host-space fields.
@@ -299,15 +214,6 @@ namespace muGrid {
      **/
     void * get_void_data_ptr(bool assert_host_memory = true) const final;
 
-    //! non-const eigen_map with arbitrary sizes (host-space only)
-    template <typename M = MemorySpace>
-    std::enable_if_t<is_host_space_v<M>, Eigen_map>
-    eigen_map(const Index_t & nb_rows, const Index_t & nb_cols);
-    //! const eigen_map with arbitrary sizes (host-space only)
-    template <typename M = MemorySpace>
-    std::enable_if_t<is_host_space_v<M>, Eigen_cmap>
-    eigen_map(const Index_t & nb_rows, const Index_t & nb_cols) const;
-
     //! Get the underlying Array for use in kernels
     View_t & view() { return this->values; }
     //! Get the underlying Array (const) for use in kernels
@@ -323,7 +229,7 @@ namespace muGrid {
     /**
      * Type-erased deep copy: dispatches on the source field's memory space
      * and forwards to the typed `deep_copy_from` above. Performs a
-     * host<->device transfer and an AoS<->SoA conversion as required.
+     * host<->device transfer as required.
      */
     void deep_copy_from(const Field & src) final {
       if (src.get_type_descriptor() != this->get_type_descriptor()) {
@@ -511,51 +417,6 @@ namespace muGrid {
     size_t get_buffer_size() const final;
 
     /**
-     * add a new scalar value at the end of the field (incurs runtime cost, do
-     * not use this in any hot loop). If your field has more than one quadrature
-     * point per pixel the same scalar value is pushed back on all quadrature
-     * points of the pixel. (host-space only)
-     */
-    template <typename M = MemorySpace>
-    std::enable_if_t<is_host_space_v<M>, void>
-    push_back(const T & value);
-
-    /**
-     * add a new scalar value at the end of the field (incurs runtime cost, do
-     * not use this in any hot loop). Even if you have several quadrature points
-     * per pixel you push back only a single value on a single quadrature point.
-     * Thus you can push back different values on quadrature points belongign to
-     * the same pixel. (host-space only)
-     */
-    template <typename M = MemorySpace>
-    std::enable_if_t<is_host_space_v<M>, void>
-    push_back_single(const T & value);
-
-    /**
-     * add a new non-scalar value at the end of the field (incurs runtime cost,
-     * do not use this in any hot loop) If your field has more than one
-     * quadrature point per pixel the same non-scalar value is pushed back on
-     * all quadrature points of the pixel. (host-space only)
-     */
-    template <typename M = MemorySpace>
-    std::enable_if_t<is_host_space_v<M>, void>
-    push_back(const Eigen::Ref<
-              const Eigen::Array<T, Eigen::Dynamic, Eigen::Dynamic>> & value);
-
-    /**
-     * add a new non-scalar value at the end of the field (incurs runtime cost,
-     * do not use this in any hot loop) Even if you have several quadrature
-     * points per pixel you push back only a single non-scalar value on a single
-     * quadrature point. Thus you can push back different values on quadrature
-     * points belongign to the same pixel. (host-space only)
-     */
-    template <typename M = MemorySpace>
-    std::enable_if_t<is_host_space_v<M>, void>
-    push_back_single(
-        const Eigen::Ref<
-            const Eigen::Array<T, Eigen::Dynamic, Eigen::Dynamic>> & value);
-
-    /**
      * perform a full copy of a field
      * @param new_name the name under which the new field will be stored
      * @param allow_overwrite by default, this function throws an error if the
@@ -609,16 +470,8 @@ namespace muGrid {
 
   /**
    * Free function for deep copying between fields in different memory spaces.
-   *
-   * This function handles layout conversion between AoS (Array of Structures,
-   * used by host/CPU) and SoA (Structure of Arrays, used by device/GPU).
-   *
-   * When both fields have the same storage order, a byte copy is used.
-   * Otherwise (host AoS <-> device SoA) the values are permuted through a
-   * host buffer so that the logical field values are preserved:
-   * AoS entry pixel * nb_dof_per_pixel + dof maps to SoA entry
-   * soa_dof(dof) * nb_buffer_pixels + pixel (see the dof permutation in the
-   * body). A storage-order mismatch within one memory space throws.
+   * Every space stores fields in the same order (structure of arrays), so
+   * this is a plain copy of the buffer.
    */
   template <typename T, typename DstSpace, typename SrcSpace>
   void deep_copy(TypedFieldBase<T, DstSpace> & dst,
@@ -626,102 +479,7 @@ namespace muGrid {
     if (dst.view().size() != src.view().size()) {
       throw FieldError("Size mismatch in deep_copy");
     }
-
-    const auto src_order = src.get_storage_order();
-    const auto dst_order = dst.get_storage_order();
-
-    // Same storage order: use fast byte copy
-    if (src_order == dst_order) {
-      muGrid::deep_copy(dst.view(), src.view());
-      return;
-    }
-
-    // Different storage orders: need layout conversion
-    // This happens when copying between host (AoS) and device (SoA)
-
-    const Index_t nb_buffer_pixels =
-        src.get_collection().get_nb_buffer_pixels();
-    const Index_t nb_components = src.get_nb_components();
-    const Index_t nb_sub_pts = src.get_nb_sub_pts();
-    const Index_t nb_dof_per_pixel = nb_components * nb_sub_pts;
-    const Index_t total_size = nb_buffer_pixels * nb_dof_per_pixel;
-
-    if (total_size == 0) {
-      return;
-    }
-
-    // The within-pixel "dof" index is laid out differently in the two storage
-    // orders, so a plain transpose of (pixel, dof) is not enough: the dof index
-    // itself must be permuted. With c the component multi-index and s the
-    // sub-point index:
-    //   AoS (host):   dof = c_colmajor + s * nb_components
-    //                 (components column-major, sub-point slowest)
-    //   SoA (device): dof = c_rowmajor * nb_sub_pts + s
-    //                 (components row-major, sub-point between comps and pixels)
-    // These coincide only for scalar / single-axis components with one
-    // sub-point, so a host->device->host round trip of such a field cannot
-    // detect a wrong permutation; only multi-axis components or several
-    // sub-points exercise it.
-    const auto components_shape = src.get_components_shape();
-    const Index_t nb_comp_dims =
-        static_cast<Index_t>(components_shape.size());
-    std::vector<Index_t> aos_to_soa_dof(nb_dof_per_pixel);
-    for (Index_t dof = 0; dof < nb_dof_per_pixel; ++dof) {
-      const Index_t s = dof / nb_components;
-      Index_t c_colmajor = dof % nb_components;
-      // Decode the column-major component index into per-axis indices.
-      std::vector<Index_t> comp_idx(nb_comp_dims);
-      Index_t rem = c_colmajor;
-      for (Index_t i = 0; i < nb_comp_dims; ++i) {
-        comp_idx[i] = rem % components_shape[i];
-        rem /= components_shape[i];
-      }
-      // Re-encode as a row-major component index.
-      Index_t c_rowmajor{0};
-      Index_t stride{1};
-      for (Index_t i = nb_comp_dims - 1; i >= 0; --i) {
-        c_rowmajor += comp_idx[i] * stride;
-        stride *= components_shape[i];
-      }
-      aos_to_soa_dof[dof] = c_rowmajor * nb_sub_pts + s;
-    }
-
-    // Allocate temporary host buffer for conversion
-    Array<T, HostSpace> tmp(total_size);
-
-    if constexpr (is_host_space_v<SrcSpace> && is_device_space_v<DstSpace>) {
-      // Host (AoS) -> Device (SoA): Convert on host, then copy to device
-      // AoS: data[pixel * nb_dof_per_pixel + dof]
-      // SoA: data[soa_dof * nb_buffer_pixels + pixel]
-      const T * src_data = src.view().data();
-      T * tmp_data = tmp.data();
-      for (Index_t pixel = 0; pixel < nb_buffer_pixels; ++pixel) {
-        for (Index_t dof = 0; dof < nb_dof_per_pixel; ++dof) {
-          tmp_data[aos_to_soa_dof[dof] * nb_buffer_pixels + pixel] =
-              src_data[pixel * nb_dof_per_pixel + dof];
-        }
-      }
-      // Copy converted SoA data to device
-      muGrid::deep_copy(dst.view(), tmp);
-    } else if constexpr (is_device_space_v<SrcSpace> &&
-                         is_host_space_v<DstSpace>) {
-      // Device (SoA) -> Host (AoS): Copy to host, then convert
-      // Copy SoA data from device to temp buffer
-      muGrid::deep_copy(tmp, src.view());
-      // Convert SoA -> AoS
-      const T * tmp_data = tmp.data();
-      T * dst_data = dst.view().data();
-      for (Index_t pixel = 0; pixel < nb_buffer_pixels; ++pixel) {
-        for (Index_t dof = 0; dof < nb_dof_per_pixel; ++dof) {
-          dst_data[pixel * nb_dof_per_pixel + dof] =
-              tmp_data[aos_to_soa_dof[dof] * nb_buffer_pixels + pixel];
-        }
-      }
-    } else {
-      // Should not reach here - both host or both device with different orders
-      throw FieldError(
-          "Unexpected storage order mismatch in same-space deep_copy");
-    }
+    muGrid::deep_copy(dst.view(), src.view());
   }
 
   /* ---------------------------------------------------------------------- */

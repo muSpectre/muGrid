@@ -1214,10 +1214,6 @@ class MultigridPreconditioner(Preconditioner):
         # its fine one) while every rank keeps an even number, at least 4, of
         # nodes per axis and the grid stays at least n_agglomerate wide.
         distributed = self.comm.size > 1
-        # Coarse levels are laid out as the fine one: the transfer maps
-        # degrees of freedom as they lie in memory
-        storage_order = getattr(
-            decomposition, "_cpp", decomposition).collection.storage_order
         subdivisions = [int(n) for n in getattr(
             decomposition, "nb_subdivisions", [1] * dim)]
         level_pts = nb_grid_pts
@@ -1237,7 +1233,7 @@ class MultigridPreconditioner(Preconditioner):
             coarse = CartesianDecomposition(
                 self.comm, list(level_pts), nb_subdivisions=subdivisions,
                 nb_ghosts_left=[1] * dim, nb_ghosts_right=[1] * dim,
-                device=device, storage_order=storage_order)
+                device=device)
             self.levels.append(self._coarse_level(len(self.levels), coarse,
                                                   dtype, name))
         if len(self.levels) < 2:
@@ -1266,8 +1262,7 @@ class MultigridPreconditioner(Preconditioner):
                             serial, list(level_pts),
                             nb_subdivisions=[1] * dim,
                             nb_ghosts_left=[1] * dim,
-                            nb_ghosts_right=[1] * dim, device=device,
-                            storage_order=storage_order)
+                            nb_ghosts_right=[1] * dim, device=device)
                     self.tail.append(self._coarse_level(
                         len(self.levels) - 1 + len(self.tail),
                         tail_decomposition, dtype, f"{name}-tail"))

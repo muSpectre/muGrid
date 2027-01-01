@@ -40,10 +40,9 @@ namespace muGrid {
     /* ---------------------------------------------------------------------- */
     GlobalFieldCollection::GlobalFieldCollection(
         Dim_t spatial_dimension, const SubPtMap_t &nb_sub_pts,
-        StorageOrder storage_order, Device device)
+        Device device)
         : Parent{
-              ValidityDomain::Global, spatial_dimension, nb_sub_pts,
-              storage_order, device
+              ValidityDomain::Global, spatial_dimension, nb_sub_pts, device
           },
           nb_ghosts_left{DynGridIndex(spatial_dimension)},
           nb_ghosts_right{DynGridIndex(spatial_dimension)} {
@@ -54,15 +53,15 @@ namespace muGrid {
         const DynGridIndex &nb_domain_grid_pts,
         const DynGridIndex &nb_subdomain_grid_pts_with_ghosts,
         const DynGridIndex &subdomain_locations_with_ghosts,
-        const SubPtMap_t &nb_sub_pts, StorageOrder storage_order,
+        const SubPtMap_t &nb_sub_pts,
         const DynGridIndex &nb_ghosts_left, const DynGridIndex &nb_ghosts_right,
         Device device)
         : Parent{
               ValidityDomain::Global, nb_domain_grid_pts.get_dim(),
-              nb_sub_pts, storage_order, device
+              nb_sub_pts, device
           } {
         this->initialise(nb_domain_grid_pts, nb_subdomain_grid_pts_with_ghosts,
-                         subdomain_locations_with_ghosts, storage_order,
+                         subdomain_locations_with_ghosts,
                          nb_ghosts_left, nb_ghosts_right);
     }
 
@@ -72,31 +71,14 @@ namespace muGrid {
         const DynGridIndex &nb_subdomain_grid_pts_with_ghosts,
         const DynGridIndex &subdomain_locations_with_ghosts,
         const DynGridIndex &pixels_strides, const SubPtMap_t &nb_sub_pts,
-        StorageOrder storage_order, const DynGridIndex &nb_ghosts_left,
+        const DynGridIndex &nb_ghosts_left,
         const DynGridIndex &nb_ghosts_right, Device device)
         : Parent{
               ValidityDomain::Global, nb_domain_grid_pts.get_dim(),
-              nb_sub_pts, storage_order, device
+              nb_sub_pts, device
           } {
         this->initialise(nb_domain_grid_pts, nb_subdomain_grid_pts_with_ghosts,
                          subdomain_locations_with_ghosts, pixels_strides,
-                         nb_ghosts_left, nb_ghosts_right);
-    }
-
-    /* ---------------------------------------------------------------------- */
-    GlobalFieldCollection::GlobalFieldCollection(
-        const DynGridIndex &nb_domain_grid_pts,
-        const DynGridIndex &nb_subdomain_grid_pts_with_ghosts,
-        const DynGridIndex &subdomain_locations_with_ghosts,
-        StorageOrder pixels_storage_order, const SubPtMap_t &nb_sub_pts,
-        StorageOrder storage_order, const DynGridIndex &nb_ghosts_left,
-        const DynGridIndex &nb_ghosts_right, Device device)
-        : Parent{
-            ValidityDomain::Global, nb_domain_grid_pts.get_dim(),
-            nb_sub_pts, storage_order, device
-        } {
-        this->initialise(nb_domain_grid_pts, nb_subdomain_grid_pts_with_ghosts,
-                         subdomain_locations_with_ghosts, pixels_storage_order,
                          nb_ghosts_left, nb_ghosts_right);
     }
 
@@ -218,12 +200,8 @@ namespace muGrid {
     GlobalFieldCollection::initialise(const DynGridIndex &nb_domain_grid_pts,
                                       const DynGridIndex &nb_subdomain_grid_pts_with_ghosts,
                                       const DynGridIndex &subdomain_locations_with_ghosts,
-                                      StorageOrder pixels_storage_order,
                                       const DynGridIndex &nb_ghosts_left,
                                       const DynGridIndex &nb_ghosts_right) {
-        if (pixels_storage_order == StorageOrder::Automatic) {
-            pixels_storage_order = this->get_storage_order();
-        }
         // The domain and / or ghosts may be empty
         auto _nb_ghosts_left{nb_ghosts_left.get_dim() == 0
                                    ? DynGridIndex(nb_domain_grid_pts.get_dim())
@@ -236,11 +214,9 @@ namespace muGrid {
                 ? nb_domain_grid_pts + _nb_ghosts_left + _nb_ghosts_right
                 : nb_subdomain_grid_pts_with_ghosts
         };
-        // Compute pixel strides
+        // Pixels are stored with the first axis fastest
         auto pixel_strides{
-            pixels_storage_order == StorageOrder::ArrayOfStructures
-                ? CcoordOps::get_col_major_strides(_nb_subdomain_grid_pts)
-                : CcoordOps::get_row_major_strides(_nb_subdomain_grid_pts)};
+            CcoordOps::get_col_major_strides(_nb_subdomain_grid_pts)};
         // Calls the other initialise with pixel strides
         this->initialise(nb_domain_grid_pts, _nb_subdomain_grid_pts,
                          subdomain_locations_with_ghosts, pixel_strides,
@@ -269,18 +245,15 @@ namespace muGrid {
 
     /* ---------------------------------------------------------------------- */
     GlobalFieldCollection GlobalFieldCollection::get_empty_clone() const {
-        return this->get_empty_clone(this->get_device(),
-                                     this->get_storage_order());
+        return this->get_empty_clone(this->get_device());
     }
 
     /* ---------------------------------------------------------------------- */
     GlobalFieldCollection
-    GlobalFieldCollection::get_empty_clone(Device device,
-                                           StorageOrder storage_order) const {
+    GlobalFieldCollection::get_empty_clone(Device device) const {
         GlobalFieldCollection ret_val{
             this->get_spatial_dim(),
             this->nb_sub_pts,
-            storage_order,
             device
         };
         // Forward the ghost specification and pixel strides so the clone has

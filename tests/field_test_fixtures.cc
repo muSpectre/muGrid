@@ -41,7 +41,5 @@ namespace muGrid {
   constexpr Dim_t BaseFixture::Dim;
 
   /* ---------------------------------------------------------------------- */
-  constexpr Dim_t SubDivisionFixture::NbFreeSubDiv;
-  constexpr Dim_t SubDivisionFixture::NbComponent;
 
 }  // namespace muGrid
