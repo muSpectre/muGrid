@@ -58,7 +58,7 @@ Required:
   versions are GCC 12, Clang/libc++ 15, Apple Clang 15 (Xcode 15) and MSVC 19.34
   (Visual Studio 2022 17.4); configuration stops with an error if a test
   program using `<ranges>`/`<span>` does not compile.
-- [Python](https://www.python.org/) ≥ 3.10 with development headers, and
+- [Python](https://www.python.org/) ≥ 3.11 with development headers, and
   [NumPy](https://numpy.org/) ≥ 2.1 (for the extension; the array views use
   `numpy.from_dlpack`).
 
