@@ -268,11 +268,13 @@ muGrid.kokkos.host_backend()  # backend for host fields in a GPU build
 muGrid.kokkos.device_id()     # GPU Kokkos runs on; -1 before it starts or without one
 muGrid.kokkos.laplace(u, f, scale)
 muGrid.kokkos.vecdot(a, b)
+muGrid.kokkos.linalg_enabled()          # whether muGrid.linalg runs on Kokkos
+muGrid.kokkos.set_linalg_enabled(True)  # or MUGRID_LINALG_BACKEND=kokkos
 ```
 
 A build with `-DMUGRID_ENABLE_KOKKOS=ON` has [Kokkos](https://kokkos.org)
 built into muGrid (`-DMUGRID_KOKKOS_OPENMP=ON` adds its OpenMP backend to the
-serial one). It is off by default, and so far only two kernels use it: the
+serial one). It is off by default. Two kernels are called directly: the
 Laplace stencil and an interior dot product, which give what
 `LaplaceOperator` and `linalg.vecdot` give. They exist to prove how Kokkos is
 started and stopped:
@@ -290,6 +292,18 @@ started and stopped:
   DLPack or raw pointers.
 - With the OpenMP backend, an MPI that was started by somebody else needs at
   least the thread level `funneled`.
+
+The operations of a conjugate-gradients iteration are the first family of
+kernels that Kokkos can take over: `axpy`, `scal`, `axpby`, `copy`, `vecdot`,
+`norm_sq`, `axpy_norm_sq` and `pipelined_cg_dots` of `muGrid.linalg`, for real
+fields of either precision, on global and local collections. They are one
+source for the host and the GPU. `muGrid.linalg` and the solvers use them
+after `muGrid.kokkos.set_linalg_enabled(True)`, or when the environment
+variable `MUGRID_LINALG_BACKEND` is `kokkos` at the first call; the native
+kernels are the default and stay for complex fields and all other operations.
+Results agree with the native kernels: the updates entry by entry, the sums to
+rounding. With the OpenMP backend these operations run on all threads
+(`OMP_NUM_THREADS`), which the native host kernels do not.
 
 In a build with `-DMUGRID_ENABLE_CUDA=ON` or `-DMUGRID_ENABLE_HIP=ON` Kokkos
 gets the matching device backend, and the two kernels also take fields of a

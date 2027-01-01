@@ -43,9 +43,7 @@
 #include <sstream>
 #include <string>
 
-#ifdef MUGRID_WITH_KOKKOS
-#include <Kokkos_Core.hpp>
-#endif
+#include "kokkos/kokkos_detail.hh"
 
 namespace muGrid {
     namespace kokkos {
@@ -84,56 +82,7 @@ namespace muGrid {
 
 #ifdef MUGRID_WITH_KOKKOS
 
-            //! Where Kokkos finds and runs on the fields of a muGrid
-            //! memory space
-            template <typename MemorySpace>
-            struct Spaces;
-
-            template <>
-            struct Spaces<HostSpace> {
-                using memory = Kokkos::HostSpace;
-                // Not the default execution space, which is the device's
-                // in a build with a device backend
-                using execution = Kokkos::DefaultHostExecutionSpace;
-            };
-
-#if defined(MUGRID_ENABLE_CUDA)
-#if !defined(KOKKOS_ENABLE_CUDA)
-#error "muGrid with CUDA needs a Kokkos with its Cuda backend"
-#endif
-            template <>
-            struct Spaces<CUDASpace> {
-                using memory = Kokkos::CudaSpace;
-                using execution = Kokkos::Cuda;
-            };
-#elif defined(MUGRID_ENABLE_HIP)
-#if !defined(KOKKOS_ENABLE_HIP)
-#error "muGrid with HIP needs a Kokkos with its HIP backend"
-#endif
-            template <>
-            struct Spaces<ROCmSpace> {
-                using memory = Kokkos::HIPSpace;
-                using execution = Kokkos::HIP;
-            };
-#endif
-
-            //! A view of memory that belongs to somebody else
-            template <typename T, typename MemorySpace>
-            using Unmanaged = Kokkos::View<
-                T *, typename Spaces<MemorySpace>::memory,
-                Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
-
-            /**
-             * Loops list the pixel indices slowest first, (z, y, x), and the
-             * last one is contiguous in memory. `MDRangePolicy` runs its
-             * first index fastest by default on a device (its default
-             * follows the array layout of the space), which would stride
-             * through memory: the order is named.
-             */
-            template <typename Execution, int Rank>
-            using PixelLoop = Kokkos::MDRangePolicy<
-                Execution, Kokkos::Rank<Rank, Kokkos::Iterate::Right,
-                                        Kokkos::Iterate::Right>>;
+            using namespace detail;
 
             /*
              * The kernels are named functors and not lambdas: in a device
@@ -208,17 +157,6 @@ namespace muGrid {
                     }
                 }
             };
-
-            //! The device a field's kernel must run on; -1 for a host field
-            template <typename T, typename MemorySpace>
-            int device_of(const TypedFieldBase<T, MemorySpace> & field) {
-                if constexpr (is_device_space_v<MemorySpace>) {
-                    return field.get_device_id();
-                } else {
-                    (void)field;
-                    return -1;
-                }
-            }
 
             template <typename T, typename MemorySpace>
             void laplace_impl(const TypedFieldBase<T, MemorySpace> & input,

@@ -59,6 +59,7 @@
  */
 
 #include "linalg/linalg.hh"
+#include "kokkos/kokkos_linalg.hh"
 #include "collection/field_collection.hh"
 #include "collection/field_collection_global.hh"
 #include "core/exception.hh"
@@ -1005,6 +1006,12 @@ gpu_kernels::ReduceAcc<DS> reduce_interior_dot(const DS* a, const DS* b,
 template <typename T>
 reduction_result_t<T> vecdot_device(const TypedField<T, DeviceSpace>& a,
                                     const TypedField<T, DeviceSpace>& b) {
+    // one source for host and device, if asked for (kokkos_linalg.hh)
+    if constexpr (kokkos::linalg::is_ported<T>) {
+      if (kokkos::linalg::enabled()) {
+        return kokkos::linalg::vecdot(a, b);
+      }
+    }
     DeviceGuard device_guard{a.get_device_id()};
     if (&a.get_collection() != &b.get_collection()) {
         throw FieldError("vecdot: fields must belong to the same collection");
@@ -1040,6 +1047,12 @@ reduction_result_t<T> vecdot_device(const TypedField<T, DeviceSpace>& a,
 
 template <typename T>
 reduction_result_t<T> norm_sq_device(const TypedField<T, DeviceSpace>& x) {
+    // one source for host and device, if asked for (kokkos_linalg.hh)
+    if constexpr (kokkos::linalg::is_ported<T>) {
+      if (kokkos::linalg::enabled()) {
+        return kokkos::linalg::norm_sq(x);
+      }
+    }
     DeviceGuard device_guard{x.get_device_id()};
     internal::check_contiguous("norm_sq", x);
     // norm_sq(x) == vecdot(x, x): conj_product(x, x) = |x|^2 for complex
@@ -1063,6 +1076,13 @@ reduction_result_t<T> norm_sq_device(const TypedField<T, DeviceSpace>& x) {
 template <typename T>
 void axpy_device(T alpha, const TypedField<T, DeviceSpace>& x,
                  TypedField<T, DeviceSpace>& y) {
+    // one source for host and device, if asked for (kokkos_linalg.hh)
+    if constexpr (kokkos::linalg::is_ported<T>) {
+      if (kokkos::linalg::enabled()) {
+        kokkos::linalg::axpy(alpha, x, y);
+        return;
+      }
+    }
     DeviceGuard device_guard{x.get_device_id()};
     if (&x.get_collection() != &y.get_collection()) {
         throw FieldError("axpy: fields must belong to the same collection");
@@ -1092,6 +1112,13 @@ void axpy_device(T alpha, const TypedField<T, DeviceSpace>& x,
 
 template <typename T>
 void scal_device(T alpha, TypedField<T, DeviceSpace>& x) {
+    // one source for host and device, if asked for (kokkos_linalg.hh)
+    if constexpr (kokkos::linalg::is_ported<T>) {
+      if (kokkos::linalg::enabled()) {
+        kokkos::linalg::scal(alpha, x);
+        return;
+      }
+    }
     DeviceGuard device_guard{x.get_device_id()};
     internal::check_contiguous("scal", x);
     using DS = DeviceScalar<T>;
@@ -1110,6 +1137,13 @@ void scal_device(T alpha, TypedField<T, DeviceSpace>& x) {
 template <typename T>
 void axpby_device(T alpha, const TypedField<T, DeviceSpace>& x, T beta,
                   TypedField<T, DeviceSpace>& y) {
+    // one source for host and device, if asked for (kokkos_linalg.hh)
+    if constexpr (kokkos::linalg::is_ported<T>) {
+      if (kokkos::linalg::enabled()) {
+        kokkos::linalg::axpby(alpha, x, beta, y);
+        return;
+      }
+    }
     DeviceGuard device_guard{x.get_device_id()};
     if (&x.get_collection() != &y.get_collection()) {
         throw FieldError("axpby: fields must belong to the same collection");
@@ -1137,6 +1171,13 @@ void axpby_device(T alpha, const TypedField<T, DeviceSpace>& x, T beta,
 template <typename T>
 void copy_device(const TypedField<T, DeviceSpace>& src,
                  TypedField<T, DeviceSpace>& dst) {
+    // one source for host and device, if asked for (kokkos_linalg.hh)
+    if constexpr (kokkos::linalg::is_ported<T>) {
+      if (kokkos::linalg::enabled()) {
+        kokkos::linalg::copy(src, dst);
+        return;
+      }
+    }
     DeviceGuard device_guard{src.get_device_id()};
     if (&src.get_collection() != &dst.get_collection()) {
         throw FieldError("copy: fields must belong to the same collection");
@@ -1233,6 +1274,12 @@ template <typename T>
 reduction_result_t<T> axpy_norm_sq_device(T alpha,
                                           const TypedField<T, DeviceSpace>& x,
                                           TypedField<T, DeviceSpace>& y) {
+    // one source for host and device, if asked for (kokkos_linalg.hh)
+    if constexpr (kokkos::linalg::is_ported<T>) {
+      if (kokkos::linalg::enabled()) {
+        return kokkos::linalg::axpy_norm_sq(alpha, x, y);
+      }
+    }
     DeviceGuard device_guard{x.get_device_id()};
     if (&x.get_collection() != &y.get_collection()) {
         throw FieldError("axpy_norm_sq: fields must belong to the same collection");
@@ -1492,6 +1539,9 @@ std::array<reduction_result_t<RT>, 3> pipelined_cg_dots_device(
     const TypedField<RT, DeviceSpace>& r,
     const TypedField<RT, DeviceSpace>& u,
     const TypedField<RT, DeviceSpace>& w) {
+    if (kokkos::linalg::enabled()) {
+        return kokkos::linalg::pipelined_cg_dots(r, u, w);
+    }
     DeviceGuard device_guard{r.get_device_id()};
     using Acc = reduction_result_t<RT>;
     internal::check_pipelined_cg_operands(r, u, w);

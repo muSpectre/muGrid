@@ -576,5 +576,11 @@ def test_build_without_kokkos_says_so():
                  lambda: muGrid.kokkos.vecdot(a, b)):
         with pytest.raises(RuntimeError, match="built without Kokkos"):
             call()
+    # the linear algebra stays on its native kernels
+    assert not muGrid.kokkos.linalg_enabled()
+    with pytest.raises(RuntimeError, match="built without Kokkos"):
+        muGrid.kokkos.set_linalg_enabled(True)
+    muGrid.kokkos.set_linalg_enabled(False)
+    assert not muGrid.kokkos.linalg_enabled()
     # Nothing was started by asking
     assert muGrid.runtime_state() in ("not started", "running")

@@ -34,6 +34,7 @@
  */
 
 #include "linalg/linalg.hh"
+#include "kokkos/kokkos_linalg.hh"
 #include "collection/field_collection.hh"
 #include "collection/field_collection_global.hh"
 #include "core/exception.hh"
@@ -274,6 +275,12 @@ promoted_t<T> full_norm_sq(const TypedField<T, HostSpace>& x) {
 template <typename T>
 promoted_t<T> vecdot_host(const TypedField<T, HostSpace>& a,
                           const TypedField<T, HostSpace>& b) {
+    // one source for host and device, if asked for (kokkos_linalg.hh)
+    if constexpr (kokkos::linalg::is_ported<T>) {
+      if (kokkos::linalg::enabled()) {
+        return kokkos::linalg::vecdot(a, b);
+      }
+    }
     if (&a.get_collection() != &b.get_collection()) {
         throw FieldError("vecdot: fields must belong to the same collection");
     }
@@ -304,6 +311,13 @@ promoted_t<T> vecdot_host(const TypedField<T, HostSpace>& a,
 template <typename T>
 void axpy_host(T alpha, const TypedField<T, HostSpace>& x,
                TypedField<T, HostSpace>& y) {
+    // one source for host and device, if asked for (kokkos_linalg.hh)
+    if constexpr (kokkos::linalg::is_ported<T>) {
+      if (kokkos::linalg::enabled()) {
+        kokkos::linalg::axpy(alpha, x, y);
+        return;
+      }
+    }
     if (&x.get_collection() != &y.get_collection()) {
         throw FieldError("axpy: fields must belong to the same collection");
     }
@@ -317,6 +331,13 @@ void axpy_host(T alpha, const TypedField<T, HostSpace>& x,
 
 template <typename T>
 void scal_host(T alpha, TypedField<T, HostSpace>& x) {
+    // one source for host and device, if asked for (kokkos_linalg.hh)
+    if constexpr (kokkos::linalg::is_ported<T>) {
+      if (kokkos::linalg::enabled()) {
+        kokkos::linalg::scal(alpha, x);
+        return;
+      }
+    }
     // Operate on full buffer using Eigen
     x.eigen_vec() *= alpha;
 }
@@ -324,6 +345,13 @@ void scal_host(T alpha, TypedField<T, HostSpace>& x) {
 template <typename T>
 void axpby_host(T alpha, const TypedField<T, HostSpace>& x, T beta,
                 TypedField<T, HostSpace>& y) {
+    // one source for host and device, if asked for (kokkos_linalg.hh)
+    if constexpr (kokkos::linalg::is_ported<T>) {
+      if (kokkos::linalg::enabled()) {
+        kokkos::linalg::axpby(alpha, x, beta, y);
+        return;
+      }
+    }
     if (&x.get_collection() != &y.get_collection()) {
         throw FieldError("axpby: fields must belong to the same collection");
     }
@@ -338,6 +366,13 @@ void axpby_host(T alpha, const TypedField<T, HostSpace>& x, T beta,
 template <typename T>
 void copy_host(const TypedField<T, HostSpace>& src,
                TypedField<T, HostSpace>& dst) {
+    // one source for host and device, if asked for (kokkos_linalg.hh)
+    if constexpr (kokkos::linalg::is_ported<T>) {
+      if (kokkos::linalg::enabled()) {
+        kokkos::linalg::copy(src, dst);
+        return;
+      }
+    }
     if (&src.get_collection() != &dst.get_collection()) {
         throw FieldError("copy: fields must belong to the same collection");
     }
@@ -351,6 +386,12 @@ void copy_host(const TypedField<T, HostSpace>& src,
 
 template <typename T>
 promoted_t<T> norm_sq_host(const TypedField<T, HostSpace>& x) {
+    // one source for host and device, if asked for (kokkos_linalg.hh)
+    if constexpr (kokkos::linalg::is_ported<T>) {
+      if (kokkos::linalg::enabled()) {
+        return kokkos::linalg::norm_sq(x);
+      }
+    }
     const auto& coll = x.get_collection();
     if (coll.get_domain() == FieldCollection::ValidityDomain::Global) {
         const auto& global_coll = static_cast<const GlobalFieldCollection&>(coll);
@@ -378,6 +419,12 @@ promoted_t<T> norm_sq_host(const TypedField<T, HostSpace>& x) {
 template <typename T>
 promoted_t<T> axpy_norm_sq_host(T alpha, const TypedField<T, HostSpace>& x,
                                 TypedField<T, HostSpace>& y) {
+    // one source for host and device, if asked for (kokkos_linalg.hh)
+    if constexpr (kokkos::linalg::is_ported<T>) {
+      if (kokkos::linalg::enabled()) {
+        return kokkos::linalg::axpy_norm_sq(alpha, x, y);
+      }
+    }
     if (&x.get_collection() != &y.get_collection()) {
         throw FieldError("axpy_norm_sq: fields must belong to the same collection");
     }
@@ -512,6 +559,9 @@ std::array<Real, 3> pipelined_cg_dots<Real, HostSpace>(
     const TypedField<Real, HostSpace>& r, const TypedField<Real, HostSpace>& u,
     const TypedField<Real, HostSpace>& w) {
     internal::check_pipelined_cg_operands(r, u, w);
+    if (kokkos::linalg::enabled()) {
+        return kokkos::linalg::pipelined_cg_dots(r, u, w);
+    }
     const auto& coll = r.get_collection();
     const Index_t nb_components_per_pixel =
         r.get_nb_components() * r.get_nb_sub_pts();
@@ -591,6 +641,9 @@ std::array<Real, 3> pipelined_cg_dots<Real32, HostSpace>(
     // its extent from r, so a u or w with fewer entries would be read past
     // its end.
     internal::check_pipelined_cg_operands(r, u, w);
+    if (kokkos::linalg::enabled()) {
+        return kokkos::linalg::pipelined_cg_dots(r, u, w);
+    }
     const auto& coll = r.get_collection();
     const Index_t nb_components_per_pixel =
         r.get_nb_components() * r.get_nb_sub_pts();

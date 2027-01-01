@@ -33,6 +33,7 @@
 
 #include "field/field_typed.hh"
 #include "kokkos/kokkos_kernels.hh"
+#include "kokkos/kokkos_linalg.hh"
 #include "kokkos/kokkos_runtime.hh"
 
 #include <pybind11/pybind11.h>
@@ -114,6 +115,15 @@ void add_kokkos(py::module & mod) {
           "Number of threads of the default execution space.");
   sub.def("find_foreign_kokkos", &kokkos::find_foreign_kokkos,
           "Loaded libraries, other than muGrid, that export Kokkos.");
+  sub.def("linalg_enabled", &kokkos::linalg::enabled,
+          "Whether muGrid.linalg runs its conjugate-gradients operations "
+          "(axpy, scal, axpby, copy, vecdot, norm_sq, axpy_norm_sq, "
+          "pipelined_cg_dots) on real fields through Kokkos instead of the "
+          "native kernels. Off unless the environment variable "
+          "MUGRID_LINALG_BACKEND is \"kokkos\" or set_linalg_enabled(True).");
+  sub.def("set_linalg_enabled", &kokkos::linalg::set_enabled, "enable"_a,
+          "Switch muGrid.linalg between the Kokkos kernels and the native "
+          "ones. Raises a RuntimeError for True in a build without Kokkos.");
 
   sub.def(
       "laplace",
