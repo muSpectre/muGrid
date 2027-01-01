@@ -258,11 +258,6 @@ namespace muGrid {
                                     Index_t element_size = 1) const;
 
         /**
-         * Return the storage order
-         */
-        virtual StorageOrder get_storage_order() const;
-
-        /**
          * evaluate and return the number of components in an iterate when
          * iterating over this field
          */
@@ -350,8 +345,7 @@ namespace muGrid {
 
         /**
          * Deep copy the field values from another field, performing a
-         * host<->device transfer and a storage-order (AoS<->SoA) conversion as
-         * needed. The source field must have the same scalar type and a
+         * host<->device transfer as needed. The source field must have the same scalar type and a
          * compatible logical layout (same number of buffer entries). This is a
          * type-erased entry point: the concrete implementation dispatches on
          * the source field's memory space.

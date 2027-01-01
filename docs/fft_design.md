@@ -13,38 +13,28 @@ axis 1 split over $P_2 = P$).
 
 ## Storage order
 
-A field with $n_c$ components on $M$ pixels (ghosts included) is stored in one
-of two layouts. With pixel index $p$ and component index $c$, the linear
-offset of entry $(c, p)$ is
+A field with $n_c$ components on $M$ pixels (ghosts included) is stored as a
+structure of arrays in every memory space (`HostSpace`, `CUDASpace`,
+`ROCmSpace`): with pixel index $p$ and component index $c$, the linear offset
+of entry $(c, p)$ is $c\,M + p$.
 
-| Layout | Offset | Used for |
-|---|---|---|
-| Array of structures (AoS) | $c + n_c\,p$ | `HostSpace` (CPU) |
-| Structure of arrays (SoA) | $c\,M + p$ | `CUDASpace`, `ROCmSpace` (GPU) |
+On the GPU, threads that process consecutive pixels of one component access
+consecutive addresses, which the hardware coalesces into few memory
+transactions. Each component also has unit stride, which cuFFT requires for
+real-to-complex (R2C) and complex-to-real (C2R) transforms: cuFFT does not
+support strided real data for R2C/C2R.
 
-- **SoA on the GPU.** Threads that process consecutive pixels of one component
-  access consecutive addresses, which the hardware coalesces into few memory
-  transactions. SoA also gives each component unit stride, which cuFFT
-  requires for real-to-complex (R2C) and complex-to-real (C2R) transforms:
-  cuFFT does not support strided real data for R2C/C2R.
-- **AoS on the CPU.** All components of a pixel share a cache line, which
-  suits kernels that operate on whole per-pixel vectors or tensors.
-
-The engine's FFT work buffers and the MPI transposes use the storage order of
-the memory space they live in, so no transform ever converts between layouts.
-The engine verifies once, at construction, that its real-space and
-Fourier-space collections share a storage order; `fft()`/`ifft()` only accept
-fields from these collections, so every transform sees a single layout.
+The engine's FFT work buffers and the MPI transposes have the same order, so
+no transform converts between layouts.
 
 ## Strides
 
 For a buffer of extent $L_0 \times L_1 [\times L_2]$ (ghosts included) with
 $M = \prod_\alpha L_\alpha$ pixels, the element strides are
 
-| | component | axis 0 | axis 1 | axis 2 |
-|---|---|---|---|---|
-| AoS | $1$ | $n_c$ | $n_c L_0$ | $n_c L_0 L_1$ |
-| SoA | $M$ | $1$ | $L_0$ | $L_0 L_1$ |
+| component | axis 0 | axis 1 | axis 2 |
+|---|---|---|---|
+| $M$ | $1$ | $L_0$ | $L_0 L_1$ |
 
 The first interior pixel sits at pixel offset
 $g_0 + g_1 L_0 + g_2 L_0 L_1$ for left ghost counts $g_\alpha$. The backends
@@ -94,7 +84,7 @@ the same steps in reverse order with C2R in place of R2C.
 1. **Serial, $d$-dimensional.** If the whole grid is local and the backend
    supports $d$-dimensional transforms, one planned R2C transform over all
    $d$ axes is issued, with the component axis as a non-transformed batch axis
-   and input/output strides folded from the ghost and AoS/SoA layout. No work
+   and input/output strides folded from the ghost layout. No work
    buffer is used.
 
 2. **2D, MPI.** R2C along axis 0 into a work buffer of shape
@@ -129,9 +119,8 @@ $r = p_2 P_1 + p_1$.
 
 On the axis-by-axis and slab paths the engine issues one batched transform per
 component (batched over rows or planes), rather than one transform batched over
-components. With SoA storage each component is then a unit-stride array, which
-satisfies cuFFT's R2C/C2R constraint; with AoS storage the component offset is
-simply the starting address. The cost is $n_c$ backend calls instead of one;
+components. Each component is then a unit-stride array, which satisfies
+cuFFT's R2C/C2R constraint. The cost is $n_c$ backend calls instead of one;
 the serial $d$-dimensional path batches over components in a single call.
 
 ## MPI transposes
@@ -144,8 +133,8 @@ sends a disjoint block to each peer and receives into a disjoint block.
 
 - **Host memory:** one `MPI_Alltoallw` per transpose. Each peer's block is
   described by a derived datatype — `MPI_Type_create_subarray` for the spatial
-  block combined with `MPI_Type_contiguous` (AoS) or `MPI_Type_create_hvector`
-  (SoA) for the components — so there is no explicit pack/unpack buffer and
+  block combined with `MPI_Type_create_hvector` for the components — so
+  there is no explicit pack/unpack buffer and
   the MPI library performs the strided access. Setting
   `MUGRID_STAGED_TRANSPOSE=1` selects the contiguous-staging exchange below on
   the host as well.

@@ -328,21 +328,12 @@ namespace muGrid {
 
         /**
          * @brief Spatial strides, component stride and interior offset of a
-         *        field with @p nb_components components.
+         *        field.
          *
-         * The layouts differ, and nothing in the field API makes that visible
-         * at the call site:
-         *
-         *  - array-of-structures (the host default) — component stride 1,
-         *    spatial strides scaled by the component count;
-         *  - structure-of-arrays (the device, and host collections made so)
-         *    — spatial stride 1, one component a
-         *    whole (ghosted) grid apart, which is what makes a warp's access
-         *    to one component contiguous.
-         *
-         * A scalar field is identical under both, so a kernel that used the
-         * wrong layout would be correct on a 1-component input yet scramble
-         * its multi-component output. @p aos selects the layout.
+         * Fields are stored as a structure of arrays in every memory space:
+         * spatial stride 1 along the first axis, one component a whole
+         * (ghosted) grid apart, which is what makes a warp's access to one
+         * component contiguous on a device.
          */
         struct Strides {
             std::array<Index_t, Dim> spatial;
@@ -350,14 +341,13 @@ namespace muGrid {
             Index_t offset;  //!< buffer origin to the first interior entry
         };
 
-        static Strides strides_of(
-            const std::array<Index_t, Dim> & nb_with_ghosts,
-            Index_t nb_components, bool aos) {
+        static Strides
+        strides_of(const std::array<Index_t, Dim> & nb_with_ghosts) {
             Strides s{};
             Index_t nb_pts{1};
             for (Dim_t d = 0; d < Dim; ++d) { nb_pts *= nb_with_ghosts[d]; }
-            Index_t stride{aos ? nb_components : Index_t{1}};
-            s.component = aos ? Index_t{1} : nb_pts;
+            Index_t stride{1};
+            s.component = nb_pts;
             s.offset = 0;
             for (Dim_t d = 0; d < Dim; ++d) {
                 s.spatial[d] = stride;
@@ -374,12 +364,8 @@ namespace muGrid {
                           TypedFieldBase<T> & grads) const {
             std::array<Index_t, Dim> ng{};
             const auto n = this->validate(rho, moments, grads, ng);
-            // The three fields are checked to live on one collection, so
-            // they share a layout
-            const bool aos{moments.get_storage_order() !=
-                           StorageOrder::StructureOfArrays};
-            const auto rs = strides_of(ng, 1, true);
-            const auto ms = strides_of(ng, NB_NODAL_MOMENTS, aos);
+            const auto rs = strides_of(ng);
+            const auto ms = strides_of(ng);
             const T * r = rho.data() + rs.offset;
             T * m = moments.data() + ms.offset;
             T * g = grads.data() + ms.offset;
@@ -413,9 +399,8 @@ namespace muGrid {
             DeviceGuard device_guard{rho.get_device_id()};
             std::array<Index_t, Dim> ng{};
             const auto n = this->validate(rho, moments, grads, ng);
-            // Device buffers are structure-of-arrays; see strides_of().
-            const auto rs = strides_of(ng, 1, false);
-            const auto ms = strides_of(ng, NB_NODAL_MOMENTS, false);
+            const auto rs = strides_of(ng);
+            const auto ms = strides_of(ng);
             const T * r = rho.view().data() + rs.offset;
             T * m = moments.view().data() + ms.offset;
             T * g = grads.view().data() + ms.offset;

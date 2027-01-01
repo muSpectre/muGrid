@@ -11,9 +11,8 @@
  * correctly exclude ghost regions from their computations, which is essential
  * for MPI-parallel computations where ghost values are duplicated.
  *
- * The tests specifically cover the SoA (Structure of Arrays) memory layout
- * used on GPUs, which requires different memory access patterns than the
- * AoS (Array of Structures) layout used on CPUs.
+ * Fields are structures of arrays in every memory space, so the same tests
+ * cover host and device.
  *
  * Copyright © 2025 Lars Pastewka
  *
@@ -1017,14 +1016,12 @@ TEST_CASE("norm_sq_asymmetric_ghosts_3d") {
 }
 
 /* ---------------------------------------------------------------------- */
-/* Deep copy layout conversion tests                                       */
+/* Deep copy tests                                                         */
 /* ---------------------------------------------------------------------- */
 
 /**
- * Test deep_copy from CPU (AoS) to GPU (SoA) with layout conversion.
- *
- * deep_copy now performs automatic layout conversion between AoS (CPU) and
- * SoA (GPU) formats, so logical field values are preserved across the copy.
+ * Test deep_copy from CPU to GPU: the logical field values are preserved
+ * across the copy.
  */
 TEST_CASE("deep_copy_cpu_to_gpu_constant_values") {
     constexpr Index_t len{8};
@@ -1036,7 +1033,7 @@ TEST_CASE("deep_copy_cpu_to_gpu_constant_values") {
     DynGridIndex nb_ghosts_left{1, 1};
     DynGridIndex nb_ghosts_right{1, 1};
 
-    // Create CPU decomposition (AoS layout)
+    // Create CPU decomposition
     Communicator comm_cpu{};
     CartesianDecomposition decomp_cpu{comm_cpu, nb_domain_grid_pts,
                                       nb_subdivisions, nb_ghosts_left,
@@ -1083,8 +1080,8 @@ TEST_CASE("deep_copy_cpu_to_gpu_constant_values") {
 /**
  * Test round-trip deep_copy: CPU -> GPU -> CPU preserves values.
  *
- * This test uses non-constant values to verify that layout conversion
- * correctly transforms between AoS (CPU) and SoA (GPU) formats and back.
+ * This test uses non-constant values to verify that every value arrives
+ * where it belongs and comes back.
  */
 TEST_CASE("deep_copy_round_trip_cpu_gpu_cpu") {
     constexpr Index_t len{8};
@@ -1150,9 +1147,8 @@ TEST_CASE("deep_copy_round_trip_cpu_gpu_cpu") {
 /**
  * Test deep_copy with non-constant values and verify via norm_sq.
  *
- * This test fills the CPU field with a pattern, copies to GPU (with automatic
- * AoS->SoA layout conversion), and verifies that norm_sq produces the same
- * result on both devices.
+ * This test fills the CPU field with a pattern, copies to GPU, and verifies
+ * that norm_sq produces the same result on both devices.
  */
 TEST_CASE("deep_copy_cpu_to_gpu_varying_values") {
     constexpr Index_t len{8};
@@ -1163,7 +1159,7 @@ TEST_CASE("deep_copy_cpu_to_gpu_varying_values") {
     DynGridIndex nb_ghosts_left{1, 1};
     DynGridIndex nb_ghosts_right{1, 1};
 
-    // Create CPU decomposition (AoS layout)
+    // Create CPU decomposition
     Communicator comm_cpu{};
     CartesianDecomposition decomp_cpu{comm_cpu, nb_domain_grid_pts,
                                       nb_subdivisions, nb_ghosts_left,

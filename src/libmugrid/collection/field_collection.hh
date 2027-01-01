@@ -122,22 +122,11 @@ namespace muGrid {
          * @param nb_sub_pts Specification of pixel subdivision. This is a map
          * that of a string (the name of the subdivision scheme) to the number
          * of subdivisions
-         * @param storage_order Storage order of the pixels vs subdivision
-         * portion of the field. In a column-major storage order, the pixel
-         * subdivision (i.e. the components of the field) are stored next to
-         * each other in memory, while in a row-major storage order for each
-         * component the pixels are stored next to each other in memory. (This
-         * is also sometimes called the array of structures vs. structure of
-         * arrays storage order.) Important: The pixels or subpoints have their
-         * own storage order that is not affected by this setting. Ignored
-         * for device collections, which always use StructureOfArrays (see
-         * CUDASpace in memory/memory_space.hh for the rationale).
          * @param device where to allocate field memory
          */
         FieldCollection(
             ValidityDomain domain, Dim_t spatial_dimension,
             const SubPtMap_t & nb_sub_pts,
-            StorageOrder storage_order = StorageOrder::ArrayOfStructures,
             Device device = Device::cpu());
 
        public:
@@ -746,9 +735,6 @@ namespace muGrid {
         //! return strides of the pixels
         virtual Shape_t get_pixels_strides(Index_t element_size = 1) const = 0;
 
-        //! return the storage order of the pixels vs. subpoints
-        StorageOrder get_storage_order() const;
-
         //! return the device for all fields in this collection
         Device get_device() const;
 
@@ -920,9 +906,6 @@ namespace muGrid {
 
         //! total number of pixels for the buffer (including padding regions)
         Index_t nb_buffer_pixels{Unknown};
-
-        //! storage order of the components (AoS or SoA)
-        StorageOrder storage_order;
 
         //! device for all fields in this collection
         Device device;

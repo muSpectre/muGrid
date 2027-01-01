@@ -92,7 +92,8 @@ FIELDS = [
     # peak memory in GB, summed over the ranks
     "host_mem_gb", "device_mem_gb",
     # where the components of a pixel sit in host memory, "aos" or "soa"
-    # (blank: "aos", the only layout before it was a choice), and the part
+    # (blank: "aos", the only layout before it was a choice; "soa" is the
+    # only one since the choice was removed), and the part
     # of `secs` spent applying the operator (kernel and halo exchange)
     "host_layout", "apply_secs",
 ]

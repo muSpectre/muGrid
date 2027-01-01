@@ -29,7 +29,7 @@ together with 3D and MPI variants of the Poisson and homogenization examples.
 | `field_collection.py` | Creating a `GlobalFieldCollection`, get-or-create with `real_field`, writing through the pixel view `.p`. |
 | `scalar.py` | Shapes of a scalar field (`[1, nx, ny]`, one sub-point) versus a one-component field (`[1, 1, nx, ny]`). |
 | `components.py` | A tensor-valued field (`(2, 2)` components per pixel). |
-| `sub_points.py` | Fields on sub-points (`nb_sub_pts={"element": 5}`) and the two views `.s` (sub-point axis separate) and `.p` (sub-points folded into the components). |
+| `sub_points.py` | Fields on sub-points (`nb_sub_pts={"element": 5}`) and the two views `.s` (sub-point axis separate) and `.p` (sub-points folded into the last component axis, sub-points fastest). |
 | `io.py` | Writing a field collection to NetCDF with `FileIONetCDF` (skipped when µGrid is built without NetCDF). |
 
 ## FFT round trip

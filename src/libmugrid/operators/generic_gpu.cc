@@ -78,7 +78,7 @@ namespace muGrid {
 
         // Compute traversal parameters (use device storage order)
         // is_transpose=false for apply operation
-        const auto params = this->compute_traversal_params<DefaultDeviceSpace::storage_order>(
+        const auto params = this->compute_traversal_params(
             collection, nb_nodal_components, nb_quad_components, false);
 
         // Ensure the device sparse operator is cached (built on the host with
@@ -150,7 +150,7 @@ namespace muGrid {
 
         // Compute traversal parameters (use device storage order)
         // is_transpose=true for transpose operation
-        const auto params = this->compute_traversal_params<DefaultDeviceSpace::storage_order>(
+        const auto params = this->compute_traversal_params(
             collection, nb_nodal_components, nb_quad_components, true);
 
         // Ensure the device sparse operator is cached (built on the host with

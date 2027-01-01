@@ -5,7 +5,7 @@
  *
  * @date   17 May 2020
  *
- * @brief  Useful fixtures to perform tests on pre-created fields, field_maps,
+ * @brief  Useful fixtures to perform tests on pre-created fields,
  *         and field_collections
  *
  * Copyright © 2020 Till Junge
@@ -41,8 +41,6 @@
 #include "field/field_typed.hh"
 #include "collection/field_collection_global.hh"
 #include "collection/field_collection_local.hh"
-#include "field/field_map.hh"
-#include "field/field_map_static.hh"
 
 namespace muGrid {
   struct BaseFixture {
@@ -72,70 +70,6 @@ namespace muGrid {
     }
     LocalFieldCollection fc;
     constexpr static size_t size{3};
-  };
-
-  template <typename T, class CollectionFixture>
-  struct FieldMapFixture : public CollectionFixture {
-    using type = T;
-    FieldMapFixture()
-        : CollectionFixture{},
-          scalar_field{dynamic_cast<TypedField<T> &>(
-              this->fc.template register_field<T>(
-                  "scalar_field", 1, this->sub_division_tag()))},
-          vector_field{dynamic_cast<TypedField<T> &>(
-              this->fc.template register_field<T>(
-                  "vector_field", BaseFixture::Dim, this->sub_division_tag()))},
-          matrix_field{dynamic_cast<TypedField<T> &>(
-              this->fc.template register_field<T>(
-                  "matrix_field", BaseFixture::Dim * BaseFixture::Dim,
-                  this->sub_division_tag()))},
-          T4_field{dynamic_cast<TypedField<T> &>(
-              this->fc.template register_field<T>(
-                  "tensor4_field", ipow(BaseFixture::Dim, 4),
-                  this->sub_division_tag()))},
-          scalar_quad{scalar_field, IterUnit::SubPt},
-          scalar_pixel{scalar_field, IterUnit::Pixel},
-          vector_quad{vector_field, IterUnit::SubPt},
-          vector_pixel{vector_field, IterUnit::Pixel},
-          matrix_quad{matrix_field, BaseFixture::Dim, IterUnit::SubPt},
-          matrix_pixel{matrix_field, BaseFixture::Dim, IterUnit::Pixel} {}
-    TypedField<T> & scalar_field;
-    TypedField<T> & vector_field;
-    TypedField<T> & matrix_field;
-    TypedField<T> & T4_field;
-
-    FieldMap<T, Mapping::Mut> scalar_quad;
-    FieldMap<T, Mapping::Mut> scalar_pixel;
-    FieldMap<T, Mapping::Mut> vector_quad;
-    FieldMap<T, Mapping::Mut> vector_pixel;
-    FieldMap<T, Mapping::Mut> matrix_quad;
-    FieldMap<T, Mapping::Mut> matrix_pixel;
-  };
-
-  /* ---------------------------------------------------------------------- */
-  struct SubDivisionFixture : public GlobalFieldCollectionFixture {
-    constexpr static Dim_t NbFreeSubDiv{7};
-    constexpr static Dim_t NbComponent{2};
-    SubDivisionFixture()
-        : GlobalFieldCollectionFixture{},
-          pixel_field{dynamic_cast<RealField &>(
-              this->fc.register_real_field("pixel_field", NbComponent,
-                                           PixelTag))},
-          quad_pt_field{dynamic_cast<RealField &>(
-              this->fc.register_real_field(
-                  "quad_pt_field", NbComponent, sub_division_tag()))},
-          pixel_map{pixel_field}, quad_pt_map{quad_pt_field},
-          pixel_quad_pt_map{quad_pt_field, IterUnit::Pixel} {};
-
-    RealField & pixel_field;
-    RealField & quad_pt_field;
-
-    // mapping over their natural subdivision
-    FieldMap<Real, Mapping::Mut> pixel_map;
-    FieldMap<Real, Mapping::Mut> quad_pt_map;
-
-    // mapping over their pixel-aggregate view
-    FieldMap<Real, Mapping::Mut> pixel_quad_pt_map;
   };
 }  // namespace muGrid
 

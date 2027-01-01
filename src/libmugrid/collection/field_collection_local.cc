@@ -40,8 +40,7 @@ namespace muGrid {
     LocalFieldCollection::LocalFieldCollection(Dim_t spatial_dimension,
                                                const SubPtMap_t & nb_sub_pts,
                                                Device device)
-        : Parent{ValidityDomain::Local, spatial_dimension, nb_sub_pts,
-                 StorageOrder::ArrayOfStructures, device},
+        : Parent{ValidityDomain::Local, spatial_dimension, nb_sub_pts, device},
           name{std::string{"LocalFieldCollectionName"}} {}
 
     /* ---------------------------------------------------------------------- */
@@ -49,8 +48,7 @@ namespace muGrid {
                                                const std::string & name,
                                                const SubPtMap_t & nb_sub_pts,
                                                Device device)
-        : Parent{ValidityDomain::Local, spatial_dimension, nb_sub_pts,
-                 StorageOrder::ArrayOfStructures, device},
+        : Parent{ValidityDomain::Local, spatial_dimension, nb_sub_pts, device},
           name{name} {}
 
     /* ---------------------------------------------------------------------- */

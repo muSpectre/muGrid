@@ -60,14 +60,11 @@ namespace muGrid {
          * @param spatial_dimension number of spatial dimensions, must be 1, 2,
          * 3, or Unknown
          * @param nb_sub_pts number of quadrature points per pixel/voxel
-         * @param storage_order storage order for field components (ignored
-         * for device collections, which always use StructureOfArrays)
          * @param device where to allocate field memory
          */
         GlobalFieldCollection(
             Dim_t spatial_dimension,
             const SubPtMap_t & nb_sub_pts = {},
-            StorageOrder storage_order = StorageOrder::ArrayOfStructures,
             Device device = Device::cpu());
 
         /**
@@ -79,9 +76,6 @@ namespace muGrid {
          * @param subdomain_locations_with_ghosts location of the current
          * subdomain within the global grid
          * @param nb_sub_pts number of quadrature points per pixel/voxel
-         * @param storage_order storage order for field components (ignored
-         * for device collections, which always use StructureOfArrays); also
-         * selects the pixel order (see initialise())
          * @param nb_ghosts_left number of ghost layers on the low side of
          * each axis (empty means none)
          * @param nb_ghosts_right number of ghost layers on the high side of
@@ -93,7 +87,6 @@ namespace muGrid {
             const DynGridIndex & nb_subdomain_grid_pts_with_ghosts = {},
             const DynGridIndex & subdomain_locations_with_ghosts = {},
             const SubPtMap_t & nb_sub_pts = {},
-            StorageOrder storage_order = StorageOrder::ArrayOfStructures,
             const DynGridIndex & nb_ghosts_left = {},
             const DynGridIndex & nb_ghosts_right = {},
             Device device = Device::cpu());
@@ -105,15 +98,6 @@ namespace muGrid {
          * @param subdomain_locations_with_ghosts location of the current
          * subdomain within the global grid
          * @param pixels_strides strides specifying memory layout of the pixels
-         * @param storage_order Storage order of the pixels vs subdivision
-         * portion of the field. In a column-major storage order, the pixel
-         * subdivision (i.e. the components of the field) are stored next to
-         * each other in memory, while in a row-major storage order, for each
-         * component the pixels are stored next to each other in memory. (This
-         * is also sometimes called the array of structures vs. structure of
-         * arrays storage order.) Important: The pixels or subpoints have their
-         * own storage order that is not affected by this setting. Ignored
-         * for device collections, which always use StructureOfArrays.
          * @param device where to allocate field memory
          */
         GlobalFieldCollection(
@@ -122,36 +106,6 @@ namespace muGrid {
             const DynGridIndex & subdomain_locations_with_ghosts,
             const DynGridIndex & pixels_strides,
             const SubPtMap_t & nb_sub_pts = {},
-            StorageOrder storage_order = StorageOrder::ArrayOfStructures,
-            const DynGridIndex & nb_ghosts_left = {},
-            const DynGridIndex & nb_ghosts_right = {},
-            Device device = Device::cpu());
-
-        /**
-         * Constructor with initialisation
-         * @param nb_subdomain_grid_pts_with_ghosts number of grid points on the
-         * current MPI process (subdomain)
-         * @param subdomain_locations_with_ghosts location of the current
-         * subdomain within the global grid
-         * @param pixels_storage_order Storage order of the pixels
-         * @param storage_order Storage order of the pixels vs subdivision
-         * portion of the field. In a column-major storage order, the pixel
-         * subdivision (i.e. the components of the field) are stored next to
-         * each other in memory, while in a row-major storage order for each
-         * component the pixels are stored next to each other in memory. (This
-         * is also sometimes called the array of structures vs. structure of
-         * arrays storage order.) Important: The pixels or subpoints have their
-         * own storage order that is not affected by this setting. Ignored
-         * for device collections, which always use StructureOfArrays.
-         * @param device where to allocate field memory
-         */
-        GlobalFieldCollection(
-            const DynGridIndex & nb_domain_grid_pts,
-            const DynGridIndex & nb_subdomain_grid_pts_with_ghosts,
-            const DynGridIndex & subdomain_locations_with_ghosts,
-            StorageOrder pixels_storage_order,
-            const SubPtMap_t & nb_sub_pts = {},
-            StorageOrder storage_order = StorageOrder::ArrayOfStructures,
             const DynGridIndex & nb_ghosts_left = {},
             const DynGridIndex & nb_ghosts_right = {},
             Device device = Device::cpu());
@@ -208,8 +162,8 @@ namespace muGrid {
                         const DynGridIndex & nb_subdomain_grid_pts_with_ghosts,
                         const DynGridIndex & subdomain_locations_with_ghosts,
                         const DynGridIndex & pixels_strides,
-                        const DynGridIndex & nb_ghosts_left = {},
-                        const DynGridIndex & nb_ghosts_right = {});
+                        const DynGridIndex & nb_ghosts_left,
+                        const DynGridIndex & nb_ghosts_right);
 
         /**
          * freeze the problem size and allocate memory for all fields of the
@@ -221,8 +175,8 @@ namespace muGrid {
                         const GridIndex<Dim> & nb_subdomain_grid_pts,
                         const GridIndex<Dim> & subdomain_locations,
                         const GridIndex<Dim> & pixels_strides,
-                        const GridIndex<Dim> & nb_ghosts_left = {},
-                        const GridIndex<Dim> & nb_ghosts_right = {}) {
+                        const GridIndex<Dim> & nb_ghosts_left,
+                        const GridIndex<Dim> & nb_ghosts_right) {
             this->initialise(
                 DynGridIndex{nb_domain_grid_pts},
                 DynGridIndex{nb_subdomain_grid_pts},
@@ -233,16 +187,13 @@ namespace muGrid {
         /**
          * freeze the problem size and allocate memory for all fields of the
          * collection. Fields added later on will have their memory allocated
-         * upon construction. `pixels_storage_order` selects column-major
-         * pixel strides (first axis fastest) for ArrayOfStructures and
-         * row-major strides (last axis fastest) for StructureOfArrays;
-         * Automatic uses the collection's storage order.
+         * upon construction. The pixels are stored with the first axis
+         * fastest; pass strides for another pixel order.
          */
         void
         initialise(const DynGridIndex & nb_domain_grid_pts,
                    const DynGridIndex & nb_subdomain_grid_pts_with_ghosts = {},
                    const DynGridIndex & subdomain_locations_with_ghosts = {},
-                   StorageOrder pixels_storage_order = StorageOrder::Automatic,
                    const DynGridIndex & nb_ghosts_left = {},
                    const DynGridIndex & nb_ghosts_right = {});
 
@@ -256,13 +207,12 @@ namespace muGrid {
         initialise(const GridIndex<Dim> & nb_domain_grid_pts,
                    const GridIndex<Dim> & nb_subdomain_grid_pts = {},
                    const GridIndex<Dim> & subdomain_locations = {},
-                   StorageOrder pixels_storage_order = StorageOrder::Automatic,
                    const GridIndex<Dim> & nb_ghosts_left = {},
                    const GridIndex<Dim> & nb_ghosts_right = {}) {
             this->initialise(DynGridIndex{nb_domain_grid_pts},
                              DynGridIndex{nb_subdomain_grid_pts},
                              DynGridIndex{subdomain_locations},
-                             pixels_storage_order, DynGridIndex{nb_ghosts_left},
+                             DynGridIndex{nb_ghosts_left},
                              DynGridIndex{nb_ghosts_right});
         }
 
@@ -273,12 +223,11 @@ namespace muGrid {
 
         /**
          * obtain a new field collection with the same domain and pixels but a
-         * caller-specified memory device and component storage order. This is
-         * used, e.g., to build a host-resident (AoS) staging mirror of a
-         * device-resident collection for file I/O.
+         * caller-specified memory device. This is used, e.g., to build a
+         * host-resident staging mirror of a device-resident collection for
+         * file I/O.
          */
-        GlobalFieldCollection
-        get_empty_clone(Device device, StorageOrder storage_order) const;
+        GlobalFieldCollection get_empty_clone(Device device) const;
 
         //! return shape of the pixels
         Shape_t get_pixels_shape() const override;

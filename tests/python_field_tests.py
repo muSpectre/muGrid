@@ -119,7 +119,7 @@ class FieldCheck(unittest.TestCase):
         # Four components
         f2_cpp = fc.register_real_field("test-field2", 3, "quad")
         f2 = wrap_field(f2_cpp)
-        self.assertEqual(f2.p.shape, (4 * 3,) + self.nb_grid_pts)
+        self.assertEqual(f2.p.shape, (3 * 4,) + self.nb_grid_pts)
         self.assertEqual(f2.s.shape, (3, 4) + self.nb_grid_pts)
         # Check that we get those fields back
         self.assertEqual(fc.get_field("test-field"), f_cpp)
@@ -139,14 +139,16 @@ class FieldCheck(unittest.TestCase):
         # Access via DLPack - arrays from sg (full buffer)
         arr1 = f.sg  # SubPt layout with ghosts (full buffer)
         self.assertFalse(arr1.flags.owndata)
-        self.assertTrue(arr1.flags.f_contiguous)
+        # One block of pixels per sub-point, first grid axis fastest
+        self.assertTrue(arr1[0, 0].flags.f_contiguous)
+        self.assertEqual(arr1.strides[1], arr1[0, 0].nbytes)
 
         arr2 = f.p  # Pixel layout
         self.assertFalse(arr2.flags.owndata)
-        self.assertTrue(arr2.flags.f_contiguous)
+        self.assertTrue(arr2[0].flags.f_contiguous)
 
-        arr1[0, 0, 2, 1, 0] = 10  # f-contiguous
-        self.assertEqual(arr2[0, 2, 1, 0], 10)  # f-contiguous
+        arr1[0, 0, 2, 1, 0] = 10
+        self.assertEqual(arr2[0, 2, 1, 0], 10)
 
         f2_cpp = fc.register_real_field("test-field-2", 3, "quad")
         # Different fields should have different data buffers
@@ -154,60 +156,41 @@ class FieldCheck(unittest.TestCase):
             np.from_dlpack(f_cpp).ctypes.data != np.from_dlpack(f2_cpp).ctypes.data
         )
 
-    def test_col_major(self):
+    def test_structure_of_arrays(self):
+        """One block of pixels per component, the components counted with
+        their last index fastest and the pixels with their first"""
         dims = (3, 4)
         fc = muGrid.GlobalFieldCollection(
             self.nb_grid_pts, self.nb_grid_pts, (0,) * len(self.nb_grid_pts), {}
         )
         f_cpp = fc.register_real_field("test-field", dims)
         a = np.from_dlpack(f_cpp)
-        self.assertTrue(a.flags.f_contiguous)
-        self.assertEqual(
-            a.shape,
-            tuple(
-                list(dims)
-                + [
-                    1,
-                ]
-                + list(self.nb_grid_pts)
-            ),
-        )
-        strides = np.append([1], np.cumprod(dims))
-        strides = np.append(strides, strides[-1])
-        strides = np.append(strides, strides[-1] * np.cumprod(self.nb_grid_pts))
-        strides = 8 * strides[:-1]
+        self.assertEqual(a.shape, dims + (1,) + tuple(self.nb_grid_pts))
+        nb_pixels = int(np.prod(self.nb_grid_pts))
+        pixel_strides = np.append([1], np.cumprod(self.nb_grid_pts))[:-1]
+        strides = 8 * np.concatenate(
+            [[dims[1] * nb_pixels, nb_pixels, nb_pixels], pixel_strides])
         self.assertEqual(a.strides, tuple(strides))
+        for component in np.ndindex(*dims):
+            self.assertTrue(a[component][0].flags.f_contiguous)
 
-    def test_row_major(self):
-        # We need to specify the storage order twice and they mean different
-        # things.
+    def test_last_axis_fastest_pixels(self):
+        """With the pixels counted with their last index fastest (given as
+        strides) the whole array is C-contiguous"""
         dims = (3, 4)
+        pixel_strides = np.append(
+            [1], np.cumprod(self.nb_grid_pts[::-1]))[-2::-1]
         fc = muGrid.GlobalFieldCollection(
             self.nb_grid_pts,
             self.nb_grid_pts,
             [0] * len(self.nb_grid_pts),
-            muGrid.StorageOrder.StructureOfArrays,
+            [int(n) for n in pixel_strides],
             {},
-            muGrid.StorageOrder.StructureOfArrays,
         )
         f_cpp = fc.register_real_field("test-field", dims)
         a = np.from_dlpack(f_cpp)
         self.assertTrue(a.flags.c_contiguous)
-        self.assertEqual(
-            a.shape,
-            tuple(
-                list(dims)
-                + [
-                    1,
-                ]
-                + list(self.nb_grid_pts)
-            ),
-        )
-        strides = np.append([1], np.cumprod(self.nb_grid_pts[::-1]))
-        strides = np.append(strides, strides[-1])
-        strides = np.append(strides, strides[-1] * np.cumprod(dims[::-1]))
-        strides = 8 * strides[-2::-1]
-        self.assertEqual(a.strides, tuple(strides))
+        self.assertEqual(a.shape, dims + (1,) + tuple(self.nb_grid_pts))
 
     def test_local_field_collection(self):
         lfc_name = "ArbitraryLocalFieldCollectionName"
@@ -294,29 +277,36 @@ class FieldCheck(unittest.TestCase):
         self.assertEqual(len(coords), np.prod(self.nb_grid_pts))
 
     def test_pixel_view_multicomponent_subpts(self):
-        """The pixel-layout accessors must be zero-copy views with the C++
-        Pixel element order, also for fields where both the component count
-        and the sub-point count exceed one (where a plain C-order reshape
-        would silently copy and permute)."""
+        """Fields where both the last component count and the sub-point
+        count exceed one: the pixel layout merges the two with the
+        sub-points fastest, as a view."""
         fc = muGrid.GlobalFieldCollection(
             self.nb_grid_pts, sub_pts={"quad": 2}
         )
         field = wrap_field(fc.register_real_field("tensor", (3, 3), "quad"))
         sg = field.sg  # shape (3, 3, 2, *grid)
-        sg[...] = np.random.default_rng(42).standard_normal(sg.shape)
-
-        pg = field.pg  # shape (3, 6, *grid): sub-points folded into axis 1
-        self.assertTrue(np.shares_memory(pg, sg))
-        self.assertEqual(pg.shape, (3, 6) + tuple(self.nb_grid_pts))
-        # AoS folding: folded index v = c_last + nb_c_last * s
-        for c1 in range(3):
+        values = np.random.default_rng(42).standard_normal(sg.shape)
+        sg[...] = values
+        np.testing.assert_array_equal(field.sg, values)
+        self.assertTrue(np.shares_memory(field.pg, field.sg))
+        self.assertEqual(field.pg.shape, (3, 6) + tuple(self.nb_grid_pts))
+        for c in range(3):
             for s in range(2):
                 np.testing.assert_array_equal(
-                    pg[:, c1 + 3 * s], sg[:, c1, s]
-                )
-        # writes through the pixel view must hit the field buffer
-        pg[...] = 0.0
-        self.assertTrue(np.all(sg == 0.0))
+                    field.pg[:, c * 2 + s], values[:, c, s])
+                np.testing.assert_array_equal(
+                    field.p[:, c * 2 + s], values[:, c, s])
+        # A single last component: the pixel layout is a view, with the
+        # sub-points counted fastest
+        vector = wrap_field(fc.register_real_field("vec", (3, 1), "quad"))
+        vector.sg[...] = np.random.default_rng(7).standard_normal(
+            vector.sg.shape)
+        self.assertTrue(np.shares_memory(vector.pg, vector.sg))
+        self.assertEqual(vector.pg.shape, (3, 2) + tuple(self.nb_grid_pts))
+        for s in range(2):
+            np.testing.assert_array_equal(vector.pg[:, s], vector.sg[:, 0, s])
+        vector.pg[...] = 0.0
+        self.assertTrue(np.all(vector.sg == 0.0))
 
     def test_pixel_view_scalar_subpts(self):
         """Scalar fields with several sub-points: shape_pg and strides_p
@@ -335,31 +325,6 @@ class FieldCheck(unittest.TestCase):
         self.assertTrue(np.shares_memory(pg, sg))
         np.testing.assert_array_equal(pg, sg)
 
-    def test_pixel_view_soa_host_multicomponent_subpts(self):
-        """A structure-of-arrays collection folds sub-point-fastest
-        (v = c * nb_sub + s), array-of-structures component-fastest, so the
-        same .p index named different entries in the two storage orders --
-        and the device's default storage order is SoA (audit finding M1).
-        Where the orders differ, .p/.pg refuse SoA storage; .sg/.s index
-        components and sub-points separately and keep working."""
-        fc = muGrid.GlobalFieldCollection(
-            list(self.nb_grid_pts),
-            [],
-            [],
-            muGrid.StorageOrder.ArrayOfStructures,  # pixels: column-major
-            {"quad": 2},
-            muGrid.StorageOrder.StructureOfArrays,  # dof storage: SoA
-        )
-        field = wrap_field(fc.register_real_field("vec", (3,), "quad"))
-        sg = field.sg  # shape (3, 2, *grid)
-        sg[...] = np.random.default_rng(7).standard_normal(sg.shape)
-        with self.assertRaises(ValueError):
-            field.pg
-        with self.assertRaises(ValueError):
-            field.p
-        # Where the orders coincide (a single component), .p stays a view
-        scalar = wrap_field(fc.register_real_field("scalar", (1,), "quad"))
-        self.assertTrue(np.shares_memory(scalar.pg, scalar.sg))
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,7 +38,6 @@
 #include "grid/index_ops.hh"
 #include "field/field_typed.hh"
 #include "collection/field_collection.hh"
-#include "field/field_map.hh"
 #include "util/tensor_algebra.hh"
 
 #if defined(MUGRID_ENABLE_CUDA)
@@ -242,151 +241,6 @@ namespace muGrid {
 
   /* ---------------------------------------------------------------------- */
   template <typename T, typename MemorySpace>
-  template <typename M>
-  std::enable_if_t<is_host_space_v<M>, void>
-  TypedField<T, MemorySpace>::push_back(const T & value) {
-    if (this->is_global()) {
-      throw FieldError("push_back() makes no sense on global fields (you can't "
-                       "add individual pixels");
-    }
-    if (not this->has_nb_sub_pts()) {
-      throw FieldError("Can not push_back into a field before the number of "
-                       "sub-division points has been set for it");
-    }
-    if (this->nb_components != 1) {
-      throw FieldError("This is not a scalar field. push_back an array.");
-    }
-    const auto & nb_sub{this->get_nb_sub_pts()};
-    this->current_nb_entries += nb_sub;
-    const auto old_size{static_cast<Index_t>(this->values.size())};
-    const auto new_size{old_size + nb_sub};
-    // Array resize doesn't preserve data, so we need a temp copy
-    Array<T, MemorySpace> old_values(old_size);
-    muGrid::deep_copy(old_values, this->values);
-    muGrid::resize(this->values, new_size);
-    // Copy old data back
-    for (Index_t i{0}; i < old_size; ++i) {
-      this->values[i] = old_values[i];
-    }
-    // Add new values
-    for (Index_t sub_pt_id{0}; sub_pt_id < nb_sub; ++sub_pt_id) {
-      this->values[old_size + sub_pt_id] = value;
-    }
-  }
-
-  /* ---------------------------------------------------------------------- */
-  template <typename T, typename MemorySpace>
-  template <typename M>
-  std::enable_if_t<is_host_space_v<M>, void>
-  TypedField<T, MemorySpace>::push_back_single(const T & value) {
-    if (this->is_global()) {
-      throw FieldError("push_back_single() makes no sense on global fields "
-                       "(you can't add individual pixels");
-    }
-    if (not this->has_nb_sub_pts()) {
-      throw FieldError("Can not push_back_single into a field before the "
-                       "number of sub-division points has been set for it");
-    }
-    if (this->nb_components != 1) {
-      throw FieldError("This is not a scalar field. push_back an array.");
-    }
-    this->current_nb_entries += 1;
-    const auto old_size{static_cast<Index_t>(this->values.size())};
-    const auto new_size{old_size + 1};
-    // Array resize doesn't preserve data, so we need a temp copy
-    Array<T, MemorySpace> old_values(old_size);
-    muGrid::deep_copy(old_values, this->values);
-    muGrid::resize(this->values, new_size);
-    // Copy old data back
-    for (Index_t i{0}; i < old_size; ++i) {
-      this->values[i] = old_values[i];
-    }
-    this->values[old_size] = value;
-  }
-
-  /* ---------------------------------------------------------------------- */
-  template <typename T, typename MemorySpace>
-  template <typename M>
-  std::enable_if_t<is_host_space_v<M>, void>
-  TypedField<T, MemorySpace>::push_back(
-      const Eigen::Ref<
-          const Eigen::Array<T, Eigen::Dynamic, Eigen::Dynamic>> & value) {
-    if (this->is_global()) {
-      throw FieldError("push_back() makes no sense on global fields (you can't "
-                       "add individual pixels");
-    }
-    if (not this->has_nb_sub_pts()) {
-      throw FieldError("Can not push_back into a field before the number of "
-                       "sub-division points has been set for it");
-    }
-    if (this->nb_components != value.size()) {
-      std::stringstream error{};
-      error << "You are trying to push an array with " << value.size()
-            << " components into a field with " << this->nb_components
-            << " components.";
-      throw FieldError(error.str());
-    }
-    const auto & nb_sub{this->get_nb_sub_pts()};
-    this->current_nb_entries += nb_sub;
-    const auto old_size{static_cast<Index_t>(this->values.size())};
-    const auto new_size{old_size + this->nb_components * nb_sub};
-    // Array resize doesn't preserve data, so we need a temp copy
-    Array<T, MemorySpace> old_values(old_size);
-    muGrid::deep_copy(old_values, this->values);
-    muGrid::resize(this->values, new_size);
-    // Copy old data back
-    for (Index_t i{0}; i < old_size; ++i) {
-      this->values[i] = old_values[i];
-    }
-    // Add new values
-    for (Index_t sub_pt_id{0}; sub_pt_id < nb_sub; ++sub_pt_id) {
-      for (Index_t i{0}; i < this->nb_components; ++i) {
-        this->values[old_size + sub_pt_id * this->nb_components + i] = value.data()[i];
-      }
-    }
-  }
-
-  /* ---------------------------------------------------------------------- */
-  template <typename T, typename MemorySpace>
-  template <typename M>
-  std::enable_if_t<is_host_space_v<M>, void>
-  TypedField<T, MemorySpace>::push_back_single(
-      const Eigen::Ref<
-          const Eigen::Array<T, Eigen::Dynamic, Eigen::Dynamic>> & value) {
-    if (this->is_global()) {
-      throw FieldError("push_back_single() makes no sense on global fields "
-                       "(you can't add individual pixels");
-    }
-    if (not this->has_nb_sub_pts()) {
-      throw FieldError("Can not push_back_single into a field before the number"
-                       " of sub-division points has been set for it");
-    }
-    if (this->nb_components != value.size()) {
-      std::stringstream error{};
-      error << "You are trying to push an array with " << value.size()
-            << " components into a field with " << this->nb_components
-            << " components.";
-      throw FieldError(error.str());
-    }
-    this->current_nb_entries += 1;
-    const auto old_size{static_cast<Index_t>(this->values.size())};
-    const auto new_size{old_size + this->nb_components};
-    // Array resize doesn't preserve data, so we need a temp copy
-    Array<T, MemorySpace> old_values(old_size);
-    muGrid::deep_copy(old_values, this->values);
-    muGrid::resize(this->values, new_size);
-    // Copy old data back
-    for (Index_t i{0}; i < old_size; ++i) {
-      this->values[i] = old_values[i];
-    }
-    // Add new values
-    for (Index_t i{0}; i < this->nb_components; ++i) {
-      this->values[old_size + i] = value.data()[i];
-    }
-  }
-
-  /* ---------------------------------------------------------------------- */
-  template <typename T, typename MemorySpace>
   TypedField<T, MemorySpace> &
   TypedField<T, MemorySpace>::clone(const std::string & new_name,
                                     const bool & allow_overwrite) {
@@ -412,68 +266,6 @@ namespace muGrid {
 
     muGrid::deep_copy(other.view(), this->view());
     return other;
-  }
-
-  /* ---------------------------------------------------------------------- */
-  template <typename T, typename MemorySpace>
-  template <typename M>
-  std::enable_if_t<is_host_space_v<M>,
-                   typename TypedFieldBase<T, MemorySpace>::Eigen_map>
-  TypedFieldBase<T, MemorySpace>::eigen_map(const Index_t & nb_rows,
-                                            const Index_t & nb_cols) {
-    if (not this->collection.is_initialised()) {
-      std::stringstream error{};
-      error << "The FieldCollection for field '" << this->name
-            << "' has not been initialised";
-      throw FieldError(error.str());
-    }
-    if (not CcoordOps::is_buffer_contiguous(this->get_pixels_shape(),
-                                            this->get_pixels_strides())) {
-      throw FieldError("Eigen representation is only available for fields with "
-                       "contiguous storage.");
-    }
-    // The map lays the buffer out as nb_rows x nb_cols, column-major: one
-    // pixel's (or sub-point's) entries per column. That is the
-    // array-of-structures layout; in structure-of-arrays storage the column
-    // would mix entries of different pixels, read silently.
-    if (this->get_storage_order() == StorageOrder::StructureOfArrays and
-        nb_rows > 1) {
-      throw FieldError("Per-pixel and per-sub-point Eigen maps need "
-                       "array-of-structures storage; field '" + this->name +
-                       "' is stored as structure of arrays");
-    }
-    return Eigen_map(this->values.data(), nb_rows, nb_cols);
-  }
-
-  /* ---------------------------------------------------------------------- */
-  template <typename T, typename MemorySpace>
-  template <typename M>
-  std::enable_if_t<is_host_space_v<M>,
-                   typename TypedFieldBase<T, MemorySpace>::Eigen_cmap>
-  TypedFieldBase<T, MemorySpace>::eigen_map(const Index_t & nb_rows,
-                                            const Index_t & nb_cols) const {
-    if (not this->collection.is_initialised()) {
-      std::stringstream error{};
-      error << "The FieldCollection for field '" << this->name
-            << "' has not been initialised";
-      throw FieldError(error.str());
-    }
-    if (not CcoordOps::is_buffer_contiguous(this->get_pixels_shape(),
-                                            this->get_pixels_strides())) {
-      throw FieldError("Eigen representation is only available for fields with "
-                       "contiguous storage.");
-    }
-    // The map lays the buffer out as nb_rows x nb_cols, column-major: one
-    // pixel's (or sub-point's) entries per column. That is the
-    // array-of-structures layout; in structure-of-arrays storage the column
-    // would mix entries of different pixels, read silently.
-    if (this->get_storage_order() == StorageOrder::StructureOfArrays and
-        nb_rows > 1) {
-      throw FieldError("Per-pixel and per-sub-point Eigen maps need "
-                       "array-of-structures storage; field '" + this->name +
-                       "' is stored as structure of arrays");
-    }
-    return Eigen_cmap(this->values.data(), nb_rows, nb_cols);
   }
 
   /* ---------------------------------------------------------------------- */
@@ -624,121 +416,6 @@ namespace muGrid {
 
   /* ---------------------------------------------------------------------- */
   template <typename T, typename MemorySpace>
-  template <typename M>
-  std::enable_if_t<is_host_space_v<M>,
-                   typename TypedFieldBase<T, MemorySpace>::Eigen_map>
-  TypedFieldBase<T, MemorySpace>::eigen_sub_pt() {
-    if (this->get_nb_entries() == Unknown) {
-      throw FieldError("Field has unknown number of entries");
-    }
-    return this->template eigen_map<M>(this->nb_components,
-                                       this->get_nb_entries());
-  }
-
-  /* ---------------------------------------------------------------------- */
-  template <typename T, typename MemorySpace>
-  template <typename M>
-  std::enable_if_t<is_host_space_v<M>,
-                   typename TypedFieldBase<T, MemorySpace>::Eigen_cmap>
-  TypedFieldBase<T, MemorySpace>::eigen_sub_pt() const {
-    if (this->get_nb_entries() == Unknown) {
-      throw FieldError("Field has unknown number of entries");
-    }
-    return this->template eigen_map<M>(this->nb_components,
-                                       this->get_nb_entries());
-  }
-
-  /* ---------------------------------------------------------------------- */
-  template <typename T, typename MemorySpace>
-  template <typename M>
-  std::enable_if_t<is_host_space_v<M>,
-                   typename TypedFieldBase<T, MemorySpace>::Eigen_map>
-  TypedFieldBase<T, MemorySpace>::eigen_pixel() {
-    if (this->get_nb_entries() == Unknown) {
-      throw FieldError("Field has unknown number of entries");
-    }
-    const auto & nb_sub{this->get_nb_sub_pts()};
-    return this->template eigen_map<M>(this->nb_components * nb_sub,
-                                       this->get_nb_entries() / nb_sub);
-  }
-
-  /* ---------------------------------------------------------------------- */
-  template <typename T, typename MemorySpace>
-  template <typename M>
-  std::enable_if_t<is_host_space_v<M>,
-                   typename TypedFieldBase<T, MemorySpace>::Eigen_cmap>
-  TypedFieldBase<T, MemorySpace>::eigen_pixel() const {
-    if (this->get_nb_entries() == Unknown) {
-      throw FieldError("Field has unknown number of entries");
-    }
-    const auto & nb_sub{this->get_nb_sub_pts()};
-    return this->template eigen_map<M>(this->nb_components * nb_sub,
-                                       this->get_nb_entries() / nb_sub);
-  }
-
-  /* ---------------------------------------------------------------------- */
-  template <typename T, typename MemorySpace>
-  template <typename M>
-  std::enable_if_t<is_host_space_v<M>,
-                   typename TypedFieldBase<T, MemorySpace>::Eigen_map>
-  TypedFieldBase<T, MemorySpace>::eigen_mat() {
-    return this->template eigen_map<M>(this->nb_components,
-                                       this->get_nb_entries());
-  }
-
-  /* ---------------------------------------------------------------------- */
-  template <typename T, typename MemorySpace>
-  template <typename M>
-  std::enable_if_t<is_host_space_v<M>,
-                   typename TypedFieldBase<T, MemorySpace>::Eigen_cmap>
-  TypedFieldBase<T, MemorySpace>::eigen_mat() const {
-    return this->template eigen_map<M>(this->nb_components,
-                                       this->get_nb_entries());
-  }
-
-  /* ---------------------------------------------------------------------- */
-  template <typename T, typename MemorySpace>
-  template <typename M>
-  std::enable_if_t<is_host_space_v<M>, FieldMap<T, Mapping::Mut>>
-  TypedFieldBase<T, MemorySpace>::get_pixel_map(const Index_t & nb_rows) {
-    return (nb_rows == Unknown)
-               ? FieldMap<T, Mapping::Mut>{*this, IterUnit::Pixel}
-               : FieldMap<T, Mapping::Mut>{*this, nb_rows, IterUnit::Pixel};
-  }
-
-  /* ---------------------------------------------------------------------- */
-  template <typename T, typename MemorySpace>
-  template <typename M>
-  std::enable_if_t<is_host_space_v<M>, FieldMap<T, Mapping::Const>>
-  TypedFieldBase<T, MemorySpace>::get_pixel_map(const Index_t & nb_rows) const {
-    return (nb_rows == Unknown)
-               ? FieldMap<T, Mapping::Const>{*this, IterUnit::Pixel}
-               : FieldMap<T, Mapping::Const>{*this, nb_rows, IterUnit::Pixel};
-  }
-
-  /* ---------------------------------------------------------------------- */
-  template <typename T, typename MemorySpace>
-  template <typename M>
-  std::enable_if_t<is_host_space_v<M>, FieldMap<T, Mapping::Mut>>
-  TypedFieldBase<T, MemorySpace>::get_sub_pt_map(const Index_t & nb_rows) {
-    return (nb_rows == Unknown)
-               ? FieldMap<T, Mapping::Mut>{*this, IterUnit::SubPt}
-               : FieldMap<T, Mapping::Mut>{*this, nb_rows, IterUnit::SubPt};
-  }
-
-  /* ---------------------------------------------------------------------- */
-  template <typename T, typename MemorySpace>
-  template <typename M>
-  std::enable_if_t<is_host_space_v<M>, FieldMap<T, Mapping::Const>>
-  TypedFieldBase<T, MemorySpace>::get_sub_pt_map(
-      const Index_t & nb_rows) const {
-    return (nb_rows == Unknown)
-               ? FieldMap<T, Mapping::Const>{*this, IterUnit::SubPt}
-               : FieldMap<T, Mapping::Const>{*this, nb_rows, IterUnit::SubPt};
-  }
-
-  /* ---------------------------------------------------------------------- */
-  template <typename T, typename MemorySpace>
   template <typename OtherSpace>
   void TypedFieldBase<T, MemorySpace>::deep_copy_from(
       const TypedFieldBase<T, OtherSpace> & src) {
@@ -762,61 +439,19 @@ namespace muGrid {
     X(Real32)                 \
     X(Complex32)
 
-  //! eigen_map / FieldMap accessor member-function instantiations for one
+  //! Eigen vector accessor member-function instantiations for one
   //! (type, memory space) pair.
 #define MUGRID_FIELD_EIGEN_MEMBERS(T, SPACE)                                   \
-    template TypedFieldBase<T, SPACE>::Eigen_map                               \
-    TypedFieldBase<T, SPACE>::eigen_map<SPACE>(const Index_t &,                \
-                                               const Index_t &);               \
-    template TypedFieldBase<T, SPACE>::Eigen_cmap                              \
-    TypedFieldBase<T, SPACE>::eigen_map<SPACE>(const Index_t &,                \
-                                               const Index_t &) const;         \
     template TypedFieldBase<T, SPACE>::EigenVec_map                            \
     TypedFieldBase<T, SPACE>::eigen_vec<SPACE>();                              \
     template TypedFieldBase<T, SPACE>::EigenVec_cmap                           \
-    TypedFieldBase<T, SPACE>::eigen_vec<SPACE>() const;                        \
-    template TypedFieldBase<T, SPACE>::Eigen_map                               \
-    TypedFieldBase<T, SPACE>::eigen_sub_pt<SPACE>();                           \
-    template TypedFieldBase<T, SPACE>::Eigen_cmap                              \
-    TypedFieldBase<T, SPACE>::eigen_sub_pt<SPACE>() const;                     \
-    template TypedFieldBase<T, SPACE>::Eigen_map                               \
-    TypedFieldBase<T, SPACE>::eigen_pixel<SPACE>();                            \
-    template TypedFieldBase<T, SPACE>::Eigen_cmap                              \
-    TypedFieldBase<T, SPACE>::eigen_pixel<SPACE>() const;                      \
-    template TypedFieldBase<T, SPACE>::Eigen_map                               \
-    TypedFieldBase<T, SPACE>::eigen_mat<SPACE>();                              \
-    template TypedFieldBase<T, SPACE>::Eigen_cmap                              \
-    TypedFieldBase<T, SPACE>::eigen_mat<SPACE>() const;                        \
-    template FieldMap<T, Mapping::Mut>                                         \
-    TypedFieldBase<T, SPACE>::get_pixel_map<SPACE>(const Index_t &);           \
-    template FieldMap<T, Mapping::Const>                                       \
-    TypedFieldBase<T, SPACE>::get_pixel_map<SPACE>(const Index_t &) const;     \
-    template FieldMap<T, Mapping::Mut>                                         \
-    TypedFieldBase<T, SPACE>::get_sub_pt_map<SPACE>(const Index_t &);          \
-    template FieldMap<T, Mapping::Const>                                       \
-    TypedFieldBase<T, SPACE>::get_sub_pt_map<SPACE>(const Index_t &) const;
-
-  //! push_back family (host space only).
-#define MUGRID_FIELD_PUSH_BACK(T)                                              \
-    template std::enable_if_t<is_host_space_v<HostSpace>, void>                \
-    TypedField<T, HostSpace>::push_back<HostSpace>(const T &);                 \
-    template std::enable_if_t<is_host_space_v<HostSpace>, void>                \
-    TypedField<T, HostSpace>::push_back_single<HostSpace>(const T &);          \
-    template std::enable_if_t<is_host_space_v<HostSpace>, void>                \
-    TypedField<T, HostSpace>::push_back<HostSpace>(                            \
-        const Eigen::Ref<                                                      \
-            const Eigen::Array<T, Eigen::Dynamic, Eigen::Dynamic>> &);         \
-    template std::enable_if_t<is_host_space_v<HostSpace>, void>                \
-    TypedField<T, HostSpace>::push_back_single<HostSpace>(                     \
-        const Eigen::Ref<                                                      \
-            const Eigen::Array<T, Eigen::Dynamic, Eigen::Dynamic>> &);
+    TypedFieldBase<T, SPACE>::eigen_vec<SPACE>() const;
 
   // Host class + member instantiations
 #define MUGRID_FIELD_INSTANTIATE_HOST(T)                                       \
     template class TypedFieldBase<T, HostSpace>;                               \
     template class TypedField<T, HostSpace>;                                   \
     MUGRID_FIELD_EIGEN_MEMBERS(T, HostSpace)                                   \
-    MUGRID_FIELD_PUSH_BACK(T)                                                  \
     template void TypedFieldBase<T, HostSpace>::deep_copy_from<HostSpace>(     \
         const TypedFieldBase<T, HostSpace> &);
   MUGRID_FIELD_TYPES(MUGRID_FIELD_INSTANTIATE_HOST)
@@ -844,7 +479,6 @@ namespace muGrid {
 #endif  // MUGRID_ENABLE_CUDA || MUGRID_ENABLE_HIP
 
 #undef MUGRID_FIELD_EIGEN_MEMBERS
-#undef MUGRID_FIELD_PUSH_BACK
 #undef MUGRID_FIELD_TYPES
 
 }  // namespace muGrid

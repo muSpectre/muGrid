@@ -42,7 +42,7 @@
 #include "io/file_io_base.hh"
 #include "collection/field_collection_global.hh"
 #include "field/field_typed.hh"
-#include "field/field_map_static.hh"
+#include "field_access.hh"
 #include "collection/field_collection.hh"
 #include "field/state_field.hh"
 #include "memory/device.hh"
@@ -851,11 +851,54 @@ namespace muGrid {
     CHECK_EQ(att_d.get_data_type(), muGrid::MU_NC_REAL);
   }
 
-  // An AoS field with row-major pixel strides (the layout of the host staging
-  // mirror used for SoA device fields) must write a *canonical* NetCDF file,
-  // i.e. one that a standard col-major AoS field reads back correctly. Both
-  // fields are filled by coordinate so the comparison is purely about the
-  // on-disk layout, not the in-memory layout.
+  namespace {
+    //! what the layout tests store at pixel (ix, iy), component and
+    //! sub-point: independent of how the field lies in memory
+    Real coordinate_value(Index_t ix, Index_t iy, Index_t component,
+                          Index_t sub_pt) {
+      return static_cast<Real>(ix * 1000 + iy * 100 + component * 10 +
+                               sub_pt) +
+             0.5;
+    }
+
+    //! fills a field on a 3 x 4 grid by coordinate
+    void fill_by_coordinate(const muGrid::GlobalFieldCollection & fc,
+                            muGrid::TypedField<Real> & field) {
+      for (Index_t iy{0}; iy < 4; ++iy) {
+        for (Index_t ix{0}; ix < 3; ++ix) {
+          const Index_t pixel{fc.get_index(DynGridIndex{ix, iy})};
+          for (Index_t c{0}; c < field.get_nb_components(); ++c) {
+            for (Index_t s{0}; s < field.get_nb_sub_pts(); ++s) {
+              muGrid::testGoodies::entry(field, c, s, pixel) =
+                  coordinate_value(ix, iy, c, s);
+            }
+          }
+        }
+      }
+    }
+
+    //! checks a field on a 3 x 4 grid by coordinate
+    void check_by_coordinate(const muGrid::GlobalFieldCollection & fc,
+                             const muGrid::TypedField<Real> & field) {
+      for (Index_t iy{0}; iy < 4; ++iy) {
+        for (Index_t ix{0}; ix < 3; ++ix) {
+          const Index_t pixel{fc.get_index(DynGridIndex{ix, iy})};
+          for (Index_t c{0}; c < field.get_nb_components(); ++c) {
+            for (Index_t s{0}; s < field.get_nb_sub_pts(); ++s) {
+              CHECK_EQ(muGrid::testGoodies::entry(field, c, s, pixel),
+                       coordinate_value(ix, iy, c, s));
+            }
+          }
+        }
+      }
+    }
+  }  // namespace
+
+  // A field whose pixels are stored with the last axis fastest must write a
+  // *canonical* NetCDF file, i.e. one that a field with the usual pixel
+  // order (first axis fastest) reads back correctly. Both fields are filled
+  // and checked by coordinate, so the comparison is about the layout on disk,
+  // not the layout in memory.
   TEST_CASE("RowMajorPixelCanonical") {
     auto & comm{MPIContext::get_context().comm};
     const muGrid::FieldCollection::SubPtMap_t nb_sub_pts{{"quad", 2}};
@@ -864,46 +907,17 @@ namespace muGrid {
     const DynGridIndex subdomain_locations{0, 0};
     const std::string quad{"quad"};
     const Index_t nb_components{4};
-    const Index_t nb_dof{nb_components * 2};  // 2 sub-points
     const std::vector<std::string> field_names{"f"};
 
-    auto value{[](Index_t ix, Index_t iy, Index_t d) {
-      return static_cast<Real>(ix * 1000 + iy * 100 + d);
-    }};
-
-    // standard col-major AoS field, filled by coordinate
-    muGrid::GlobalFieldCollection col_fc{nb_domain_grid_pts,
-                                         nb_subdomain_grid_pts,
-                                         subdomain_locations, nb_sub_pts};
-    auto & col_field{dynamic_cast<muGrid::TypedField<Real> &>(
-        col_fc.register_real_field(field_names[0], nb_components, quad))};
-    auto col_vec{col_field.eigen_vec()};
-    for (Index_t iy{0}; iy < 4; ++iy) {
-      for (Index_t ix{0}; ix < 3; ++ix) {
-        Index_t p{col_fc.get_index(DynGridIndex{ix, iy})};
-        for (Index_t d{0}; d < nb_dof; ++d) {
-          col_vec(p * nb_dof + d) = value(ix, iy, d);
-        }
-      }
-    }
-
-    // AoS field but with row-major pixel strides (as the SoA-device mirror
-    // would have), filled identically by coordinate
+    // Pixel (ix, iy) at ix * 4 + iy: the last axis is the fastest
+    const DynGridIndex row_major_strides{4, 1};
     muGrid::GlobalFieldCollection row_fc{
-        nb_domain_grid_pts,    nb_subdomain_grid_pts,
-        subdomain_locations,   muGrid::StorageOrder::StructureOfArrays,
-        nb_sub_pts,            muGrid::StorageOrder::ArrayOfStructures};
+        nb_domain_grid_pts, nb_subdomain_grid_pts, subdomain_locations,
+        row_major_strides, nb_sub_pts};
+    CHECK_EQ(row_fc.get_index(DynGridIndex{1, 2}), 6);
     auto & row_field{dynamic_cast<muGrid::TypedField<Real> &>(
         row_fc.register_real_field(field_names[0], nb_components, quad))};
-    auto row_vec{row_field.eigen_vec()};
-    for (Index_t iy{0}; iy < 4; ++iy) {
-      for (Index_t ix{0}; ix < 3; ++ix) {
-        Index_t p{row_fc.get_index(DynGridIndex{ix, iy})};
-        for (Index_t d{0}; d < nb_dof; ++d) {
-          row_vec(p * nb_dof + d) = value(ix, iy, d);
-        }
-      }
-    }
+    fill_by_coordinate(row_fc, row_field);
 
     const std::string file_name{"test_rowmajor_io.nc"};
     {
@@ -915,6 +929,7 @@ namespace muGrid {
     muGrid::GlobalFieldCollection chk_fc{nb_domain_grid_pts,
                                          nb_subdomain_grid_pts,
                                          subdomain_locations, nb_sub_pts};
+    CHECK_EQ(chk_fc.get_index(DynGridIndex{1, 2}), 7);
     auto & chk_field{dynamic_cast<muGrid::TypedField<Real> &>(
         chk_fc.register_real_field(field_names[0], nb_components, quad))};
     {
@@ -923,87 +938,21 @@ namespace muGrid {
       r.register_field_collection(chk_fc, field_names);
       r.read(0, field_names);
     }
-    auto chk_vec{chk_field.eigen_vec()};
-    for (Index_t i{0}; i < col_vec.size(); ++i) {
-      CHECK_EQ(chk_vec(i), col_vec(i));
-    }
-  }
+    check_by_coordinate(chk_fc, chk_field);
 
-  // Exercise the zero-copy direct path's layout handling on the CPU: a host
-  // SoA field is host-accessible, so the NetCDF code reads/writes it in place
-  // (no mirror), using the structure-of-arrays index map and the
-  // storage-order-aware buffer offset -- exactly the path a unified-memory
-  // (APU) device field takes. Data round-trips AoS -> file -> SoA -> file ->
-  // AoS and must be preserved.
-  TEST_CASE("SoADirectRoundTrip") {
-    auto & comm{MPIContext::get_context().comm};
-    const muGrid::FieldCollection::SubPtMap_t nb_sub_pts{{"quad", 2}};
-    const DynGridIndex nb_domain_grid_pts{3, 4};
-    const DynGridIndex nb_subdomain_grid_pts{3, 4};
-    const DynGridIndex subdomain_locations{0, 0};
-    const std::string quad{"quad"};
-    const Index_t nb_components{4};
-    const std::vector<std::string> field_names{"f"};
-
-    // AoS reference, filled in buffer order
-    muGrid::GlobalFieldCollection aos_fc{nb_domain_grid_pts,
-                                         nb_subdomain_grid_pts,
-                                         subdomain_locations, nb_sub_pts};
-    auto & aos_field{dynamic_cast<muGrid::TypedField<Real> &>(
-        aos_fc.register_real_field(field_names[0], nb_components, quad))};
-    auto aos_vec{aos_field.eigen_vec()};
-    for (Index_t i{0}; i < aos_vec.size(); ++i) {
-      aos_vec(i) = static_cast<Real>(i) + 0.5;
-    }
-    const std::string file_aos{"test_soa_direct_a.nc"};
+    // ... and back: the canonical file into the other pixel order
+    muGrid::GlobalFieldCollection back_fc{
+        nb_domain_grid_pts, nb_subdomain_grid_pts, subdomain_locations,
+        row_major_strides, nb_sub_pts};
+    auto & back_field{dynamic_cast<muGrid::TypedField<Real> &>(
+        back_fc.register_real_field(field_names[0], nb_components, quad))};
     {
-      muGrid::FileIONetCDF w(file_aos, muGrid::FileIOBase::OpenMode::Overwrite,
+      muGrid::FileIONetCDF r(file_name, muGrid::FileIOBase::OpenMode::Read,
                              comm);
-      w.register_field_collection(aos_fc, field_names);
-      w.append_frame().write(field_names);
-    }
-
-    // host SoA field: host-accessible, so written/read directly (no mirror)
-    muGrid::GlobalFieldCollection soa_fc{
-        nb_domain_grid_pts,    nb_subdomain_grid_pts, subdomain_locations,
-        nb_sub_pts,            muGrid::StorageOrder::StructureOfArrays};
-    auto & soa_field{dynamic_cast<muGrid::TypedField<Real> &>(
-        soa_fc.register_real_field(field_names[0], nb_components, quad))};
-    CHECK(soa_field.is_host_accessible());
-    CHECK(!soa_field.is_on_device());
-    // read the AoS file into the SoA field (SoA index map on read) ...
-    {
-      muGrid::FileIONetCDF r(file_aos, muGrid::FileIOBase::OpenMode::Read,
-                             comm);
-      r.register_field_collection(soa_fc, field_names);
+      r.register_field_collection(back_fc, field_names);
       r.read(0, field_names);
     }
-    // ... and write it back out (SoA index map on write)
-    const std::string file_soa{"test_soa_direct_b.nc"};
-    {
-      muGrid::FileIONetCDF w(file_soa, muGrid::FileIOBase::OpenMode::Overwrite,
-                             comm);
-      w.register_field_collection(soa_fc, field_names);
-      w.append_frame().write(field_names);
-    }
-
-    // read the SoA-written file back into a standard AoS field; must match the
-    // original reference exactly
-    muGrid::GlobalFieldCollection chk_fc{nb_domain_grid_pts,
-                                         nb_subdomain_grid_pts,
-                                         subdomain_locations, nb_sub_pts};
-    auto & chk_field{dynamic_cast<muGrid::TypedField<Real> &>(
-        chk_fc.register_real_field(field_names[0], nb_components, quad))};
-    {
-      muGrid::FileIONetCDF r(file_soa, muGrid::FileIOBase::OpenMode::Read,
-                             comm);
-      r.register_field_collection(chk_fc, field_names);
-      r.read(0, field_names);
-    }
-    auto chk_vec{chk_field.eigen_vec()};
-    for (Index_t i{0}; i < aos_vec.size(); ++i) {
-      CHECK_EQ(chk_vec(i), aos_vec(i));
-    }
+    check_by_coordinate(back_fc, back_field);
   }
 
   // Reading a variable into a field of a different scalar type must
@@ -1091,11 +1040,10 @@ namespace muGrid {
 
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
   // Round-trip a device-resident field through NetCDF. On write the device
-  // data is staged through a temporary host (AoS) mirror; on read it is staged
-  // back to the device. A multi-component field with sub-points and a SoA
-  // device collection is used so a wrong AoS<->SoA component permutation or a
-  // wrong pixel ordering during staging would be detected. Data is filled and
-  // checked by coordinate so the comparison is independent of memory layout.
+  // data is staged through a temporary host mirror; on read it is staged
+  // back to the device. A field with several components on sub-points is
+  // used so that a wrong order of either, or of the pixels, during staging
+  // would be detected. Data is filled and checked by coordinate.
   TEST_CASE("DeviceFieldRoundTrip") {
     auto & comm{MPIContext::get_context().comm};
     const muGrid::FieldCollection::SubPtMap_t nb_sub_pts{{"quad", 2}};
@@ -1104,12 +1052,7 @@ namespace muGrid {
     const DynGridIndex subdomain_locations{0, 0};
     const std::string quad{"quad"};
     const Index_t nb_components{4};       // T2 tensor in 2d
-    const Index_t nb_dof{nb_components * 2};  // 2 sub-points
     const std::vector<std::string> field_names{"device_field"};
-
-    auto value{[](Index_t ix, Index_t iy, Index_t d) {
-      return static_cast<Real>(ix * 1000 + iy * 100 + d) + 0.5;
-    }};
 
 #if defined(MUGRID_ENABLE_CUDA)
     auto device{muGrid::Device::cuda()};
@@ -1117,33 +1060,22 @@ namespace muGrid {
     auto device{muGrid::Device::rocm()};
 #endif
 
-    // Build a device collection with structure-of-arrays storage (the typical
-    // GPU layout) and populate it by coordinate. The data is staged in via a
-    // host source whose pixel ordering matches the device's (row-major), so
-    // deep_copy only converts the within-pixel component order.
+    // A device collection, populated by coordinate through a host field.
+    // Host and device fields have the same layout, so deep_copy is a copy
+    // of the buffer.
     muGrid::GlobalFieldCollection device_fc{
         nb_domain_grid_pts,    nb_subdomain_grid_pts,
         subdomain_locations,   nb_sub_pts,
-        muGrid::StorageOrder::StructureOfArrays,
         DynGridIndex{},        DynGridIndex{},        device};
     auto & device_field{device_fc.register_real_field(field_names[0],
                                                       nb_components, quad)};
     {
-      muGrid::GlobalFieldCollection src_fc{
-          nb_domain_grid_pts,    nb_subdomain_grid_pts,
-          subdomain_locations,   muGrid::StorageOrder::StructureOfArrays,
-          nb_sub_pts,            muGrid::StorageOrder::ArrayOfStructures};
+      muGrid::GlobalFieldCollection src_fc{nb_domain_grid_pts,
+                                           nb_subdomain_grid_pts,
+                                           subdomain_locations, nb_sub_pts};
       auto & src_field{dynamic_cast<muGrid::TypedField<Real> &>(
           src_fc.register_real_field(field_names[0], nb_components, quad))};
-      auto src_vec{src_field.eigen_vec()};
-      for (Index_t iy{0}; iy < 4; ++iy) {
-        for (Index_t ix{0}; ix < 3; ++ix) {
-          Index_t p{src_fc.get_index(DynGridIndex{ix, iy})};
-          for (Index_t d{0}; d < nb_dof; ++d) {
-            src_vec(p * nb_dof + d) = value(ix, iy, d);
-          }
-        }
-      }
+      fill_by_coordinate(src_fc, src_field);
       device_field.deep_copy_from(src_field);
     }
 
@@ -1156,8 +1088,8 @@ namespace muGrid {
       file_io_w.append_frame().write(field_names);
     }
 
-    // read it into a standard (col-major AoS) host field; values must match
-    // the reference by coordinate
+    // read it into a host field; values must match the reference by
+    // coordinate
     muGrid::GlobalFieldCollection check_fc{nb_domain_grid_pts,
                                            nb_subdomain_grid_pts,
                                            subdomain_locations, nb_sub_pts};
@@ -1169,21 +1101,12 @@ namespace muGrid {
       file_io_r.register_field_collection(check_fc, field_names);
       file_io_r.read(0, field_names);
     }
-    auto check_vec{check_field.eigen_vec()};
-    for (Index_t iy{0}; iy < 4; ++iy) {
-      for (Index_t ix{0}; ix < 3; ++ix) {
-        Index_t p{check_fc.get_index(DynGridIndex{ix, iy})};
-        for (Index_t d{0}; d < nb_dof; ++d) {
-          CHECK_EQ(check_vec(p * nb_dof + d), value(ix, iy, d));
-        }
-      }
-    }
+    check_by_coordinate(check_fc, check_field);
 
     // read it back into a device field, copy to host; must match as well
     muGrid::GlobalFieldCollection device_fc_r{
         nb_domain_grid_pts,    nb_subdomain_grid_pts,
         subdomain_locations,   nb_sub_pts,
-        muGrid::StorageOrder::StructureOfArrays,
         DynGridIndex{},        DynGridIndex{},        device};
     auto & device_field_r{device_fc_r.register_real_field(field_names[0],
                                                           nb_components, quad)};
@@ -1193,24 +1116,13 @@ namespace muGrid {
       file_io_r2.register_field_collection(device_fc_r, field_names);
       file_io_r2.read(0, field_names);
     }
-    // copy the device result back to a host field with matching (row-major)
-    // pixel order so the comparison is by coordinate
-    muGrid::GlobalFieldCollection back_fc{
-        nb_domain_grid_pts,    nb_subdomain_grid_pts,
-        subdomain_locations,   muGrid::StorageOrder::StructureOfArrays,
-        nb_sub_pts,            muGrid::StorageOrder::ArrayOfStructures};
+    muGrid::GlobalFieldCollection back_fc{nb_domain_grid_pts,
+                                          nb_subdomain_grid_pts,
+                                          subdomain_locations, nb_sub_pts};
     auto & back_field{dynamic_cast<muGrid::TypedField<Real> &>(
         back_fc.register_real_field(field_names[0], nb_components, quad))};
     back_field.deep_copy_from(device_field_r);
-    auto back_vec{back_field.eigen_vec()};
-    for (Index_t iy{0}; iy < 4; ++iy) {
-      for (Index_t ix{0}; ix < 3; ++ix) {
-        Index_t p{back_fc.get_index(DynGridIndex{ix, iy})};
-        for (Index_t d{0}; d < nb_dof; ++d) {
-          CHECK_EQ(back_vec(p * nb_dof + d), value(ix, iy, d));
-        }
-      }
-    }
+    check_by_coordinate(back_fc, back_field);
   }
 #endif  // MUGRID_ENABLE_CUDA || MUGRID_ENABLE_HIP
 

@@ -308,16 +308,14 @@ class TestErrors:
         with pytest.raises(RuntimeError):
             linalg.axpby(1.0, x, 1.0, y)
 
-    def test_interior_reduction_of_multicomponent_soa(self):
-        """Ghosted interior reductions walk a host SoA collection with
-        multi-dof fields block by block: the ghosts, which hold other
-        values, are left out in every block (tests/python_host_layout_tests
-        compares all reductions between the two layouts)."""
+    def test_interior_reduction_of_multicomponent(self):
+        """Ghosted interior reductions walk fields with several degrees of
+        freedom per pixel block by block: the ghosts, which hold other
+        values, are left out in every block."""
         fc = muGrid.GlobalFieldCollection(
             [4, 4],
             nb_ghosts_left=(1, 1),
             nb_ghosts_right=(1, 1),
-            storage_order=muGrid.StorageOrder.StructureOfArrays,
         )
         a = fc.real_field("a", (2,))
         b = fc.real_field("b", (2,))
@@ -329,14 +327,12 @@ class TestErrors:
         assert linalg.norm_sq(a) == pytest.approx(16 * (1.0 + 4.0))
         assert linalg.norm_inf(b) == pytest.approx(5.0)
 
-    def test_interior_reduction_allows_scalar_soa(self):
-        """Scalar fields have identical AoS/SoA layouts, so ghosted
-        reductions on scalar SoA fields remain supported."""
+    def test_interior_reduction_of_scalar(self):
+        """Ghosted reductions on scalar fields."""
         fc = muGrid.GlobalFieldCollection(
             [4, 4],
             nb_ghosts_left=(1, 1),
             nb_ghosts_right=(1, 1),
-            storage_order=muGrid.StorageOrder.StructureOfArrays,
         )
         x = fc.real_field("x")
         x.sg[...] = 1.0
@@ -521,18 +517,12 @@ class TestGPUSubPoints:
 
 
 class TestFieldScal:
-    """scal with a field-valued alpha: broadcast and elementwise modes, on
-    both storage orders (host collections default to AoS; SoA is what GPU
-    collections use and is also constructible on the host)."""
+    """scal with a field-valued alpha: broadcast and elementwise modes."""
 
-    @pytest.mark.parametrize(
-        "storage_order",
-        [muGrid.StorageOrder.ArrayOfStructures, muGrid.StorageOrder.StructureOfArrays],
-    )
     @pytest.mark.parametrize("complex_", [False, True])
     @pytest.mark.parametrize("nb_alpha_components", [1, 2])
-    def test_scal_field_alpha(self, rng, storage_order, complex_, nb_alpha_components):
-        fc = muGrid.GlobalFieldCollection([7, 5], storage_order=storage_order)
+    def test_scal_field_alpha(self, rng, complex_, nb_alpha_components):
+        fc = muGrid.GlobalFieldCollection([7, 5])
         x = _make(fc, "x", components=(2,), complex_=complex_)
         alpha = fc.real_field("alpha", () if nb_alpha_components == 1 else (2,))
         x_before = _fill(x, rng, complex_=complex_)
@@ -562,13 +552,6 @@ class TestFieldScal:
             linalg.scal(alpha_bad, x)
 
 
-STORAGE_ORDERS = [
-    muGrid.StorageOrder.ArrayOfStructures,
-    muGrid.StorageOrder.StructureOfArrays,
-]
-SO_IDS = ["aos", "soa"]
-
-
 # ===========================================================================
 # Fused per-pixel vector kernels: cross / leray_project
 # ===========================================================================
@@ -577,8 +560,7 @@ SO_IDS = ["aos", "soa"]
 class TestCross:
     @pytest.mark.parametrize("nb_grid_pts", DIMS, ids=DIM_IDS)
     @pytest.mark.parametrize("complex_", [False, True], ids=["real", "complex"])
-    @pytest.mark.parametrize("storage_order", STORAGE_ORDERS, ids=SO_IDS)
-    def test_cross_matches_numpy(self, nb_grid_pts, complex_, storage_order, rng):
+    def test_cross_matches_numpy(self, nb_grid_pts, complex_, rng):
         # cross() operates on the FULL buffer (ghosts included), so compare
         # against numpy on the ghost-inclusive .sg view.
         g = (1,) * len(nb_grid_pts)
@@ -586,7 +568,6 @@ class TestCross:
             list(nb_grid_pts),
             nb_ghosts_left=g,
             nb_ghosts_right=g,
-            storage_order=storage_order,
         )
         a = _make(fc, "a", components=(3,), complex_=complex_)
         b = _make(fc, "b", components=(3,), complex_=complex_)
@@ -622,14 +603,12 @@ class TestCross:
 
 class TestLerayProject:
     @pytest.mark.parametrize("nb_grid_pts", DIMS, ids=DIM_IDS)
-    @pytest.mark.parametrize("storage_order", STORAGE_ORDERS, ids=SO_IDS)
-    def test_leray_matches_numpy(self, nb_grid_pts, storage_order, rng):
+    def test_leray_matches_numpy(self, nb_grid_pts, rng):
         g = (1,) * len(nb_grid_pts)
         fc = muGrid.GlobalFieldCollection(
             list(nb_grid_pts),
             nb_ghosts_left=g,
             nb_ghosts_right=g,
-            storage_order=storage_order,
         )
         k = _make(fc, "k", components=(3,))
         invk = _make(fc, "invk", components=(3,))

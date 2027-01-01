@@ -311,20 +311,6 @@ namespace muGrid {
                 throw RuntimeError{err.str()};
             }
 
-            // The kernels take the dof strides, so either layout works on
-            // the host; the device kernels are written for structure of
-            // arrays.
-            const bool soa{fc->get_storage_order() ==
-                           StorageOrder::StructureOfArrays};
-            if (device and not soa) {
-                std::stringstream err{};
-                err << op << " was compiled for "
-                    << StorageOrder::StructureOfArrays
-                    << " dof storage, but the field collection stores its "
-                    << "fields in " << fc->get_storage_order() << " order";
-                throw RuntimeError{err.str()};
-            }
-
             const auto & pixel_strides{
                 fc->get_pixels_with_ghosts().get_strides()};
             const auto & with_ghosts{
@@ -338,12 +324,11 @@ namespace muGrid {
             for (Dim_t a{0}; a < Dim; ++a) {
                 nb_pixels *= with_ghosts[a];
             }
-            // Host fields are arrays of structures (components fastest),
-            // device fields structures of arrays (one plane per component).
-            const Index_t node_pixel{soa ? 1 : this->nb_components};
-            const Index_t stencil_pixel{soa ? 1 : nb_entries};
-            g.node_stride_dof = soa ? nb_pixels : 1;
-            g.stencil_stride_dof = soa ? nb_pixels : 1;
+            // Structure of arrays: one plane of pixels per component
+            const Index_t node_pixel{1};
+            const Index_t stencil_pixel{1};
+            g.node_stride_dof = nb_pixels;
+            g.stencil_stride_dof = nb_pixels;
             Index_t expected{1};
             for (Dim_t a{0}; a < Dim; ++a) {
                 if (pixel_strides[a] != expected) {

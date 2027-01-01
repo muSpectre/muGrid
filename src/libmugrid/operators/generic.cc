@@ -273,21 +273,16 @@ namespace muGrid {
     }
 
     /* ---------------------------------------------------------------------- */
-    template<StorageOrder storage_order>
     GridTraversalParams GenericLinearOperator::compute_traversal_params(
         const GlobalFieldCollection& collection,
         Index_t nb_nodal_components,
         Index_t nb_quad_components,
         bool is_transpose) const {
-        // The traversal hard-codes dense column-major pixel addressing and
-        // the dof interleaving selected by the storage_order template
-        // parameter; reject collections laid out differently.
+        // The traversal hard-codes dense column-major pixel addressing;
+        // reject collections laid out differently.
         this->check_pixel_storage_order(collection, "GenericLinearOperator");
-        this->check_dof_storage_order(
-            collection, storage_order,
-            std::max(nb_nodal_components * this->nb_pixel_input_components_,
-                     nb_quad_components * this->nb_quad_pts_),
-            "GenericLinearOperator");
+        (void)nb_nodal_components;
+        (void)nb_quad_components;
 
         GridTraversalParams params;
 
@@ -318,18 +313,11 @@ namespace muGrid {
         params.nz = nb_pixels_with_ghosts[2] - stencil_left[2] - stencil_right[2];
         params.total_pixels = params.nx * params.ny * params.nz;
 
-        // Elements per pixel - used for base offset calculation in kernel
-        // For AoS: all components/subpts are interleaved per pixel
-        // For SoA: each plane has separate pixels, so elems_per_pixel = 1
-        if constexpr (storage_order == StorageOrder::ArrayOfStructures) {
-            params.nodal_elems_per_pixel = nb_nodal_components *
-                                           this->nb_pixel_input_components_;
-            params.quad_elems_per_pixel = nb_quad_components * this->nb_quad_pts_;
-        } else {
-            // SoA: base offset is just the pixel index
-            params.nodal_elems_per_pixel = 1;
-            params.quad_elems_per_pixel = 1;
-        }
+        // Elements per pixel - used for base offset calculation in kernel.
+        // Structure of arrays: each plane holds the pixels of one entry, so
+        // the base offset is just the pixel index
+        params.nodal_elems_per_pixel = 1;
+        params.quad_elems_per_pixel = 1;
 
         // Starting pixel index based on stencil requirements (not ghost size)
         // This points to the first computable pixel
@@ -362,51 +350,28 @@ namespace muGrid {
         params.total_quad_elements = total_buffer_pixels *
                                      this->nb_quad_pts_ * this->nb_output_components_;
 
-        // Strides depend on storage order
-        if constexpr (storage_order == StorageOrder::ArrayOfStructures) {
-            // AoS: components are consecutive within each pixel
-            // offset = pixel_index * elems_per_pixel + elem_within_pixel
-            params.nodal_stride_x = params.nodal_elems_per_pixel;
-            params.nodal_stride_y = buffer_nx * params.nodal_elems_per_pixel;
-            params.nodal_stride_z = params.nodal_stride_y * buffer_ny;
+        // Pixels are consecutive within each component/subpoint plane:
+        // offset = comp * (total_pixels * subpts) + subpt * total_pixels + pixel_index
+        // The strides are just pixel strides (1, buffer_nx, buffer_nx*buffer_ny)
+        // because component/subpoint offsets are encoded in the sparse operator indices
+        params.nodal_stride_x = 1;
+        params.nodal_stride_y = buffer_nx;
+        params.nodal_stride_z = buffer_nx * buffer_ny;
 
-            params.quad_stride_x = params.quad_elems_per_pixel;
-            params.quad_stride_y = buffer_nx * params.quad_elems_per_pixel;
-            params.quad_stride_z = params.quad_stride_y * buffer_ny;
-        } else {
-            // SoA: pixels are consecutive within each component/subpoint plane
-            // offset = comp * (total_pixels * subpts) + subpt * total_pixels + pixel_index
-            // The strides are just pixel strides (1, buffer_nx, buffer_nx*buffer_ny)
-            // because component/subpoint offsets are encoded in the sparse operator indices
-            params.nodal_stride_x = 1;
-            params.nodal_stride_y = buffer_nx;
-            params.nodal_stride_z = buffer_nx * buffer_ny;
-
-            params.quad_stride_x = 1;
-            params.quad_stride_y = buffer_nx;
-            params.quad_stride_z = buffer_nx * buffer_ny;
-        }
+        params.quad_stride_x = 1;
+        params.quad_stride_y = buffer_nx;
+        params.quad_stride_z = buffer_nx * buffer_ny;
 
         return params;
     }
-
-    // Explicit template instantiations
-    template GridTraversalParams GenericLinearOperator::compute_traversal_params<
-        StorageOrder::ArrayOfStructures>(
-        const GlobalFieldCollection&, Index_t, Index_t, bool) const;
-    template GridTraversalParams GenericLinearOperator::compute_traversal_params<
-        StorageOrder::StructureOfArrays>(
-        const GlobalFieldCollection&, Index_t, Index_t, bool) const;
 
     /* ---------------------------------------------------------------------- */
     const SparseOperatorSoA<HostSpace>&
     GenericLinearOperator::get_apply_operator(
         const DynGridIndex & nb_grid_pts,
-        const Index_t nb_nodal_components,
-        const StorageOrder storage_order) const {
+        const Index_t nb_nodal_components) const {
         // Check if we have a cached operator with matching parameters
-        SparseOperatorCacheKey key{nb_grid_pts, nb_nodal_components,
-                                   storage_order};
+        SparseOperatorCacheKey key{nb_grid_pts, nb_nodal_components};
         if (this->cached_apply_op_.has_value() &&
             this->cached_key_.has_value() &&
             this->cached_key_.value() == key) {
@@ -414,13 +379,8 @@ namespace muGrid {
         }
 
         // Cache invalidated - clear both operators and rebuild
-        // The indices follow the layout of the host fields
         this->cached_apply_op_ =
-            storage_order == StorageOrder::StructureOfArrays
-                ? this->create_apply_operator<StorageOrder::StructureOfArrays>(
-                      nb_grid_pts, nb_nodal_components)
-                : this->create_apply_operator<StorageOrder::ArrayOfStructures>(
-                      nb_grid_pts, nb_nodal_components);
+            this->create_apply_operator(nb_grid_pts, nb_nodal_components);
         this->cached_transpose_op_.reset();
         this->cached_key_ = key;
         return this->cached_apply_op_.value();
@@ -430,11 +390,9 @@ namespace muGrid {
     const SparseOperatorSoA<HostSpace>&
     GenericLinearOperator::get_transpose_operator(
         const DynGridIndex & nb_grid_pts,
-        const Index_t nb_nodal_components,
-        const StorageOrder storage_order) const {
+        const Index_t nb_nodal_components) const {
         // Check if we have a cached operator with matching parameters
-        SparseOperatorCacheKey key{nb_grid_pts, nb_nodal_components,
-                                   storage_order};
+        SparseOperatorCacheKey key{nb_grid_pts, nb_nodal_components};
         if (this->cached_transpose_op_.has_value() &&
             this->cached_key_.has_value() &&
             this->cached_key_.value() == key) {
@@ -442,20 +400,14 @@ namespace muGrid {
         }
 
         // Cache invalidated - clear both operators and rebuild
-        // The indices follow the layout of the host fields
         this->cached_transpose_op_ =
-            storage_order == StorageOrder::StructureOfArrays
-                ? this->create_transpose_operator<StorageOrder::StructureOfArrays>(
-                      nb_grid_pts, nb_nodal_components)
-                : this->create_transpose_operator<StorageOrder::ArrayOfStructures>(
-                      nb_grid_pts, nb_nodal_components);
+            this->create_transpose_operator(nb_grid_pts, nb_nodal_components);
         this->cached_apply_op_.reset();
         this->cached_key_ = key;
         return this->cached_transpose_op_.value();
     }
 
     /* ---------------------------------------------------------------------- */
-    template<StorageOrder storage_order>
     SparseOperatorSoA<HostSpace>
     GenericLinearOperator::create_apply_operator(
         const DynGridIndex & nb_grid_pts,
@@ -512,29 +464,16 @@ namespace muGrid {
                                 const auto pixel_count{grid_pixels.get_index(stencil_offset)};
 
                                 Index_t index_diff_nodal, index_diff_quad;
-                                if constexpr (storage_order == StorageOrder::ArrayOfStructures) {
-                                    // axes:  [pixel_count, i_node,                     i_component]
-                                    // sizes: [nb pixels,   nb_pixel_input_components_, nb_nodal_components]
-                                    // combined from the left: the last axis is contiguous
-                                    index_diff_nodal = (pixel_count * this->nb_pixel_input_components_ + i_node)
-                                                       * nb_nodal_components + i_component;
-                                    // axes:  [pixel (added by the kernel), i_quad,       i_operator,            i_component]
-                                    // sizes: [nb pixels,                   nb_quad_pts_, nb_output_components_, nb_nodal_components]
-                                    // combined from the left: the last axis is contiguous
-                                    index_diff_quad = (i_quad * this->nb_output_components_ + i_operator)
-                                                      * nb_nodal_components + i_component;
-                                } else {
-                                    // axes:  [i_component,         i_node,                     pixel_count]
-                                    // sizes: [nb_nodal_components, nb_pixel_input_components_, total_pixels]
-                                    // combined from the left: the last axis is contiguous
-                                    index_diff_nodal = (i_component * this->nb_pixel_input_components_ + i_node)
-                                                       * total_pixels + pixel_count;
-                                    // axes:  [i_component,         i_operator,            i_quad,       pixel (added by the kernel)]
-                                    // sizes: [nb_nodal_components, nb_output_components_, nb_quad_pts_, total_pixels]
-                                    // combined from the left: the last axis is contiguous
-                                    index_diff_quad = ((i_component * this->nb_output_components_ + i_operator)
-                                                       * this->nb_quad_pts_ + i_quad) * total_pixels;
-                                }
+                                // axes:  [i_component,         i_node,                     pixel_count]
+                                // sizes: [nb_nodal_components, nb_pixel_input_components_, total_pixels]
+                                // combined from the left: the last axis is contiguous
+                                index_diff_nodal = (i_component * this->nb_pixel_input_components_ + i_node)
+                                                   * total_pixels + pixel_count;
+                                // axes:  [i_component,         i_operator,            i_quad,       pixel (added by the kernel)]
+                                // sizes: [nb_nodal_components, nb_output_components_, nb_quad_pts_, total_pixels]
+                                // combined from the left: the last axis is contiguous
+                                index_diff_quad = ((i_component * this->nb_output_components_ + i_operator)
+                                                   * this->nb_quad_pts_ + i_quad) * total_pixels;
 
                                 // Add the entry (use [] for Array access). entry_idx only
                                 // counts the non-zeros: the quadrature point is already part
@@ -556,16 +495,7 @@ namespace muGrid {
         return sparse_op;
     }
 
-    // Explicit template instantiations for create_apply_operator
-    template SparseOperatorSoA<HostSpace>
-    GenericLinearOperator::create_apply_operator<StorageOrder::ArrayOfStructures>(
-        const DynGridIndex&, Index_t) const;
-    template SparseOperatorSoA<HostSpace>
-    GenericLinearOperator::create_apply_operator<StorageOrder::StructureOfArrays>(
-        const DynGridIndex&, Index_t) const;
-
     /* ---------------------------------------------------------------------- */
-    template<StorageOrder storage_order>
     SparseOperatorSoA<HostSpace>
     GenericLinearOperator::create_transpose_operator(
         const DynGridIndex & nb_grid_pts,
@@ -623,29 +553,16 @@ namespace muGrid {
 
                                 Index_t index_diff_nodal, index_diff_quad;
                                 // NOTE: pixel_count is negated for the transpose (it reads from p - s)
-                                if constexpr (storage_order == StorageOrder::ArrayOfStructures) {
-                                    // axes:  [-pixel_count, i_quad,       i_operator,            i_component]
-                                    // sizes: [nb pixels,    nb_quad_pts_, nb_output_components_, nb_nodal_components]
-                                    // combined from the left: the last axis is contiguous
-                                    index_diff_quad = ((-pixel_count * this->nb_quad_pts_ + i_quad)
-                                                       * this->nb_output_components_ + i_operator)
-                                                      * nb_nodal_components + i_component;
-                                    // axes:  [pixel (added by the kernel), i_node,                     i_component]
-                                    // sizes: [nb pixels,                   nb_pixel_input_components_, nb_nodal_components]
-                                    // combined from the left: the last axis is contiguous
-                                    index_diff_nodal = i_node * nb_nodal_components + i_component;
-                                } else {
-                                    // axes:  [i_component,         i_operator,            i_quad,       -pixel_count]
-                                    // sizes: [nb_nodal_components, nb_output_components_, nb_quad_pts_, total_pixels]
-                                    // combined from the left: the last axis is contiguous
-                                    index_diff_quad = ((i_component * this->nb_output_components_ + i_operator)
-                                                       * this->nb_quad_pts_ + i_quad) * total_pixels - pixel_count;
-                                    // axes:  [i_component,         i_node,                     pixel (added by the kernel)]
-                                    // sizes: [nb_nodal_components, nb_pixel_input_components_, total_pixels]
-                                    // combined from the left: the last axis is contiguous
-                                    index_diff_nodal = (i_component * this->nb_pixel_input_components_ + i_node)
-                                                       * total_pixels;
-                                }
+                                // axes:  [i_component,         i_operator,            i_quad,       -pixel_count]
+                                // sizes: [nb_nodal_components, nb_output_components_, nb_quad_pts_, total_pixels]
+                                // combined from the left: the last axis is contiguous
+                                index_diff_quad = ((i_component * this->nb_output_components_ + i_operator)
+                                                   * this->nb_quad_pts_ + i_quad) * total_pixels - pixel_count;
+                                // axes:  [i_component,         i_node,                     pixel (added by the kernel)]
+                                // sizes: [nb_nodal_components, nb_pixel_input_components_, total_pixels]
+                                // combined from the left: the last axis is contiguous
+                                index_diff_nodal = (i_component * this->nb_pixel_input_components_ + i_node)
+                                                   * total_pixels;
 
                                 // Add the entry (use [] for Array access)
                                 sparse_op.quad_indices[entry_idx] = index_diff_quad;
@@ -661,14 +578,6 @@ namespace muGrid {
         }
         return sparse_op;
     }
-
-    // Explicit template instantiations for create_transpose_operator
-    template SparseOperatorSoA<HostSpace>
-    GenericLinearOperator::create_transpose_operator<StorageOrder::ArrayOfStructures>(
-        const DynGridIndex&, Index_t) const;
-    template SparseOperatorSoA<HostSpace>
-    GenericLinearOperator::create_transpose_operator<StorageOrder::StructureOfArrays>(
-        const DynGridIndex&, Index_t) const;
 
     /* ---------------------------------------------------------------------- */
     void GenericLinearOperator::clear_cache() const {
@@ -776,24 +685,15 @@ namespace muGrid {
         const Index_t nb_nodal_components = nodal_field.get_nb_components();
         const Index_t nb_quad_components = quadrature_point_field.get_nb_components();
 
-        // Compute traversal parameters for the layout of the fields
+        // Compute traversal parameters
         // is_transpose=false for apply operation
-        const auto storage_order{collection.get_storage_order()};
-        const auto params =
-            storage_order == StorageOrder::StructureOfArrays
-                ? this->compute_traversal_params<
-                      StorageOrder::StructureOfArrays>(
-                      collection, nb_nodal_components, nb_quad_components,
-                      false)
-                : this->compute_traversal_params<
-                      StorageOrder::ArrayOfStructures>(
-                      collection, nb_nodal_components, nb_quad_components,
-                      false);
+        const auto params = this->compute_traversal_params(
+            collection, nb_nodal_components, nb_quad_components, false);
 
         // Get cached sparse operator (row-major for write locality to quad_data)
         const auto & sparse_op = this->get_apply_operator(
             collection.get_nb_subdomain_grid_pts_with_ghosts(),
-            nb_nodal_components, storage_order);
+            nb_nodal_components);
 
         // Get raw data pointers
         const T* nodal_data = nodal_field.data();
@@ -853,24 +753,15 @@ namespace muGrid {
         const Index_t nb_nodal_components = nodal_field.get_nb_components();
         const Index_t nb_quad_components = quadrature_point_field.get_nb_components();
 
-        // Compute traversal parameters for the layout of the fields
+        // Compute traversal parameters
         // is_transpose=true for transpose operation
-        const auto storage_order{collection.get_storage_order()};
-        const auto params =
-            storage_order == StorageOrder::StructureOfArrays
-                ? this->compute_traversal_params<
-                      StorageOrder::StructureOfArrays>(
-                      collection, nb_nodal_components, nb_quad_components,
-                      true)
-                : this->compute_traversal_params<
-                      StorageOrder::ArrayOfStructures>(
-                      collection, nb_nodal_components, nb_quad_components,
-                      true);
+        const auto params = this->compute_traversal_params(
+            collection, nb_nodal_components, nb_quad_components, true);
 
         // Get cached sparse operator (col-major for write locality to nodal_data)
         const auto & sparse_op = this->get_transpose_operator(
             collection.get_nb_subdomain_grid_pts_with_ghosts(),
-            nb_nodal_components, storage_order);
+            nb_nodal_components);
 
         // Get raw data pointers
         T* nodal_data = nodal_field.data();

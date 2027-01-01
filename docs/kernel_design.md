@@ -78,20 +78,19 @@ reproduces it.
 
 ### Memory layout
 
-Host fields are array-of-structures (AoS), device fields structure-of-arrays
-(SoA). For a vector field $u_c$ on an $L_0 \times L_1 \times L_2$ buffer with
-$n_c$ components, the element strides are
+Fields are structures of arrays in host and in device memory. For a vector
+field $u_c$ on an $L_0 \times L_1 \times L_2$ buffer with $n_c$ components,
+the element strides are
 
-| | component | $x$ | $y$ | $z$ |
-|---|---|---|---|---|
-| AoS (CPU) | $1$ | $n_c$ | $n_c L_0$ | $n_c L_0 L_1$ |
-| SoA (GPU) | $L_0 L_1 L_2$ | $1$ | $L_0$ | $L_0 L_1$ |
+| component | $x$ | $y$ | $z$ |
+|---|---|---|---|
+| $L_0 L_1 L_2$ | $1$ | $L_0$ | $L_0 L_1$ |
 
-SoA makes consecutive GPU threads (consecutive $x$) read consecutive addresses
-for every component, which coalesces the loads; AoS keeps the components of a
-pixel in one cache line on the CPU. Kernels are written against these strides;
-CPU and GPU kernels are separate implementations (`*_gpu.cc` files, compiled as
-CUDA or HIP) dispatched through `kernel_dispatcher.hh`.
+Consecutive GPU threads (consecutive $x$) read consecutive addresses for
+every component, which coalesces the loads; on the CPU the compiler
+vectorises along $x$. Kernels are written against these strides; CPU and GPU
+kernels are separate implementations (`*_gpu.cc` files, compiled as CUDA or
+HIP) dispatched through `kernel_dispatcher.hh`.
 
 ### Precision
 

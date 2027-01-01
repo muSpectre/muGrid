@@ -11,5 +11,8 @@ strain = fc.real_field("strain", (3, 3), "element")
 # Fill the field with random numbers
 strain.s[...] = np.random.rand(*((3, 3, 5) + nb_grid_pts))
 
-# Note that the convenience accessor `p` yields the same field but a different shape
+# The pixel accessor `p` yields the same field with the sub-points merged
+# into the last component axis, the sub-points fastest: entry 5 * j + q of
+# that axis is component j on sub-point q
 strain.p[...] = np.random.rand(*((3, 3 * 5) + nb_grid_pts))
+assert np.array_equal(strain.p[1, 5 * 2 + 4], strain.s[1, 2, 4])

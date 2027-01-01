@@ -564,36 +564,6 @@ namespace muGrid {
         expected_stride *= nb_pts[direction];
       }
     }
-
-    /**
-     * @brief Throws if the collection's dof (component/sub-point) storage
-     *        order differs from the layout the traversal code was compiled
-     *        for.
-     *
-     * Fields with a single degree of freedom per pixel are exempt: for them
-     * array-of-structures and structure-of-arrays coincide.
-     *
-     * @param collection The field collection holding the operator's fields.
-     * @param expected The storage order assumed by the traversal code.
-     * @param nb_dof_per_pixel Largest dof count among the fields involved.
-     * @param operator_name Name used in the error message.
-     */
-    void check_dof_storage_order(const GlobalFieldCollection & collection,
-                                 const StorageOrder expected,
-                                 const Index_t nb_dof_per_pixel,
-                                 const std::string & operator_name) const {
-      if (nb_dof_per_pixel > 1 &&
-          collection.get_storage_order() != expected) {
-        std::stringstream err_msg{};
-        err_msg << operator_name << " was compiled for " << expected
-                << " dof storage, but the field collection stores its "
-                   "fields in "
-                << collection.get_storage_order()
-                << " order (fields have " << nb_dof_per_pixel
-                << " degrees of freedom per pixel, so the layouts differ)";
-        throw RuntimeError{err_msg.str()};
-      }
-    }
   };
 
 }  // namespace muGrid

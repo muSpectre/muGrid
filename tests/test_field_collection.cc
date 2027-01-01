@@ -37,7 +37,6 @@
 
 #include "collection/field_collection_global.hh"
 #include "collection/field_collection_local.hh"
-#include "field/field_map_static.hh"
 #include "field/field_typed.hh"
 #include "grid/iterators.hh"
 #include "grid/index_ops.hh"
@@ -305,46 +304,9 @@ namespace muGrid {
     CHECK_EQ(fc2.get_spatial_dim(), fc.get_spatial_dim());
   }
 
-  TEST_CASE_FIXTURE_TEMPLATE(F, mult_collections, "multi_field_test") {
-    // possible maptypes for Real T4 fields
-
-    using T_TFM1_t =
-        T4FieldMap<Real, Mapping::Const, F::SpatialDimension, IterUnit::SubPt>;
-    using T_TFM2_t = T2FieldMap<Real, Mapping::Const,
-                                ipow(F::SpatialDimension, 2), IterUnit::SubPt>;
-    using T4_Map_t =
-        MatrixFieldMap<Real, Mapping::Mut, ipow(F::SpatialDimension, 4),
-                       F::NbSubPts, IterUnit::Pixel>;
-
-    // impossible maptypes for Real tensor fields
-    using T_SFM_t = ScalarFieldMap<Real, Mapping::Mut, IterUnit::SubPt>;
-    using T_MFM_t =
-        MatrixFieldMap<Real, Mapping::Mut, ipow(F::SpatialDimension, 4),
-                       F::NbSubPts + 1, IterUnit::Pixel>;
-    using T_MFMw1_t =
-        MatrixFieldMap<Int, Mapping::Mut, ipow(F::SpatialDimension, 4),
-                       F::NbSubPts, IterUnit::Pixel>;
-    const std::string T_name{"Tensorfield real o4"};
-    const std::string T_name_w{"TensorField Real o4 wrongname"};
-
-    CHECK_THROWS_AS(T_SFM_t(F::fc.get_field(T_name)), FieldMapError);
-    CHECK_NOTHROW(T_TFM1_t(F::fc.get_field(T_name)));
-    CHECK_NOTHROW(T_TFM2_t(F::fc.get_field(T_name)));
-    CHECK_NOTHROW(T4_Map_t(F::fc.get_field(T_name)));
-    CHECK_THROWS_AS(T4_Map_t(F::fc.get_field(T_name_w)),
-                    FieldCollectionError);
-    CHECK_THROWS_AS(T_MFM_t(F::fc.get_field(T_name)), FieldMapError);
-    CHECK_THROWS_AS(T_MFMw1_t(F::fc.get_field(T_name)), FieldError);
-    CHECK_THROWS_AS(T_SFM_t(F::fc.get_field(T_name_w)), FieldCollectionError);
-  }
-
-  TEST_CASE_FIXTURE_TEMPLATE(F, mult_collections_local, "init_test_loca_with_push_back") {
+  TEST_CASE_FIXTURE_TEMPLATE(F, mult_collections_local,
+                             "add_pixel_rejects_duplicates") {
     constexpr int nb_pix{7};
-    using stype = Eigen::Array<Real, ipow(F::SpatialDimension, 4), 1>;
-    auto & field{RealField::safe_cast(F::fc.get_field("Tensorfield real o4"),
-                                      ipow(F::SpatialDimension, 4),
-                                      this->sub_division_tag())};
-    field.push_back(stype());
     // global indices must be distinct: add_pixel rejects duplicates
     for (int i = 0; i < nb_pix; ++i) {
       F::fc.add_pixel(static_cast<size_t>(i));
@@ -352,12 +314,8 @@ namespace muGrid {
 
     // adding the same global index a second time must be rejected
     CHECK_THROWS_AS(F::fc.add_pixel(size_t{0}), FieldCollectionError);
-
-    CHECK_THROWS_AS(F::fc.initialise(), FieldCollectionError);
-    for (int i = 0; i < nb_pix - 1; ++i) {
-      field.push_back(stype());
-    }
     CHECK_NOTHROW(F::fc.initialise());
+    CHECK_EQ(F::fc.get_nb_pixels(), nb_pix);
   }
 
   }  // namespace field_collection_test

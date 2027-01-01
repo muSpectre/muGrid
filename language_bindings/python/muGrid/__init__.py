@@ -226,7 +226,6 @@ DynCoord = _muGrid.DynCoord
 DynRcoord = _muGrid.DynRcoord
 IterUnit = _muGrid.IterUnit
 Pixel = _muGrid.Pixel
-StorageOrder = _muGrid.StorageOrder
 SubPt = _muGrid.SubPt
 Unit = _muGrid.Unit
 
@@ -411,7 +410,6 @@ __all__ = [
     "DynRcoord",
     "IterUnit",
     "Pixel",
-    "StorageOrder",
     "SubPt",
     "Unit",
     # Utilities

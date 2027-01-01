@@ -43,51 +43,33 @@
 namespace muGrid {
 
     /**
-     * Tag type for host (CPU) memory space.
+     * Tag types for the memory spaces. All of them store fields as a
+     * structure of arrays: entry (c, p) of a field with N buffer pixels sits
+     * at offset p + N c, so the pixels of one component are consecutive.
      *
-     * Uses ArrayOfStructures storage order (component index fastest:
-     * entry (c, p) of a field with C components per pixel sits at offset
-     * c + C p). All components of a pixel are contiguous, so a per-pixel
-     * kernel touches consecutive cache lines and a pixel's vector/tensor
-     * can be mapped in place (e.g. as an Eigen::Map) without gathering.
+     * On a device, consecutive pixels go to consecutive threads, so the
+     * threads of a warp (or wavefront) reading one component access
+     * consecutive addresses, which the hardware coalesces into few memory
+     * transactions. Each component is also a unit-stride array, as the
+     * batched real-to-complex transforms of the device FFT backends require.
+     * On the host, the same order lets the compiler vectorise along the
+     * pixels of one component.
      */
     struct HostSpace {
         static constexpr const char * name = "Host";
-        static constexpr StorageOrder storage_order =
-            StorageOrder::ArrayOfStructures;
     };
 
 #if defined(MUGRID_ENABLE_CUDA)
-    /**
-     * Tag type for CUDA device memory space.
-     *
-     * Uses StructureOfArrays storage order (pixel index fastest: entry
-     * (c, p) sits at offset p + N c for N pixels). Device kernels assign
-     * consecutive pixels to consecutive threads, so the threads of a warp
-     * reading one component access consecutive addresses, which the
-     * hardware coalesces into few memory transactions. Each component is
-     * also a unit-stride array, as required by the batched R2C transforms
-     * of the device FFT backend.
-     */
+    //! Tag type for CUDA device memory space
     struct CUDASpace {
         static constexpr const char * name = "CUDA";
-        static constexpr StorageOrder storage_order =
-            StorageOrder::StructureOfArrays;
     };
 #endif
 
 #if defined(MUGRID_ENABLE_HIP)
-    /**
-     * Tag type for ROCm device memory space.
-     *
-     * Uses StructureOfArrays storage order for the same reasons as
-     * CUDASpace (coalesced access by the threads of a wavefront, unit-stride
-     * components for the device FFT backend).
-     */
+    //! Tag type for ROCm device memory space
     struct ROCmSpace {
         static constexpr const char * name = "ROCm";
-        static constexpr StorageOrder storage_order =
-            StorageOrder::StructureOfArrays;
     };
 #endif
 

@@ -492,7 +492,6 @@ namespace {
             muGrid::DynGridIndex{8, 7},
             muGrid::DynGridIndex{0, 0},
             {},
-            muGrid::StorageOrder::ArrayOfStructures,
             muGrid::DynGridIndex{1, 1},
             muGrid::DynGridIndex{1, 1}};
         muGrid::TypedFieldBase<muGrid::Real> & u{

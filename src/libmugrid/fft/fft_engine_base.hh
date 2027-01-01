@@ -101,8 +101,7 @@ class FFTEngineBase : public CartesianDecomposition {
                 const DynGridIndex & nb_ghosts_right = DynGridIndex{},
                 const SubPtMap_t & nb_sub_pts = {},
                 Device device = Device::cpu(),
-                const std::string & decomposition = "auto",
-                StorageOrder storage_order = StorageOrder::ArrayOfStructures);
+                const std::string & decomposition = "auto");
 
   FFTEngineBase() = delete;
   FFTEngineBase(const FFTEngineBase &) = delete;
@@ -230,11 +229,7 @@ class FFTEngineBase : public CartesianDecomposition {
   };
 
   /**
-   * Get or create a transpose for the given nb_components and memory layout.
-   *
-   * The layout describes how multi-component data is stored in the buffers
-   * the transpose operates on (ArrayOfStructures on host,
-   * StructureOfArrays on device).
+   * Get or create a transpose for the given nb_components.
    *
    * get_transpose_xy: scatter X / gather Y within the row communicator.
    *   2D: the only transpose; 3D: Z-pencil [Fx, Ny/P2, Nz/P1] ->
@@ -242,9 +237,9 @@ class FFTEngineBase : public CartesianDecomposition {
    * get_transpose_yz: scatter Y / gather Z within the column communicator
    *   (3D only). Y-pencil [Fx/P2, Ny, Nz/P1] -> X-pencil [Fx/P2, Ny/P1, Nz].
    */
-  Transpose * get_transpose_xy(Index_t nb_components, StorageOrder layout,
+  Transpose * get_transpose_xy(Index_t nb_components,
                                bool single_precision = false);
-  Transpose * get_transpose_yz(Index_t nb_components, StorageOrder layout,
+  Transpose * get_transpose_yz(Index_t nb_components,
                                bool single_precision = false);
 
   // === Process grid ===
@@ -271,9 +266,9 @@ class FFTEngineBase : public CartesianDecomposition {
 #endif
 
   // === Transpose operations ===
-  // (nb_components, layout, single_precision): fp32 and fp64 transposes carry
+  // (nb_components, single_precision): fp32 and fp64 transposes carry
   // different MPI datatypes, so they are cached under distinct keys.
-  using TransposeKey = std::tuple<Index_t, StorageOrder, bool>;
+  using TransposeKey = std::tuple<Index_t, bool>;
 
   TransposeConfig transpose_xy_config;
   TransposeConfig transpose_yz_config;

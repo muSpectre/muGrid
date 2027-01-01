@@ -16,7 +16,7 @@
  * MPI (MPI_Isend/MPI_Irecv to every peer, one MPI_Waitall), and scatter on
  * the receiver: MPI implementations pack strided datatypes on device memory
  * block by block, which is orders of magnitude slower than a device-side
- * gather. Both paths support multi-component fields (AoS and SoA layouts)
+ * gather. Both paths support multi-component fields (structure of arrays)
  * and are wire-compatible with each other's block serialization.
  *
  * Copyright © 2024 Lars Pastewka
@@ -109,7 +109,6 @@ namespace muGrid {
          * @param axis_out       Axis that is local in input (becomes
          * distributed)
          * @param nb_components  Number of field components (default: 1)
-         * @param layout         Memory layout for multi-component fields
          * @param on_device      True if the data pointers passed to
          *                       forward()/backward() are device memory. Device
          *                       transposes are staged through contiguous
@@ -126,9 +125,8 @@ namespace muGrid {
         Transpose(const Communicator & comm, const DynGridIndex & local_in,
                   const DynGridIndex & local_out, Index_t global_in,
                   Index_t global_out, Index_t axis_in, Index_t axis_out,
-                  Index_t nb_components = 1,
-                  StorageOrder layout = StorageOrder::ArrayOfStructures,
-                  bool on_device = false, bool single_precision = false);
+                  Index_t nb_components = 1, bool on_device = false,
+                  bool single_precision = false);
 
         Transpose() = delete;
         Transpose(const Transpose & other) = delete;
@@ -210,11 +208,10 @@ namespace muGrid {
          *
          * For a 2D or 3D array in column-major order (axis 0 fastest),
          * extracts the block at position block_start with size block_shape
-         * (MPI_Type_create_subarray, MPI_ORDER_FORTRAN). AoS: the subarray's
-         * element is nb_components contiguous complex values. SoA: a
-         * single-component subarray replicated nb_components times with a
-         * stride of one full local grid (MPI_Type_create_hvector). An empty
-         * block yields a zero-size type.
+         * (MPI_Type_create_subarray, MPI_ORDER_FORTRAN): a single-component
+         * subarray replicated nb_components times with a stride of one full
+         * local grid (MPI_Type_create_hvector). An empty block yields a
+         * zero-size type.
          *
          * @param local_shape   Full local array shape
          * @param block_shape   Shape of block to extract
@@ -300,8 +297,6 @@ namespace muGrid {
         //! Number of field components
         Index_t nb_components;
 
-        //! Memory layout for multi-component fields
-        StorageOrder layout;
 
         //! Distribution of global_in across ranks
         std::vector<Index_t> in_counts;

@@ -126,7 +126,7 @@ namespace muGrid {
 #elif defined(MUGRID_ENABLE_HIP)
     auto device = Device::rocm();
 #endif
-    GlobalFieldCollection fc{SDim, {}, StorageOrder::ArrayOfStructures, device};
+    GlobalFieldCollection fc{SDim, {}, device};
     fc.initialise(CcoordOps::get_cube<SDim>(len),
                   CcoordOps::get_cube<SDim>(len), {});
 
@@ -168,7 +168,7 @@ namespace muGrid {
 #elif defined(MUGRID_ENABLE_HIP)
     auto device = Device::rocm();
 #endif
-    GlobalFieldCollection fc{SDim, {}, StorageOrder::ArrayOfStructures, device};
+    GlobalFieldCollection fc{SDim, {}, device};
     fc.initialise(CcoordOps::get_cube<SDim>(len),
                   CcoordOps::get_cube<SDim>(len), {});
 
@@ -193,8 +193,7 @@ namespace muGrid {
 #elif defined(MUGRID_ENABLE_HIP)
     auto device = Device::rocm();
 #endif
-    GlobalFieldCollection fc_device{SDim, {}, StorageOrder::ArrayOfStructures,
-                                    device};
+    GlobalFieldCollection fc_device{SDim, {}, device};
     fc_device.initialise(CcoordOps::get_cube<SDim>(len),
                          CcoordOps::get_cube<SDim>(len), {});
 
@@ -241,7 +240,7 @@ namespace muGrid {
 #elif defined(MUGRID_ENABLE_HIP)
     auto device = Device::rocm();
 #endif
-    GlobalFieldCollection fc{SDim, {}, StorageOrder::ArrayOfStructures, device};
+    GlobalFieldCollection fc{SDim, {}, device};
     fc.initialise(CcoordOps::get_cube<SDim>(len),
                   CcoordOps::get_cube<SDim>(len), {});
 
@@ -262,7 +261,7 @@ namespace muGrid {
 #elif defined(MUGRID_ENABLE_HIP)
     auto device = Device::rocm();
 #endif
-    GlobalFieldCollection fc{SDim, {}, StorageOrder::ArrayOfStructures, device};
+    GlobalFieldCollection fc{SDim, {}, device};
     fc.initialise(CcoordOps::get_cube<SDim>(len),
                   CcoordOps::get_cube<SDim>(len), {});
 

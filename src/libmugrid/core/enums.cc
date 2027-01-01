@@ -57,25 +57,4 @@ namespace muGrid {
         return os;
     }
 
-    std::ostream & operator<<(std::ostream & os,
-                              const StorageOrder & storage_order) {
-        switch (storage_order) {
-        case StorageOrder::ArrayOfStructures: {
-            os << "array of structures";
-            break;
-        }
-        case StorageOrder::StructureOfArrays: {
-            os << "structure of arrays";
-            break;
-        }
-        case StorageOrder::Automatic: {
-            os << "automatic";
-            break;
-        }
-        default:
-            throw RuntimeError("unknown storage order specification");
-        }
-        return os;
-    }
-
 }  // namespace muGrid

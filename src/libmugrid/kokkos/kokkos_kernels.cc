@@ -217,12 +217,8 @@ namespace muGrid {
                     hi[d] = nb_pts[d] - right[d];
                 }
                 const Index_t nb_pixels{n[0] * n[1] * n[2]};
-                // Where value `dof` of pixel `p` sits: next to the other
-                // values of the pixel, or in the block of its own
-                const bool soa{a.get_storage_order() ==
-                               StorageOrder::StructureOfArrays};
-                const Index_t pixel_stride{soa ? Index_t{1} : nb_dof};
-                const Index_t dof_stride{soa ? nb_pixels : Index_t{1}};
+                // Value `dof` of pixel `p` sits in the block of its own
+                const Index_t dof_stride{nb_pixels};
                 const std::size_t size{
                     static_cast<std::size_t>(nb_pixels * nb_dof)};
                 Unmanaged<const T> va{a.data(), size};
@@ -237,8 +233,7 @@ namespace muGrid {
                         {lo[2], lo[1], lo[0]}, {hi[2], hi[1], hi[0]}),
                     KOKKOS_LAMBDA(const Index_t iz, const Index_t iy,
                                   const Index_t ix, Real & sum) {
-                        const Index_t base{(ix + nx * iy + nxy * iz) *
-                                           pixel_stride};
+                        const Index_t base{ix + nx * iy + nxy * iz};
                         for (Index_t dof{0}; dof < nb_dof; ++dof) {
                             const Index_t i{base + dof * dof_stride};
                             sum += static_cast<Real>(va(i)) *

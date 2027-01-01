@@ -1324,9 +1324,9 @@ def test_evaluated_symbol_on_device_matches_stored_on_host(comm, dim, shape,
                                                            dtype):
     """The device kernel must reproduce the stored symbol applied on the host.
 
-    What it can get wrong silently is the layout: the device Fourier buffer is
-    structure-of-arrays (component stride ``nb_modes``, mode stride 1) where
-    the host one is array-of-structures, and the kernel's thread blocks share
+    What it can get wrong silently is the layout: the Fourier buffer is a
+    structure of arrays (component stride ``nb_modes``, mode stride 1), and
+    the kernel's thread blocks share
     the hoisted sums over axes 1 and 2 per axis-0 line. The short-axis-0 grids
     take the path where a block spans too many lines to share them.
 

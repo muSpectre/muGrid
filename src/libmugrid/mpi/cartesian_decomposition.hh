@@ -41,7 +41,7 @@ namespace muGrid {
      * intermediate ranks (see recv_right_sequence).
      *
      * The ghost exchange requires column-major pixel storage (first axis
-     * fastest); the per-pixel dof layout may be AoS or SoA.
+     * fastest).
      */
     //! State of a ghost exchange in flight (cartesian_decomposition.cc)
     struct PendingGhostExchange;
@@ -58,16 +58,10 @@ namespace muGrid {
          * @param spatial_dimension spatial dimension of the problem
          * @param nb_sub_pts number of sub-points per pixel
          * @param device where to allocate field memory
-         * @param storage_order where the components of a pixel sit in host
-         *        memory: next to each other (array of structures, the
-         *        default) or each component as a block of its own
-         *        (structure of arrays). Device memory is always structure of
-         *        arrays. The pixels are ordered the same way in both.
          */
         CartesianDecomposition(
             const Communicator & comm, Dim_t spatial_dimension,
-            const SubPtMap_t & nb_sub_pts = {}, Device device = Device::cpu(),
-            StorageOrder storage_order = StorageOrder::ArrayOfStructures);
+            const SubPtMap_t & nb_sub_pts = {}, Device device = Device::cpu());
 
         /**
          * Constructor with immediate initialization; subdomains are
@@ -80,11 +74,6 @@ namespace muGrid {
          * @param nb_ghosts_right number of ghost cells on the right side
          * @param nb_sub_pts number of sub-points per pixel
          * @param device where to allocate field memory
-         * @param storage_order where the components of a pixel sit in host
-         *        memory: next to each other (array of structures, the
-         *        default) or each component as a block of its own
-         *        (structure of arrays). Device memory is always structure of
-         *        arrays. The pixels are ordered the same way in both.
          */
         CartesianDecomposition(
             const Communicator & comm,
@@ -92,8 +81,7 @@ namespace muGrid {
             const DynGridIndex & nb_subdivisions,
             const DynGridIndex & nb_ghosts_left,
             const DynGridIndex & nb_ghosts_right,
-            const SubPtMap_t & nb_sub_pts = {}, Device device = Device::cpu(),
-            StorageOrder storage_order = StorageOrder::ArrayOfStructures);
+            const SubPtMap_t & nb_sub_pts = {}, Device device = Device::cpu());
 
         CartesianDecomposition() = delete;
 

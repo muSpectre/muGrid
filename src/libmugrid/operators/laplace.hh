@@ -548,8 +548,7 @@ namespace muGrid {
             T * output = output_field.data();
             const auto w = this->effective_weights<T>(alpha);
 
-            // Scalar field (one value per pixel, so AoS and SoA coincide)
-            // with column-major pixels: stride_x = 1, stride_y = nx,
+            // Scalar field (one value per pixel) with column-major pixels: stride_x = 1, stride_y = nx,
             // stride_z = nx*ny, ghosts included.
             if constexpr (Dim == 2) {
                 laplace_kernels::laplace_2d_host<T>(
@@ -564,8 +563,7 @@ namespace muGrid {
         }
 
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
-        //! Device apply with optional increment. A scalar field has the same
-        //! strides in SoA (device) as in AoS (host) storage.
+        //! Device apply with optional increment.
         template <typename T>
         void apply_impl(
             const TypedFieldBase<T, DefaultDeviceSpace> & input_field,

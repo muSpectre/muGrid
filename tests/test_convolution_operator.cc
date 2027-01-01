@@ -35,13 +35,13 @@
 
 #include "tests.hh"
 #include "test_goodies.hh"
+#include "field_access.hh"
 
 #include "operators/generic.hh"
 #include "operators/laplace.hh"
 #include "operators/fem_gradient.hh"
 #include "collection/field_collection_global.hh"
 #include "field/field_typed.hh"
-#include "field/field_map.hh"
 
 
 #include <random>
@@ -134,7 +134,6 @@ namespace muGrid {
     Fixture2D()
         : collection(nb_grid_pts, nb_subdomain_grid_pts, subdomain_locations,
                      {{PixelTag, NbInputComponents}, {"quad", NbQuadPts}},
-                     StorageOrder::ArrayOfStructures,
                      nb_ghosts_left, nb_ghosts_right) {
     }
   };
@@ -161,7 +160,6 @@ namespace muGrid {
     Fixture3D()
         : collection(nb_grid_pts, nb_subdomain_grid_pts, subdomain_locations,
                      {{PixelTag, NbInputComponents}, {"quad", NbQuadPts}},
-                     StorageOrder::ArrayOfStructures,
                      nb_ghosts_left, nb_ghosts_right) {
     }
   };
@@ -190,7 +188,6 @@ namespace muGrid {
     FixtureLarge2D()
         : collection(nb_grid_pts, nb_subdomain_grid_pts, subdomain_locations,
                      {{PixelTag, NbInputComponents}, {"quad", NbQuadPts}},
-                     StorageOrder::ArrayOfStructures,
                      nb_ghosts_left, nb_ghosts_right) {
     }
   };
@@ -216,7 +213,6 @@ namespace muGrid {
     FixtureLarge3D()
         : collection(nb_grid_pts, nb_subdomain_grid_pts, subdomain_locations,
                      {{PixelTag, NbInputComponents}, {"quad", NbQuadPts}},
-                     StorageOrder::ArrayOfStructures,
                      nb_ghosts_left, nb_ghosts_right) {
     }
   };
@@ -258,7 +254,6 @@ namespace muGrid {
     WeightsFixture2D()
         : collection(nb_grid_pts, nb_subdomain_grid_pts, subdomain_locations,
                      {{PixelTag, NbInputComponents}, {"quad", NbQuadPts}},
-                     StorageOrder::ArrayOfStructures,
                      nb_ghosts_left, nb_ghosts_right) {}
   };
 
@@ -388,31 +383,27 @@ namespace muGrid {
     CHECK_GT(max_grad, 0.0);  // Should have non-zero gradient
 
     // Check gradient is [a, b] (or [a, b, c] for 3D) at interior points
-    // Use raw data access with proper ghost offset calculation
-    const Real* quad_data = quad.data();
-    const Index_t nb_quad_components = Fix::Dim;
     const Index_t start_idx = Fix::collection.get_pixels_index_diff();
 
-    // Compute stride (row width including ghosts) - must account for components per pixel
+    // Pixel strides (row width including ghosts)
     const auto& subdomain_pts = Fix::collection.get_nb_subdomain_grid_pts_with_ghosts();
-    const Index_t quad_stride_x = nb_quad_components;  // stride in x direction
-    const Index_t quad_stride_y = subdomain_pts[0] * nb_quad_components;  // stride in y direction
-    Index_t quad_stride_z = 1;
-    if (Fix::Dim == 3) {
-      quad_stride_z = subdomain_pts[0] * subdomain_pts[1] * nb_quad_components;
-    }
+    const Index_t stride_y = subdomain_pts[0];
+    const Index_t stride_z =
+        (Fix::Dim == 3) ? subdomain_pts[0] * subdomain_pts[1] : 1;
 
     // Direct loop matching the kernel's iteration pattern
     const Index_t nx = Fix::nb_grid_pts[0];
     const Index_t ny = Fix::nb_grid_pts[1];
     const Index_t nz = (Fix::Dim == 3) ? Fix::nb_grid_pts[2] : 1;
-    const Index_t quad_base = start_idx * nb_quad_components;
 
     for (Index_t z = 0; z < nz; ++z) {
       for (Index_t y = 0; y < ny; ++y) {
         for (Index_t x = 0; x < nx; ++x) {
-          Index_t quad_offset = quad_base + z * quad_stride_z + y * quad_stride_y + x * quad_stride_x;
-          const Real* grad = quad_data + quad_offset;
+          const Index_t pixel = start_idx + z * stride_z + y * stride_y + x;
+          Real grad[3]{0, 0, 0};
+          for (Index_t d = 0; d < Fix::Dim; ++d) {
+            grad[d] = testGoodies::entry(quad, d, 0, pixel);
+          }
 
           Real err_x = std::abs(grad[0] - a);
           Real err_y = std::abs(grad[1] - b);
@@ -633,13 +624,11 @@ namespace muGrid {
     std::mt19937 gen(999);
     std::uniform_real_distribution<Real> dist(-1.0, 1.0);
 
-    Real* nodal_data = nodal.data();
     const Index_t start_idx = Fix::collection.get_pixels_index_diff();
     const auto& subdomain = Fix::collection.get_nb_subdomain_grid_pts_with_ghosts();
-    const Index_t nodal_elems = nb_components;  // components per pixel
-    const Index_t nodal_stride_x = nodal_elems;
-    const Index_t nodal_stride_y = subdomain[0] * nodal_elems;
-    const Index_t nodal_stride_z = (Fix::Dim == 3) ? subdomain[0] * subdomain[1] * nodal_elems : 1;
+    // Pixel strides (row width including ghosts)
+    const Index_t stride_y = subdomain[0];
+    const Index_t stride_z = (Fix::Dim == 3) ? subdomain[0] * subdomain[1] : 1;
 
     const Index_t nx = Fix::nb_grid_pts[0];
     const Index_t ny = Fix::nb_grid_pts[1];
@@ -648,9 +637,9 @@ namespace muGrid {
     for (Index_t z = 0; z < nz; ++z) {
       for (Index_t y = 0; y < ny; ++y) {
         for (Index_t x = 0; x < nx; ++x) {
-          Index_t idx = start_idx * nodal_elems + z * nodal_stride_z + y * nodal_stride_y + x * nodal_stride_x;
+          const Index_t pixel = start_idx + z * stride_z + y * stride_y + x;
           for (Index_t c = 0; c < nb_components; ++c) {
-            nodal_data[idx + c] = dist(gen);
+            testGoodies::entry(nodal, c, 0, pixel) = dist(gen);
           }
         }
       }
@@ -668,18 +657,14 @@ namespace muGrid {
 
     // Initialize quad2 with zeros, then set interior values
     quad2.set_zero();
-    Real* quad2_data = quad2.data();
     const Index_t quad_elems = nb_components * Fix::Dim;  // components per pixel
-    const Index_t quad_stride_x = quad_elems;
-    const Index_t quad_stride_y = subdomain[0] * quad_elems;
-    const Index_t quad_stride_z = (Fix::Dim == 3) ? subdomain[0] * subdomain[1] * quad_elems : 1;
 
     for (Index_t z = 0; z < nz; ++z) {
       for (Index_t y = 0; y < ny; ++y) {
         for (Index_t x = 0; x < nx; ++x) {
-          Index_t idx = start_idx * quad_elems + z * quad_stride_z + y * quad_stride_y + x * quad_stride_x;
+          const Index_t pixel = start_idx + z * stride_z + y * stride_y + x;
           for (Index_t c = 0; c < quad_elems; ++c) {
-            quad2_data[idx + c] = dist(gen);
+            testGoodies::entry(quad2, c, 0, pixel) = dist(gen);
           }
         }
       }

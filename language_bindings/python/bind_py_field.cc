@@ -36,11 +36,9 @@
 #include "core/types.hh"
 #include "core/exception.hh"
 #include "field/field.hh"
-#include "field/field_map.hh"
 #include "field/field_typed.hh"
 #include "collection/field_collection.hh"
 #include "collection/field_collection_global.hh"
-#include "field/mapped_field.hh"
 #include "memory/gpu_runtime.hh"
 
 #include <dlpack/dlpack.h>
@@ -290,7 +288,6 @@ void add_field(py::module &mod) {
             .def_property_readonly("is_global", &Field::is_global)
             .def_property_readonly("sub_division", &Field::get_sub_division_tag)
             .def_property_readonly("nb_sub_pts", &Field::get_nb_sub_pts)
-            .def_property_readonly("storage_order", &Field::get_storage_order)
             .def_property_readonly("spatial_dim", &Field::get_spatial_dim)
             // Device introspection for GPU-aware interop
             .def_property_readonly(
@@ -310,20 +307,6 @@ void add_field(py::module &mod) {
 template<class T>
 void add_typed_field(py::module &mod, std::string name) {
     py::class_<TypedFieldBase<T>, Field>(mod, (name + "Base").c_str())
-            .def(
-                "get_pixel_map",
-                [](TypedFieldBase<T> &field, const Index_t &nb_rows) {
-                    return field.get_pixel_map(nb_rows);
-                },
-                "nb_rows"_a = muGrid::Unknown,
-                py::return_value_policy::reference_internal)
-            .def(
-                "get_sub_pt_map",
-                [](TypedFieldBase<T> &field, const Index_t &nb_rows) {
-                    return field.get_sub_pt_map(nb_rows);
-                },
-                "nb_rows"_a = muGrid::Unknown,
-                py::return_value_policy::reference_internal)
             // Deep copy from another host field (same-space copy)
             .def(
                 "deep_copy_from",
@@ -436,49 +419,6 @@ void add_typed_field_device(py::module &mod, std::string name) {
 }
 #endif
 
-template<typename T, muGrid::Mapping Mutability>
-decltype(auto) add_field_map_const(py::module &mod, const std::string &name) {
-    std::string full_name{
-        name +
-        (Mutability == muGrid::Mapping::Mut ? "Mut" : "Const")
-    };
-    using Map_t = muGrid::FieldMap<T, Mutability>;
-
-    py::class_<Map_t> pyclass(mod, full_name.c_str());
-    pyclass.def("mean", [](const Map_t &map) { return map.mean(); });
-    return pyclass;
-}
-
-template<typename T>
-void add_field_map(py::module &mod, const std::string &name) {
-    add_field_map_const<T, muGrid::Mapping::Const>(mod, name);
-    add_field_map_const<T, muGrid::Mapping::Mut>(mod, name).def(
-        "set_uniform",
-        [](muGrid::FieldMap<T, muGrid::Mapping::Mut> &map,
-           py::EigenDRef<Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> > val) {
-            map = val;
-        },
-        "value"_a);
-}
-
-template<typename T>
-void add_mutable_mapped_field(py::module &mod, const std::string &name) {
-    using MappedField_t =
-            muGrid::MappedField<muGrid::FieldMap<T, muGrid::Mapping::Mut> >;
-
-    py::class_<MappedField_t>(mod, name.c_str())
-            .def_property_readonly("field",
-                                   [](MappedField_t &mf) -> muGrid::TypedField<T> & {
-                                       return mf.get_field();
-                                   })
-            .def_property_readonly(
-                "map",
-                [](MappedField_t &mf)
-            -> muGrid::FieldMap<T, muGrid::Mapping::Mut> & {
-                    return mf.get_map();
-                });
-}
-
 void add_field_classes(py::module &mod) {
     add_field(mod);
 
@@ -499,16 +439,4 @@ void add_field_classes(py::module &mod) {
     add_typed_field_device<muGrid::Real32>(mod, "Real32Field");
     add_typed_field_device<muGrid::Complex32>(mod, "Complex32Field");
 #endif
-
-    add_field_map<muGrid::Real>(mod, "RealFieldMap");
-    add_field_map<muGrid::Complex>(mod, "ComplexFieldMap");
-    add_field_map<muGrid::Int>(mod, "IntFieldMap");
-    add_field_map<muGrid::Uint>(mod, "UintFieldMap");
-    add_field_map<muGrid::Real32>(mod, "Real32FieldMap");
-
-    add_mutable_mapped_field<muGrid::Real>(mod, "RealMappedField");
-    add_mutable_mapped_field<muGrid::Complex>(mod, "ComplexMappedField");
-    add_mutable_mapped_field<muGrid::Int>(mod, "IntMappedField");
-    add_mutable_mapped_field<muGrid::Uint>(mod, "UintMappedField");
-    add_mutable_mapped_field<muGrid::Real32>(mod, "Real32MappedField");
 }

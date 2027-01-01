@@ -37,7 +37,6 @@
 #include "tests.hh"
 
 #include "field/field_typed.hh"
-#include "field/field_map.hh"
 #include "grid/index_ops.hh"
 #include "mpi/communicator.hh"
 #include "mpi/mpi_environment.hh"

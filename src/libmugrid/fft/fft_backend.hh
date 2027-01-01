@@ -197,7 +197,7 @@ class FFT1DBackend {
    * axis must be the LAST entry of `axes`; the remaining listed axes are
    * transformed complex-to-complex. Any axis not in `axes` (e.g. a tensor
    * component) is a non-transformed batch axis. Strides let the caller fold in
-   * ghost padding and component layout (AoS/SoA) without a repacking copy.
+   * ghost padding and the component blocks without a repacking copy.
    *
    * The default throws; only backends returning true from `supports_nd()`
    * override it.

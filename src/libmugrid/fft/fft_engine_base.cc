@@ -64,10 +64,8 @@ FFTEngineBase::FFTEngineBase(const DynGridIndex & nb_domain_grid_pts,
                              const DynGridIndex & nb_ghosts_right,
                              const SubPtMap_t & nb_sub_pts,
                              Device device,
-                             const std::string & decomposition,
-                             StorageOrder storage_order)
-    : Parent_t{comm, nb_domain_grid_pts.get_dim(), nb_sub_pts, device,
-               storage_order},
+                             const std::string & decomposition)
+    : Parent_t{comm, nb_domain_grid_pts.get_dim(), nb_sub_pts, device},
       spatial_dim{nb_domain_grid_pts.get_dim()} {
   // Validate dimensions
   if (spatial_dim < 1 || spatial_dim > 3) {
@@ -203,28 +201,8 @@ FFTEngineBase::FFTEngineBase(const DynGridIndex & nb_domain_grid_pts,
   DynGridIndex fourier_no_ghosts(spatial_dim, 0);
   this->fourier_collection = std::make_unique<GlobalFieldCollection>(
       this->nb_fourier_grid_pts, this->nb_fourier_subdomain_grid_pts,
-      this->fourier_subdomain_locations,
-      StorageOrder::ArrayOfStructures,  // pixels: first axis fastest
-      nb_sub_pts, this->get_collection().get_storage_order(),
-      fourier_no_ghosts,
+      this->fourier_subdomain_locations, nb_sub_pts, fourier_no_ghosts,
       fourier_no_ghosts, device);
-
-  // The FFT engine uses a single memory layout (AoS/SoA) for its work
-  // buffers and MPI transposes, taken from the input field. Fields cannot
-  // override their collection's storage order, so verifying once that the
-  // real-space and Fourier-space collections agree guarantees that every
-  // fft()/ifft() call operates on a consistent layout. (Both collections
-  // are constructed in the same order, so this check holds by
-  // construction; it makes the invariant explicit and fails loudly if the
-  // collection construction ever diverges.)
-  if (this->get_collection().get_storage_order() !=
-      this->fourier_collection->get_storage_order()) {
-    throw RuntimeError(
-        "The real-space and Fourier-space field collections of an FFT "
-        "engine must use the same storage order (AoS/SoA): the FFT work "
-        "buffers and MPI transposes assume a single memory layout for "
-        "input and output fields.");
-  }
 
   // Compute normalization factor
   this->norm_factor = fft_normalization(nb_domain_grid_pts);
@@ -264,9 +242,7 @@ void FFTEngineBase::initialise_fft_base() {
   DynGridIndex no_ghosts(this->spatial_dim, 0);
   this->work_zpencil = std::make_unique<GlobalFieldCollection>(
       get_hermitian_grid_pts(nb_grid_pts, 0), zpencil_shape, zpencil_loc,
-      StorageOrder::ArrayOfStructures,  // pixels: first axis fastest
-      SubPtMap_t{}, this->get_collection().get_storage_order(),
-      no_ghosts, no_ghosts, device);
+      SubPtMap_t{}, no_ghosts, no_ghosts, device);
 
   if (this->spatial_dim == 3) {
     // For 3D, we need an additional work buffer for the Y-FFT step
@@ -291,9 +267,7 @@ void FFTEngineBase::initialise_fft_base() {
     ypencil_loc[2] = zpencil_loc[2];  // Same Z offset as Z-pencil
 
     this->work_ypencil = std::make_unique<GlobalFieldCollection>(
-        ypencil_global, ypencil_shape, ypencil_loc,
-        StorageOrder::ArrayOfStructures,  // pixels: first axis fastest
-        SubPtMap_t{}, this->get_collection().get_storage_order(), no_ghosts,
+        ypencil_global, ypencil_shape, ypencil_loc, SubPtMap_t{}, no_ghosts,
         no_ghosts, device);
 
 #ifdef WITH_MPI
@@ -339,13 +313,12 @@ void FFTEngineBase::initialise_fft_base() {
 
 #ifdef WITH_MPI
 Transpose * FFTEngineBase::get_transpose_xy(Index_t nb_components,
-                                            StorageOrder layout,
                                             bool single_precision) {
   if (!this->need_transpose_xy) {
     return nullptr;
   }
 
-  TransposeKey key{nb_components, layout, single_precision};
+  TransposeKey key{nb_components, single_precision};
   auto it = this->transpose_xy_cache.find(key);
   if (it != this->transpose_xy_cache.end()) {
     return it->second.get();
@@ -357,7 +330,7 @@ Transpose * FFTEngineBase::get_transpose_xy(Index_t nb_components,
 
   auto transpose = std::make_unique<Transpose>(
       comm, cfg.local_in, cfg.local_out, cfg.global_in, cfg.global_out,
-      cfg.axis_in, cfg.axis_out, nb_components, layout,
+      cfg.axis_in, cfg.axis_out, nb_components,
       this->get_device().is_device(), single_precision);
 
   auto * ptr = transpose.get();
@@ -366,13 +339,12 @@ Transpose * FFTEngineBase::get_transpose_xy(Index_t nb_components,
 }
 
 Transpose * FFTEngineBase::get_transpose_yz(Index_t nb_components,
-                                            StorageOrder layout,
                                             bool single_precision) {
   if (!this->need_transpose_yz) {
     return nullptr;
   }
 
-  TransposeKey key{nb_components, layout, single_precision};
+  TransposeKey key{nb_components, single_precision};
   auto it = this->transpose_yz_cache.find(key);
   if (it != this->transpose_yz_cache.end()) {
     return it->second.get();
@@ -384,7 +356,7 @@ Transpose * FFTEngineBase::get_transpose_yz(Index_t nb_components,
 
   auto transpose = std::make_unique<Transpose>(
       comm, cfg.local_in, cfg.local_out, cfg.global_in, cfg.global_out,
-      cfg.axis_in, cfg.axis_out, nb_components, layout,
+      cfg.axis_in, cfg.axis_out, nb_components,
       this->get_device().is_device(), single_precision);
 
   auto * ptr = transpose.get();
@@ -393,10 +365,10 @@ Transpose * FFTEngineBase::get_transpose_yz(Index_t nb_components,
 }
 #else
 // Non-MPI stubs
-Transpose * FFTEngineBase::get_transpose_xy(Index_t, StorageOrder, bool) {
+Transpose * FFTEngineBase::get_transpose_xy(Index_t, bool) {
   return nullptr;
 }
-Transpose * FFTEngineBase::get_transpose_yz(Index_t, StorageOrder, bool) {
+Transpose * FFTEngineBase::get_transpose_yz(Index_t, bool) {
   return nullptr;
 }
 #endif

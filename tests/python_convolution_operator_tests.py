@@ -1090,32 +1090,23 @@ class ConvolutionOperatorHostCheck(unittest.TestCase):
         )
 
 
-def test_soa_dof_storage_on_host():
-    """The host stencil traversal follows the dof interleaving of the
-    collection: a host collection that stores multi-dof fields as
-    structure-of-arrays gives what array-of-structures gives."""
+def test_several_components_on_host():
+    """The host stencil traversal finds the components of a field with
+    several of them: each is convolved with the stencil by itself."""
     stencil = np.array([[[1.0, 2.0], [3.0, 4.0]]])
     conv_op = muGrid.GenericLinearOperator([0, 0], stencil)
-    results = []
-    for dof_order in (muGrid.StorageOrder.ArrayOfStructures,
-                      muGrid.StorageOrder.StructureOfArrays):
-        fc = muGrid.GlobalFieldCollection(
-            [5, 4],
-            [],
-            [],
-            muGrid.StorageOrder.ArrayOfStructures,  # pixels: column-major
-            {"quad": 1},
-            dof_order,
-            [0, 0],
-            [1, 1],
-        )
-        nodal = fc.real_field("nodal", (2,))
-        quad = fc.real_field("quad", (2,), "quad")
-        nodal.sg[...] = np.arange(nodal.sg.size).reshape(nodal.sg.shape)
-        conv_op.apply(nodal, quad)
-        results.append(np.array(quad.s))
-    assert np.abs(results[0]).max() > 0
-    np.testing.assert_array_equal(results[1], results[0])
+    fc = muGrid.GlobalFieldCollection(
+        [5, 4], sub_pts={"quad": 1}, nb_ghosts_left=[0, 0],
+        nb_ghosts_right=[1, 1])
+    nodal = fc.real_field("nodal", (2,))
+    quad = fc.real_field("quad", (2,), "quad")
+    values = np.random.default_rng(5).standard_normal(nodal.sg.shape)
+    nodal.sg[...] = values
+    conv_op.apply(nodal, quad)
+    expected = sum(stencil[0, a, b] * values[:, :, a:a + 5, b:b + 4]
+                   for a in range(2) for b in range(2))
+    assert np.abs(expected).max() > 0
+    np.testing.assert_allclose(quad.s, expected, rtol=1e-14, atol=1e-14)
 
 
 def test_rejects_row_major_pixel_storage():
@@ -1126,11 +1117,10 @@ def test_rejects_row_major_pixel_storage():
     conv_op = muGrid.GenericLinearOperator([0, 0], stencil)
     fc = muGrid.GlobalFieldCollection(
         [5, 4],
-        [],
-        [],
-        muGrid.StorageOrder.StructureOfArrays,  # pixels: row-major
+        [6, 5],
+        [0, 0],
+        [5, 1],  # pixels: last index fastest
         {"quad": 1},
-        muGrid.StorageOrder.ArrayOfStructures,  # dof storage: AoS
         [0, 0],
         [1, 1],
     )

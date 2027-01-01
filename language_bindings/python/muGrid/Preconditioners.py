@@ -1013,11 +1013,10 @@ class AnalyticReferencePreconditioner(Preconditioner):
             self._kernel = getattr(linalg, f"apply_green_symbol_{dim}d{suffix}")
 
         # Element strides of the component and first Fourier axes, read off
-        # the view rather than assumed. The host buffer is array-of-structures
-        # (components fastest, strides 1 and dim) and the device buffer is
-        # structure-of-arrays (strides nb_modes and 1); both must have the
-        # Fourier axes Fortran-ordered, axis 0 fastest, which is how the kernel
-        # decomposes the flat mode index.
+        # the view rather than assumed. The buffer is a structure of arrays
+        # (strides nb_modes and 1) and must have the Fourier axes
+        # Fortran-ordered, axis 0 fastest, which is how the kernel decomposes
+        # the flat mode index.
         itemsize = sample.dtype.itemsize
         shape, strides = sample.shape, sample.strides
         if shape[1] != 1:
@@ -1058,12 +1057,14 @@ class AnalyticReferencePreconditioner(Preconditioner):
                                  self._q_ptrs, list(self._fourier_shape),
                                  self._normalisation)
             else:
-                # The Fourier buffer is Fortran-ordered, so an order="F"
-                # ravel is a contiguous *view*: components fastest, then modes
-                # with axis 0 fastest, exactly the layout the kernel indexes.
-                # Nothing is copied and the kernel writes back through it.
+                # The buffer holds one block of modes per component, each
+                # with Fourier axis 0 fastest. With the Fourier axes reversed
+                # the view is C-ordered, so its reshape is a contiguous
+                # *view* in exactly the layout the kernel indexes. Nothing is
+                # copied and the kernel writes back through it.
                 work = np.asarray(self._work.s)
-                flat = work.ravel(order="F")
+                flat = work.transpose(
+                    (0, 1) + tuple(range(work.ndim - 1, 1, -1))).reshape(-1)
                 # A copy here would take the result and leave the field
                 # unchanged without an error.
                 assert np.shares_memory(flat, work)
@@ -1934,14 +1935,9 @@ class MultigridReferencePreconditioner(Preconditioner):
         # Coarse levels must live where the fine one does: the cycle moves
         # fields straight between levels (restrict/prolong), so a host coarse
         # grid under a device fine grid is a device mismatch, not a slow path.
-        # ... and be laid out as it is: the transfer maps degrees of freedom
-        # as they lie in memory.
         level_kwargs = {"nb_ghosts_left": (1,) * dim,
                         "nb_ghosts_right": (1,) * dim,
-                        "device": decomposition.device,
-                        "storage_order": getattr(
-                            decomposition, "_cpp",
-                            decomposition).collection.storage_order}
+                        "device": decomposition.device}
         comm = communicator if communicator is not None else Communicator()
 
         self.levels = []

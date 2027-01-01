@@ -2,7 +2,6 @@
 #include "tests.hh"
 
 #include "field/field_typed.hh"
-#include "field/field_map.hh"
 #include "grid/index_ops.hh"
 #include "mpi/communicator.hh"
 #include "mpi/cartesian_decomposition.hh"
@@ -88,7 +87,8 @@ namespace muGrid {
     // Fill the field with some values
     auto subdomain_locations{cart_decomp.get_subdomain_locations_with_ghosts()};
     auto nb_subdomain_grid_pts{cart_decomp.get_nb_subdomain_grid_pts_with_ghosts()};
-    auto && field_map{field.get_sub_pt_map(Unknown)};
+    // One component: the buffer holds one value per pixel
+    Real * field_values{field.data()};
     CcoordOps::Pixels pixels{nb_subdomain_grid_pts};
     for (auto && pixel_id_coords : pixels.enumerate()) {
       auto && id{std::get<0>(pixel_id_coords)};
@@ -108,9 +108,9 @@ namespace muGrid {
       if (is_not_ghost_left && is_not_ghost_right) {
         auto && global_coords{(subdomain_locations + local_coords) %
                               nb_domain_grid_pts};
-        field_map[id] << get_ref_value(global_coords);
+        field_values[id] = get_ref_value(global_coords);
       } else {
-        field_map[id] << -1;
+        field_values[id] = -1;
       }
     }
 
@@ -123,7 +123,7 @@ namespace muGrid {
       auto && local_coords{std::get<1>(pixel_id_coords)};
       auto && global_coords{(subdomain_locations + local_coords) %
                             nb_domain_grid_pts};
-      CHECK_EQ(field_map[id].coeffRef(0, 0),
+      CHECK_EQ(field_values[id],
                get_ref_value(global_coords));
     }
   }
@@ -198,7 +198,8 @@ namespace muGrid {
     // Fill the field with reference values
     auto subdomain_locations{cart_decomp.get_subdomain_locations_with_ghosts()};
     auto nb_subdomain_grid_pts{cart_decomp.get_nb_subdomain_grid_pts_with_ghosts()};
-    auto && field_map{field.get_sub_pt_map(Unknown)};
+    // One component: the buffer holds one value per pixel
+    Real * field_values{field.data()};
     CcoordOps::Pixels pixels{nb_subdomain_grid_pts};
 
     for (auto && pixel_id_coords : pixels.enumerate()) {
@@ -220,10 +221,10 @@ namespace muGrid {
         // Real (non-ghost) cell: set to reference value
         auto && global_coords{(subdomain_locations + local_coords) %
                               nb_domain_grid_pts};
-        field_map[id] << get_ref_value(global_coords);
+        field_values[id] = get_ref_value(global_coords);
       } else {
         // Ghost cell: initialize to invalid value
-        field_map[id] << -999999;
+        field_values[id] = -999999;
       }
     }
 
@@ -237,7 +238,7 @@ namespace muGrid {
       auto && global_coords{(subdomain_locations + local_coords) %
                             nb_domain_grid_pts};
       auto expected_value{get_ref_value(global_coords)};
-      auto actual_value{field_map[id].coeffRef(0, 0)};
+      auto actual_value{field_values[id]};
 
       CHECK_EQ(actual_value, expected_value);
     }
@@ -276,12 +277,12 @@ namespace muGrid {
       auto && id{std::get<0>(pixel_id_coords)};
       auto && local_coords{std::get<1>(pixel_id_coords)};
       if (is_ghost(local_coords)) {
-        field_map[id] << 1;
+        field_values[id] = 1;
         auto && global_coords{(subdomain_locations + local_coords) %
                               nb_domain_grid_pts};
         nb_aliases[global_index(global_coords)] += 1;
       } else {
-        field_map[id] << 0;
+        field_values[id] = 0;
       }
     }
     nb_aliases = comm.sum(nb_aliases);
@@ -297,7 +298,7 @@ namespace muGrid {
                         ? 0.0
                         : static_cast<Real>(
                               nb_aliases[global_index(global_coords)])};
-      CHECK_EQ(field_map[id].coeffRef(0, 0), expected);
+      CHECK_EQ(field_values[id], expected);
     }
   }
 
@@ -363,7 +364,8 @@ namespace muGrid {
     // Fill the field
     auto subdomain_locations{cart_decomp.get_subdomain_locations_with_ghosts()};
     auto nb_subdomain_grid_pts{cart_decomp.get_nb_subdomain_grid_pts_with_ghosts()};
-    auto && field_map{field.get_sub_pt_map(Unknown)};
+    // One component: the buffer holds one value per pixel
+    Real * field_values{field.data()};
     CcoordOps::Pixels pixels{nb_subdomain_grid_pts};
 
     for (auto && pixel_id_coords : pixels.enumerate()) {
@@ -384,9 +386,9 @@ namespace muGrid {
       if (is_not_ghost_left && is_not_ghost_right) {
         auto && global_coords{(subdomain_locations + local_coords) %
                               nb_domain_grid_pts};
-        field_map[id] << get_ref_value(global_coords);
+        field_values[id] = get_ref_value(global_coords);
       } else {
-        field_map[id] << -1;
+        field_values[id] = -1;
       }
     }
 
@@ -400,7 +402,7 @@ namespace muGrid {
       auto && local_coords{std::get<1>(pixel_id_coords)};
       auto && global_coords{(subdomain_locations + local_coords) %
                             nb_domain_grid_pts};
-      CHECK_EQ(field_map[id].coeffRef(0, 0),
+      CHECK_EQ(field_values[id],
                get_ref_value(global_coords));
     }
   }

@@ -115,13 +115,11 @@ namespace muGrid {
          * @tparam T  real scalar type of the complex entries (Real or Real32)
          *
          * @param field        Fourier field, modified in place
-         * @param stride_component  element stride between components (1 for
-         *                     the host's array-of-structures layout,
-         *                     `nb_modes` for the device's
-         *                     structure-of-arrays)
-         * @param stride_mode  element stride between consecutive modes (`Dim`
-         *                     for array-of-structures, 1 for
-         *                     structure-of-arrays)
+         * @param stride_component  element stride between components
+         *                     (`nb_modes` for fields, which are structures
+         *                     of arrays)
+         * @param stride_mode  element stride between consecutive modes (1
+         *                     for fields)
          * @param stencil      `3^Dim * Dim * Dim` real stencil, in double,
          *                     indexed `S[d + 1]` with the offset axes slowest
          *                     and the `Dim x Dim` block fastest (C order), as

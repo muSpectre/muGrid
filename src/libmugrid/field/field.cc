@@ -246,25 +246,14 @@ namespace muGrid {
 
   /* ---------------------------------------------------------------------- */
   Shape_t Field::get_components_strides(Index_t element_size) const {
-    if (this->get_storage_order() != StorageOrder::ArrayOfStructures and
-        this->get_storage_order() != StorageOrder::StructureOfArrays) {
-      std::stringstream s;
-      s << "Don't know how to construct strides for storage order "
-        << this->get_storage_order();
-      throw FieldError(s.str());
-    }
-    Shape_t strides{};
+    // Structure of arrays: the components are flattened with the last
+    // component axis fastest
+    const auto components_shape{this->get_components_shape()};
+    Shape_t strides(components_shape.size());
     Index_t accumulator{element_size};
-    auto components_shape{this->get_components_shape()};
-    if (this->get_storage_order() == StorageOrder::StructureOfArrays) {
-      std::reverse(components_shape.begin(), components_shape.end());
-    }
-    for (auto && n : components_shape) {
-      strides.push_back(accumulator);
-      accumulator *= n;
-    }
-    if (this->get_storage_order() == StorageOrder::StructureOfArrays) {
-      std::reverse(strides.begin(), strides.end());
+    for (std::size_t i{components_shape.size()}; i-- > 0;) {
+      strides[i] = accumulator;
+      accumulator *= components_shape[i];
     }
     return strides;
   }
@@ -272,39 +261,26 @@ namespace muGrid {
   /* ---------------------------------------------------------------------- */
   Shape_t Field::get_sub_pt_strides(const IterUnit & iter_type,
                                     Index_t element_size) const {
-    if (this->get_storage_order() != StorageOrder::ArrayOfStructures and
-        this->get_storage_order() != StorageOrder::StructureOfArrays) {
-      std::stringstream s;
-      s << "Don't know how to construct strides for storage order "
-        << this->get_storage_order();
-      throw FieldError(s.str());
-    }
+    // The entry of component c (flattened as above) and sub-point s is
+    // number c * nb_sub_pts + s of a pixel: the sub-points are faster than
+    // every component axis
     Shape_t strides{get_components_strides(element_size)};
     if (iter_type != IterUnit::Pixel) {
-      if (this->get_storage_order() == StorageOrder::StructureOfArrays) {
-        for (auto && s : strides) {
-          s *= this->get_nb_sub_pts();
-        }
-        strides.push_back(element_size);
-      } else {
-        strides.push_back(this->get_nb_components() * element_size);
+      for (auto && s : strides) {
+        s *= this->get_nb_sub_pts();
       }
+      strides.push_back(element_size);
     } else if (this->get_nb_sub_pts() > 1) {
       // Pixel iteration folds the sub-points into the last component axis
       // (see get_sub_pt_shape), so the strides must describe that folded
       // axis layout.
       if (strides.size() == 0) {
-        // Scalar components: the folded axis is the sub-point axis itself.
-        // In both storage orders the per-pixel dof index is then just the
-        // sub-point index (dense).
+        // Scalar components: the folded axis is the sub-point axis itself
         strides.push_back(element_size);
-      } else if (this->get_storage_order() ==
-                 StorageOrder::StructureOfArrays) {
-        // SoA dof layout is d = c_rowmajor * nb_sub_pts + s: the folded
-        // last (fastest) axis enumerates (c_last, s) pairs with unchanged
-        // stride, but every slower component axis gains the sub-point
-        // factor. (AoS, d = c_colmajor + nb_components * s, folds without
-        // any stride adjustment.)
+      } else {
+        // The folded last (fastest) axis enumerates (c_last, s) pairs with
+        // unchanged stride, but every slower component axis gains the
+        // sub-point factor
         for (std::size_t i{0}; i + 1 < strides.size(); ++i) {
           strides[i] *= this->get_nb_sub_pts();
         }
@@ -321,31 +297,16 @@ namespace muGrid {
   /* ---------------------------------------------------------------------- */
   Shape_t Field::get_strides(const IterUnit & iter_type,
                              Index_t element_size) const {
+    // Structure of arrays: all pixels of one entry are stored together, so
+    // every per-pixel stride spans the whole pixel buffer
     Shape_t strides{this->get_sub_pt_strides(iter_type, element_size)};
-    if (this->get_storage_order() == StorageOrder::ArrayOfStructures) {
-      for (auto && n : this->get_pixels_strides(element_size)) {
-        strides.push_back(n * this->get_nb_dof_per_pixel());
-      }
-    } else if (this->get_storage_order() == StorageOrder::StructureOfArrays) {
-      // storage order is StructureOfArrays, which means all pixels for each dof
-      for (auto && s : strides) {
-        s *= this->collection.get_nb_buffer_pixels();
-      }
-      for (auto && n : this->get_pixels_strides(element_size)) {
-        strides.push_back(n);
-      }
-    } else {
-      std::stringstream s;
-      s << "Don't know how to construct strides for storage order "
-        << this->collection.get_storage_order();
-      throw FieldError(s.str());
+    for (auto && s : strides) {
+      s *= this->collection.get_nb_buffer_pixels();
+    }
+    for (auto && n : this->get_pixels_strides(element_size)) {
+      strides.push_back(n);
     }
     return strides;
-  }
-
-  /* ---------------------------------------------------------------------- */
-  StorageOrder Field::get_storage_order() const {
-    return this->collection.get_storage_order();
   }
 
   /* ---------------------------------------------------------------------- */

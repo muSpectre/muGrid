@@ -226,23 +226,17 @@ namespace muGrid {
          * neighbouring nodes along each axis (`z` is not used in 2-D, where
          * `ny` is not needed either).
          *
-         * In array-of-structures order the degrees of freedom of a node sit
-         * next to each other; in structure-of-arrays order each forms a block
-         * of its own, a whole buffer of nodes apart. The nodes are ordered
-         * the same way in both (first axis fastest), so the kernels, which
-         * take these strides, serve both.
+         * Each degree of freedom forms a block of its own, a whole buffer
+         * of nodes apart (structure of arrays), and the nodes are ordered
+         * with the first axis fastest.
          */
         struct NodalStrides {
             Index_t d, x, y, z;
         };
 
-        inline NodalStrides nodal_strides(const Field & field, Index_t nb_dofs,
-                                          Index_t nx, Index_t ny) {
-            if (field.get_storage_order() ==
-                StorageOrder::StructureOfArrays) {
-                return {field.get_nb_buffer_pixels(), 1, nx, nx * ny};
-            }
-            return {1, nb_dofs, nb_dofs * nx, nb_dofs * nx * ny};
+        inline NodalStrides nodal_strides(const Field & field, Index_t nx,
+                                          Index_t ny) {
+            return {field.get_nb_buffer_pixels(), 1, nx, nx * ny};
         }
 
         /**
@@ -416,22 +410,8 @@ namespace muGrid {
                 check_pixel_order(*field);
             }
 
-            const Field * first{nullptr};
             for (const Field * field : nodal_fields) {
                 check(*field, Dim, "nodal");
-                // The kernels address all nodal fields with the strides of
-                // one of them
-                if (first == nullptr) {
-                    first = field;
-                } else if (field->get_storage_order() !=
-                           first->get_storage_order()) {
-                    std::stringstream err{};
-                    err << op << ": the nodal fields '" << first->get_name()
-                        << "' and '" << field->get_name()
-                        << "' must have the same memory layout (array of "
-                        << "structures or structure of arrays)";
-                    throw RuntimeError(err.str());
-                }
             }
             for (const Field * field : pixel_fields) {
                 check(*field, 1, "per-pixel");

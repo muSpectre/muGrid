@@ -191,12 +191,11 @@ void add_cartesian_decomposition(py::module & mod) {
                       const DynGridIndex &, const DynGridIndex &,
                       const DynGridIndex &,
                       const muGrid::FieldCollection::SubPtMap_t &,
-                      Device, muGrid::StorageOrder>(),
+                      Device>(),
              "comm"_a, "nb_domain_grid_pts"_a, "nb_subdivisions"_a,
              "nb_ghosts_left"_a, "nb_ghosts_right"_a,
              "sub_pts"_a = muGrid::FieldCollection::SubPtMap_t{},
-             "device"_a = Device::cpu(),
-             "storage_order"_a = muGrid::StorageOrder::ArrayOfStructures)
+             "device"_a = Device::cpu())
         .def_property_readonly(
             "collection",
             py::overload_cast<>(&CartesianDecomposition::get_collection,
