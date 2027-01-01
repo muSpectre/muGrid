@@ -145,7 +145,7 @@ OPERATIONS = {
 }
 
 
-def compare(results, buffers, dtype):
+def compare(operation, results, buffers, dtype):
     # The updates are the same arithmetic on every entry, up to the rounding
     # of a product that one compiled loop fuses with its sum and the other
     # does not; the sums add in another order, and in double
@@ -154,8 +154,12 @@ def compare(results, buffers, dtype):
             kokkos, native, rtol=0,
             atol=4 * np.finfo(dtype).eps * np.abs(native).max())
     if results[0] is not None:
-        # absolute as well: the terms of a dot product can cancel
-        np.testing.assert_allclose(results[1], results[0], rtol=1e-13,
+        # Absolute as well: the terms of a dot product can cancel. The sum
+        # over values just updated has the rounding of the update.
+        rtol = 1e-13
+        if operation == "axpy_norm_sq":
+            rtol = max(rtol, 4 * np.finfo(dtype).eps)
+        np.testing.assert_allclose(results[1], results[0], rtol=rtol,
                                    atol=1e-13)
 
 
@@ -168,7 +172,7 @@ def test_kokkos_kernels_do_what_the_native_ones_do(kernels, operation, layout,
     skip_if_gpu_unavailable(device)
     decomposition, fields = make_fields(layout, dtype, device)
     results, buffers = both(kernels, fields, OPERATIONS[operation])
-    compare(results, buffers, dtype)
+    compare(operation, results, buffers, dtype)
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
@@ -176,7 +180,7 @@ def test_kokkos_kernels_do_what_the_native_ones_do(kernels, operation, layout,
 def test_kokkos_kernels_on_a_local_collection(kernels, operation, dtype):
     local, fields = make_local_fields(dtype, "cpu")
     results, buffers = both(kernels, fields, OPERATIONS[operation])
-    compare(results, buffers, dtype)
+    compare(operation, results, buffers, dtype)
 
 
 @pytest.mark.parametrize("device", get_test_devices())
