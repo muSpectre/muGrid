@@ -122,15 +122,18 @@ std::vector<Real> rfft_freq(Index_t n, Real d = 1.0);
 /**
  * Compute the Fourier grid dimensions for a half-complex r2c transform.
  *
- * For a real-space grid of size [Nx, Ny, Nz], the half-complex Fourier grid
- * has size [Nx/2+1, Ny, Nz] (for the first axis being the r2c axis).
+ * For a real-space grid of size [N0, N1, N2], the half-complex Fourier grid
+ * has size [N0, N1, N2/2+1] for the last axis being the r2c axis, which is
+ * the default and what FFTEngine transforms along. (The engine itself works
+ * in a frame with the axes reversed and asks for axis 0 there.)
  *
  * @param nb_grid_pts  Real-space grid dimensions
- * @param r2c_axis     Axis along which r2c transform is performed (default 0)
+ * @param r2c_axis     Axis along which r2c transform is performed; negative
+ *                     axes count from the end (default -1, the last axis)
  * @return             Fourier-space grid dimensions
  */
 DynGridIndex get_hermitian_grid_pts(const DynGridIndex & nb_grid_pts,
-                                  Index_t r2c_axis = 0);
+                                  Index_t r2c_axis = -1);
 
 /**
  * Compute the normalization factor for FFT roundtrip.

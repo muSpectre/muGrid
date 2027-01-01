@@ -162,9 +162,7 @@ void add_fft_utils(py::module & mod) {
       "get_hermitian_grid_pts",
       [](const DynGridIndex & nb_grid_pts, Index_t r2c_axis) {
         // Negative axes count from the end, as in NumPy
-        return muGrid::get_hermitian_grid_pts(
-            nb_grid_pts,
-            r2c_axis < 0 ? nb_grid_pts.get_dim() + r2c_axis : r2c_axis);
+        return muGrid::get_hermitian_grid_pts(nb_grid_pts, r2c_axis);
       },
       "nb_grid_pts"_a, "r2c_axis"_a = -1,
       R"(

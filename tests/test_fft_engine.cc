@@ -97,15 +97,26 @@ TEST_CASE("test_fft_freq") {
 
 TEST_CASE("test_hermitian_grid_pts") {
   DynGridIndex grid_2d{8, 10};
+  // The last axis by default, as the engine
   DynGridIndex fourier_2d = get_hermitian_grid_pts(grid_2d);
-  CHECK_EQ(fourier_2d[0], 5);  // 8/2 + 1
-  CHECK_EQ(fourier_2d[1], 10);
+  CHECK_EQ(fourier_2d[0], 8);
+  CHECK_EQ(fourier_2d[1], 6);  // 10/2 + 1
+  FFTEngineHost engine_2d(grid_2d);
+  CHECK_EQ(engine_2d.get_nb_fourier_grid_pts()[0], fourier_2d[0]);
+  CHECK_EQ(engine_2d.get_nb_fourier_grid_pts()[1], fourier_2d[1]);
 
   DynGridIndex grid_3d{8, 10, 12};
   DynGridIndex fourier_3d = get_hermitian_grid_pts(grid_3d);
-  CHECK_EQ(fourier_3d[0], 5);  // 8/2 + 1
+  CHECK_EQ(fourier_3d[0], 8);
   CHECK_EQ(fourier_3d[1], 10);
-  CHECK_EQ(fourier_3d[2], 12);
+  CHECK_EQ(fourier_3d[2], 7);  // 12/2 + 1
+
+  // Another axis on request; negative axes count from the end
+  CHECK_EQ(get_hermitian_grid_pts(grid_3d, 0)[0], 5);  // 8/2 + 1
+  CHECK_EQ(get_hermitian_grid_pts(grid_3d, 0)[2], 12);
+  CHECK_EQ(get_hermitian_grid_pts(grid_3d, -2)[1], 6);  // 10/2 + 1
+  CHECK_THROWS_AS(get_hermitian_grid_pts(grid_3d, 3), muGrid::RuntimeError);
+  CHECK_THROWS_AS(get_hermitian_grid_pts(grid_3d, -4), muGrid::RuntimeError);
 }
 
 TEST_CASE("test_fft_engine_2d_creation") {
