@@ -243,6 +243,23 @@ jobs:
             -DCMAKE_CUDA_ARCHITECTURES="70;80;90"
           cmake --build build
 
+      # Kokkos with its CUDA backend is compiled as the CUDA language too,
+      # for one architecture, which is named where there is no GPU
+      - name: Compile with CUDA and Kokkos enabled
+        run: |
+          cmake -B build-kokkos -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMUGRID_ENABLE_CUDA=ON \
+            -DMUGRID_ENABLE_KOKKOS=ON \
+            -DMUGRID_ENABLE_PYTHON=OFF \
+            -DMUGRID_ENABLE_MPI=OFF \
+            -DMUGRID_ENABLE_NETCDF=OFF \
+            -DMUGRID_ENABLE_TESTS=ON \
+            -DMUGRID_ENABLE_EXAMPLES=OFF \
+            -DCMAKE_CUDA_ARCHITECTURES="80" \
+            -DKokkos_ARCH_AMPERE80=ON
+          cmake --build build-kokkos
+
   # HIP/ROCm compile-only test (no GPU required)
   hip-compile:
     # Pinned to 24.04 by the ROCm apt repo below, which serves `jammy`
@@ -305,3 +322,118 @@ jobs:
             -DCMAKE_HIP_ARCHITECTURES="gfx906;gfx908;gfx90a" \
             -DCMAKE_PREFIX_PATH=/opt/rocm
           cmake --build build
+
+      - name: Compile with HIP and Kokkos enabled
+        run: |
+          export HIP_PATH=/opt/rocm
+          export PATH=$HIP_PATH/bin:$PATH
+          export CMAKE_PREFIX_PATH=$HIP_PATH:$CMAKE_PREFIX_PATH
+          cmake -B build-kokkos -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMUGRID_ENABLE_HIP=ON \
+            -DMUGRID_ENABLE_KOKKOS=ON \
+            -DMUGRID_ENABLE_PYTHON=OFF \
+            -DMUGRID_ENABLE_MPI=OFF \
+            -DMUGRID_ENABLE_NETCDF=OFF \
+            -DMUGRID_ENABLE_TESTS=ON \
+            -DMUGRID_ENABLE_EXAMPLES=OFF \
+            -DCMAKE_HIP_ARCHITECTURES="gfx90a" \
+            -DKokkos_ARCH_AMD_GFX90A=ON \
+            -DCMAKE_PREFIX_PATH=/opt/rocm
+          cmake --build build-kokkos
+
+  # Kokkos with its CUDA backend, next to muGrid's own CUDA kernels: the
+  # Kokkos kernels on device fields, and the lifecycle with device memory and
+  # Kokkos in one process. Kokkos is compiled for the one architecture of the
+  # runner's GPU.
+  kokkos-cuda:
+    runs-on: linux-x86-cuda
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Install CUDA Toolkit
+        uses: Jimver/cuda-toolkit@v0.2.36
+        id: cuda-toolkit
+        with:
+          cuda: '12.6.3'
+          method: 'network'
+          sub-packages: '["nvcc", "cudart-dev", "nvrtc-dev"]'
+          non-cuda-sub-packages: '["libcufft-dev", "libcublas-dev", "libcurand-dev"]'
+
+      - name: Show GPU info
+        run: |
+          nvidia-smi
+          nvcc --version
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install system dependencies (incl. MPI)
+        run: |
+          sudo apt-get update -qy
+          sudo apt-get install -y cmake ninja-build openmpi-bin libopenmpi-dev
+
+      - name: Install Python dependencies (incl. mpi4py)
+        run: |
+          python3 -m venv venv
+          source venv/bin/activate
+          python3 -m pip install --upgrade pip
+          python3 -m pip install numpy pytest "NuMPI[test]" "cupy-cuda12x[ctk]" nvidia-nvjitlink-cu12 muTimer
+          CC=mpicc python3 -m pip install -v --no-binary mpi4py "mpi4py==4.0.3"
+
+      - name: Configure with CMake (CUDA + MPI + Kokkos)
+        run: |
+          source venv/bin/activate
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMUGRID_ENABLE_CUDA=ON \
+            -DMUGRID_ENABLE_MPI=ON \
+            -DMUGRID_ENABLE_KOKKOS=ON \
+            -DMUGRID_ENABLE_PYTHON=ON \
+            -DMUGRID_ENABLE_NETCDF=OFF \
+            -DMUGRID_ENABLE_TESTS=ON \
+            -DMUGRID_ENABLE_EXAMPLES=OFF \
+            -DCMAKE_CUDA_ARCHITECTURES="75" \
+            -DKokkos_ARCH_TURING75=ON \
+            -DPython_EXECUTABLE=$(which python3)
+
+      - name: Build
+        run: |
+          source venv/bin/activate
+          cmake --build build --parallel
+
+      - name: Kokkos runs on the device
+        run: |
+          source venv/bin/activate
+          export PYTHONPATH=$PWD/build/language_bindings/python:$PWD/language_bindings/python
+          python3 -c "import muGrid; assert muGrid.has_kokkos and muGrid.has_gpu; print(muGrid.kokkos.version(), muGrid.kokkos.backend(), muGrid.kokkos.host_backend())"
+          python3 -c "import muGrid; assert muGrid.kokkos.backend() == 'Cuda', muGrid.kokkos.backend()"
+
+      - name: Kokkos kernels and lifecycle with a GPU
+        run: |
+          source venv/bin/activate
+          export PYTHONPATH=$PWD/build/language_bindings/python:$PWD/language_bindings/python
+          export TESTS_BUILDDIR=$PWD/build/tests
+          python3 -m pytest -v -rs tests/python_kokkos_tests.py \
+            tests/python_lifecycle_matrix_tests.py
+
+      - name: Kokkos kernels on two ranks sharing the GPU
+        run: |
+          source venv/bin/activate
+          export PYTHONPATH=$PWD/build/language_bindings/python:$PWD/language_bindings/python
+          export TESTS_BUILDDIR=$PWD/build/tests
+          mpiexec -n 2 --oversubscribe python3 -m pytest -v \
+            tests/python_kokkos_tests.py
+
+      - name: C++ lifecycle tests
+        run: |
+          cd build
+          ctest --output-on-failure -R lifecycle
+

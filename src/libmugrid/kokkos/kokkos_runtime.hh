@@ -75,7 +75,10 @@ namespace muGrid {
         /**
          * Initialise Kokkos if it is not running (the protocol above).
          * `device_id` selects the device of a device backend; negative
-         * leaves the choice to Kokkos. Throws a RuntimeError if muGrid
+         * means the first one at start-up and whichever Kokkos runs on
+         * afterwards. Kokkos runs on one device per process: if it runs
+         * already, on another device than the one asked for, a
+         * RuntimeError is thrown. So it is if muGrid
          * was built without Kokkos, if Kokkos or the Runtime has already
          * been torn down, if MPI runs with too low a thread level, or if
          * another copy of Kokkos is loaded in the process.
@@ -99,9 +102,18 @@ namespace muGrid {
             ScopedUse & operator=(const ScopedUse &) = delete;
         };
 
-        //! Name of the default execution space ("Serial", "OpenMP", ...);
-        //! empty without Kokkos
+        //! Name of the default execution space ("Serial", "OpenMP", "Cuda",
+        //! "HIP"); empty without Kokkos
         std::string get_backend();
+
+        //! Name of the execution space of host fields ("Serial",
+        //! "OpenMP"); the same as get_backend() without a device backend,
+        //! empty without Kokkos
+        std::string get_host_backend();
+
+        //! The device Kokkos runs on, or -1: if it does not run, or has no
+        //! device backend
+        int get_device_id();
 
         //! Version of the Kokkos that is built in; empty without Kokkos
         std::string get_version();

@@ -42,6 +42,11 @@
 
 #ifdef MUGRID_WITH_KOKKOS
 #include <Kokkos_Core.hpp>
+#if defined(KOKKOS_ENABLE_CUDA)
+#include <cuda_runtime.h>
+#elif defined(KOKKOS_ENABLE_HIP)
+#include <hip/hip_runtime.h>
+#endif
 
 #if defined(__linux__)
 #include <dlfcn.h>
@@ -156,6 +161,44 @@ namespace muGrid {
 
         /* ---------------------------------------------------------------- */
         namespace {
+            //! Number of devices the device backend can run on; 0 without
+            //! a device backend
+            int nb_devices() {
+                int count{0};
+#if defined(KOKKOS_ENABLE_CUDA)
+                if (cudaGetDeviceCount(&count) != cudaSuccess) {
+                    count = 0;
+                }
+#elif defined(KOKKOS_ENABLE_HIP)
+                if (hipGetDeviceCount(&count) != hipSuccess) {
+                    count = 0;
+                }
+#endif
+                return count;
+            }
+
+            //! Kokkos runs on one device per process. Throws if it runs
+            //! and `device_id` names another one.
+            void check_device(int device_id) {
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+                if (device_id < 0) {
+                    return;
+                }
+                const int running{Kokkos::device_id()};
+                if (running != device_id) {
+                    std::stringstream error{};
+                    error << "Kokkos runs on device " << running
+                          << " of this process, and a kernel on device "
+                          << device_id << " is asked for. muGrid's Kokkos "
+                          << "kernels use one GPU per process: the one "
+                          << "Kokkos was started on, by its first use.";
+                    throw RuntimeError(error.str());
+                }
+#else
+                (void)device_id;
+#endif
+            }
+
             /**
              * Starts Kokkos unless it runs. When it throws, `token` is the
              * teardown registration that the caller cancels, once it holds
@@ -167,6 +210,7 @@ namespace muGrid {
                 auto & runtime{Runtime::get()};
                 std::lock_guard<std::mutex> lock{start_mutex()};
                 if (Kokkos::is_initialized()) {
+                    check_device(device_id);
                     return;
                 }
                 if (Kokkos::is_finalized()) {
@@ -230,9 +274,27 @@ namespace muGrid {
                 // 4. Explicit settings: nothing is read from a command line
                 Kokkos::InitializationSettings settings{};
                 settings.set_disable_warnings(true);
-                if (device_id >= 0) {
-                    settings.set_device_id(device_id);
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+                // Kokkos aborts the process on a device it cannot use
+                const int count{nb_devices()};
+                if (count < 1) {
+                    throw RuntimeError(
+                        "Kokkos was built with a device backend, but no "
+                        "device is available to this process");
                 }
+                if (device_id >= count) {
+                    std::stringstream error{};
+                    error << "Kokkos cannot start on device " << device_id
+                          << ": this process sees " << count
+                          << " device(s)";
+                    throw RuntimeError(error.str());
+                }
+                // The first device unless a kernel names another one; not
+                // Kokkos' own choice, which depends on the MPI rank
+                settings.set_device_id(device_id >= 0 ? device_id : 0);
+#else
+                (void)device_id;
+#endif
                 Kokkos::initialize(settings);
             }
         }  // namespace
@@ -272,6 +334,23 @@ namespace muGrid {
         }
 
         /* ---------------------------------------------------------------- */
+        std::string get_host_backend() {
+            return Kokkos::DefaultHostExecutionSpace::name();
+        }
+
+        /* ---------------------------------------------------------------- */
+        int get_device_id() {
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+            // Not finalised between the check and the query
+            std::lock_guard<std::mutex> lock{start_mutex()};
+            if (Kokkos::is_initialized() && !Kokkos::is_finalized()) {
+                return Kokkos::device_id();
+            }
+#endif
+            return -1;
+        }
+
+        /* ---------------------------------------------------------------- */
         std::string get_version() {
             std::stringstream version{};
             version << KOKKOS_VERSION_MAJOR << "." << KOKKOS_VERSION_MINOR
@@ -308,6 +387,10 @@ namespace muGrid {
         ScopedUse::~ScopedUse() = default;
 
         std::string get_backend() { return ""; }
+
+        std::string get_host_backend() { return ""; }
+
+        int get_device_id() { return -1; }
 
         std::string get_version() { return ""; }
 
