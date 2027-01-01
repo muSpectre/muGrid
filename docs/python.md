@@ -261,6 +261,9 @@ buffer.
 ```python
 muGrid.has_kokkos          # whether this muGrid was built with Kokkos
 muGrid.kokkos.state()      # "not built", "not started", "running", "finalized"
+muGrid.kokkos.backend()       # backend the kernels run on: "Serial", "OpenMP", "Cuda", "HIP"
+muGrid.kokkos.host_backend()  # backend for host fields in a GPU build
+muGrid.kokkos.device_id()     # GPU Kokkos runs on; -1 before it starts or without one
 muGrid.kokkos.laplace(u, f, scale)
 muGrid.kokkos.vecdot(a, b)
 ```
@@ -285,6 +288,21 @@ started and stopped:
   DLPack or raw pointers.
 - With the OpenMP backend, an MPI that was started by somebody else needs at
   least the thread level `funneled`.
+
+In a build with `-DMUGRID_ENABLE_CUDA=ON` or `-DMUGRID_ENABLE_HIP=ON` Kokkos
+gets the matching device backend, and the two kernels also take fields of a
+device collection. Fields in one call live in one memory space.
+
+- Kokkos runs on one GPU per process. It starts on the device of the first
+  field that uses it (device 0 if that is a host field); a field on another
+  device is refused with a `RuntimeError`. Ranks that use different GPUs are
+  different processes.
+- Kokkos is compiled for exactly one GPU architecture, and with it all of
+  muGrid's device code: `CMAKE_CUDA_ARCHITECTURES`/`CMAKE_HIP_ARCHITECTURES`
+  are ignored for the muGrid library. Kokkos detects the architecture of the
+  GPU of the machine it is configured on; elsewhere name it, for example
+  `-DKokkos_ARCH_HOPPER90=ON` or `-DKokkos_ARCH_AMD_GFX942=ON`.
+- This needs CMake 3.25.2, and CUDA 12.2 or ROCm 6.2, or newer.
 
 Kokkos is fetched when the build is configured. Without network access,
 unpack the Kokkos sources and pass

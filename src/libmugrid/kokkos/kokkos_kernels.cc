@@ -79,16 +79,61 @@ namespace muGrid {
 
 #ifdef MUGRID_WITH_KOKKOS
 
+            //! Where Kokkos finds and runs on the fields of a muGrid
+            //! memory space
+            template <typename MemorySpace>
+            struct Spaces;
+
+            template <>
+            struct Spaces<HostSpace> {
+                using memory = Kokkos::HostSpace;
+                // Not the default execution space, which is the device's
+                // in a build with a device backend
+                using execution = Kokkos::DefaultHostExecutionSpace;
+            };
+
+#if defined(MUGRID_ENABLE_CUDA)
+#if !defined(KOKKOS_ENABLE_CUDA)
+#error "muGrid with CUDA needs a Kokkos with its Cuda backend"
+#endif
+            template <>
+            struct Spaces<CUDASpace> {
+                using memory = Kokkos::CudaSpace;
+                using execution = Kokkos::Cuda;
+            };
+#elif defined(MUGRID_ENABLE_HIP)
+#if !defined(KOKKOS_ENABLE_HIP)
+#error "muGrid with HIP needs a Kokkos with its HIP backend"
+#endif
+            template <>
+            struct Spaces<ROCmSpace> {
+                using memory = Kokkos::HIPSpace;
+                using execution = Kokkos::HIP;
+            };
+#endif
+
             //! A view of memory that belongs to somebody else
-            template <typename T>
+            template <typename T, typename MemorySpace>
             using Unmanaged = Kokkos::View<
-                T *, Kokkos::HostSpace,
+                T *, typename Spaces<MemorySpace>::memory,
                 Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
 
-            template <typename T>
-            void laplace_impl(const TypedFieldBase<T> & input,
-                              TypedFieldBase<T> & output, T scale,
-                              bool increment) {
+            //! The device a field's kernel must run on; -1 for a host field
+            template <typename T, typename MemorySpace>
+            int device_of(const TypedFieldBase<T, MemorySpace> & field) {
+                if constexpr (is_device_space_v<MemorySpace>) {
+                    return field.get_device_id();
+                } else {
+                    (void)field;
+                    return -1;
+                }
+            }
+
+            template <typename T, typename MemorySpace>
+            void laplace_impl(const TypedFieldBase<T, MemorySpace> & input,
+                              TypedFieldBase<T, MemorySpace> & output,
+                              T scale, bool increment) {
+                using Execution = typename Spaces<MemorySpace>::execution;
                 const char * name{"muGrid::kokkos::laplace"};
                 const auto & collection{dense_global_collection(input, name)};
                 if (&output.get_collection() != &input.get_collection()) {
@@ -96,7 +141,7 @@ namespace muGrid {
                                        ": both fields must live on the "
                                        "same field collection");
                 }
-                if (input.data() == output.data()) {
+                if (input.view().data() == output.view().data()) {
                     throw RuntimeError(
                         std::string(name) +
                         ": input and output must be different fields");
@@ -127,21 +172,22 @@ namespace muGrid {
                     }
                 }
 
-                // Kokkos is up from here to the end of the kernel
-                const ScopedUse use{};
+                // Kokkos is up from here to the end of the kernel, on the
+                // device of the fields
+                const ScopedUse use{device_of(input)};
 
                 const Index_t nx{nb_pts[0]}, ny{nb_pts[1]};
                 const Index_t nz{dim == 3 ? nb_pts[2] : Index_t{1}};
                 const std::size_t size{
                     static_cast<std::size_t>(nx * ny * nz)};
-                Unmanaged<const T> in{input.data(), size};
-                Unmanaged<T> out{output.data(), size};
+                Unmanaged<const T, MemorySpace> in{input.view().data(), size};
+                Unmanaged<T, MemorySpace> out{output.view().data(), size};
                 const T centre{static_cast<T>(-2 * dim) * scale};
 
                 if (dim == 2) {
                     Kokkos::parallel_for(
                         "muGrid::laplace_2d",
-                        Kokkos::MDRangePolicy<Kokkos::Rank<2>>(
+                        Kokkos::MDRangePolicy<Execution, Kokkos::Rank<2>>(
                             {Index_t{1}, Index_t{1}}, {ny - 1, nx - 1}),
                         KOKKOS_LAMBDA(const Index_t iy, const Index_t ix) {
                             const Index_t i{ix + nx * iy};
@@ -158,7 +204,7 @@ namespace muGrid {
                     const Index_t nxy{nx * ny};
                     Kokkos::parallel_for(
                         "muGrid::laplace_3d",
-                        Kokkos::MDRangePolicy<Kokkos::Rank<3>>(
+                        Kokkos::MDRangePolicy<Execution, Kokkos::Rank<3>>(
                             {Index_t{1}, Index_t{1}, Index_t{1}},
                             {nz - 1, ny - 1, nx - 1}),
                         KOKKOS_LAMBDA(const Index_t iz, const Index_t iy,
@@ -177,12 +223,13 @@ namespace muGrid {
                         });
                 }
                 // The caller reads the result next: nothing is left running
-                Kokkos::fence("muGrid::laplace");
+                Execution().fence("muGrid::laplace");
             }
 
-            template <typename T>
-            Real vecdot_impl(const TypedFieldBase<T> & a,
-                             const TypedFieldBase<T> & b) {
+            template <typename T, typename MemorySpace>
+            Real vecdot_impl(const TypedFieldBase<T, MemorySpace> & a,
+                             const TypedFieldBase<T, MemorySpace> & b) {
+                using Execution = typename Spaces<MemorySpace>::execution;
                 const char * name{"muGrid::kokkos::vecdot"};
                 const auto & collection{dense_global_collection(a, name)};
                 if (&b.get_collection() != &a.get_collection()) {
@@ -203,8 +250,9 @@ namespace muGrid {
                                        " supports 1, 2 and 3 dimensions");
                 }
 
-                // Kokkos is up from here to the end of the kernel
-                const ScopedUse use{};
+                // Kokkos is up from here to the end of the kernel, on the
+                // device of the fields
+                const ScopedUse use{device_of(a)};
 
                 const auto & nb_pts{
                     collection.get_nb_subdomain_grid_pts_with_ghosts()};
@@ -221,15 +269,15 @@ namespace muGrid {
                 const Index_t dof_stride{nb_pixels};
                 const std::size_t size{
                     static_cast<std::size_t>(nb_pixels * nb_dof)};
-                Unmanaged<const T> va{a.data(), size};
-                Unmanaged<const T> vb{b.data(), size};
+                Unmanaged<const T, MemorySpace> va{a.view().data(), size};
+                Unmanaged<const T, MemorySpace> vb{b.view().data(), size};
                 const Index_t nx{n[0]}, nxy{n[0] * n[1]};
 
                 // In double also for single precision, as linalg::vecdot
                 Real result{0};
                 Kokkos::parallel_reduce(
                     "muGrid::vecdot",
-                    Kokkos::MDRangePolicy<Kokkos::Rank<3>>(
+                    Kokkos::MDRangePolicy<Execution, Kokkos::Rank<3>>(
                         {lo[2], lo[1], lo[0]}, {hi[2], hi[1], hi[0]}),
                     KOKKOS_LAMBDA(const Index_t iz, const Index_t iy,
                                   const Index_t ix, Real & sum) {
@@ -246,16 +294,16 @@ namespace muGrid {
 
 #else  // MUGRID_WITH_KOKKOS
 
-            template <typename T>
-            void laplace_impl(const TypedFieldBase<T> & input,
-                              TypedFieldBase<T> &, T, bool) {
+            template <typename T, typename MemorySpace>
+            void laplace_impl(const TypedFieldBase<T, MemorySpace> & input,
+                              TypedFieldBase<T, MemorySpace> &, T, bool) {
                 dense_global_collection(input, "muGrid::kokkos::laplace");
                 ensure_initialized();  // throws: built without Kokkos
             }
 
-            template <typename T>
-            Real vecdot_impl(const TypedFieldBase<T> & a,
-                             const TypedFieldBase<T> &) {
+            template <typename T, typename MemorySpace>
+            Real vecdot_impl(const TypedFieldBase<T, MemorySpace> & a,
+                             const TypedFieldBase<T, MemorySpace> &) {
                 dense_global_collection(a, "muGrid::kokkos::vecdot");
                 ensure_initialized();  // throws: built without Kokkos
                 return Real{};
@@ -266,28 +314,24 @@ namespace muGrid {
         }  // namespace
 
         /* ---------------------------------------------------------------- */
-        void laplace(const TypedFieldBase<Real> & input,
-                     TypedFieldBase<Real> & output, Real scale,
-                     bool increment) {
-            laplace_impl<Real>(input, output, scale, increment);
-        }
+#define MUGRID_KOKKOS_KERNELS(T, SPACE)                                        \
+    void laplace(const TypedFieldBase<T, SPACE> & input,                       \
+                 TypedFieldBase<T, SPACE> & output, T scale,                   \
+                 bool increment) {                                             \
+        laplace_impl<T, SPACE>(input, output, scale, increment);               \
+    }                                                                          \
+    Real vecdot(const TypedFieldBase<T, SPACE> & a,                            \
+                const TypedFieldBase<T, SPACE> & b) {                          \
+        return vecdot_impl<T, SPACE>(a, b);                                    \
+    }
 
-        void laplace(const TypedFieldBase<Real32> & input,
-                     TypedFieldBase<Real32> & output, Real32 scale,
-                     bool increment) {
-            laplace_impl<Real32>(input, output, scale, increment);
-        }
-
-        /* ---------------------------------------------------------------- */
-        Real vecdot(const TypedFieldBase<Real> & a,
-                    const TypedFieldBase<Real> & b) {
-            return vecdot_impl<Real>(a, b);
-        }
-
-        Real vecdot(const TypedFieldBase<Real32> & a,
-                    const TypedFieldBase<Real32> & b) {
-            return vecdot_impl<Real32>(a, b);
-        }
+        MUGRID_KOKKOS_KERNELS(Real, HostSpace)
+        MUGRID_KOKKOS_KERNELS(Real32, HostSpace)
+#if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+        MUGRID_KOKKOS_KERNELS(Real, DefaultDeviceSpace)
+        MUGRID_KOKKOS_KERNELS(Real32, DefaultDeviceSpace)
+#endif
+#undef MUGRID_KOKKOS_KERNELS
 
     }  // namespace kokkos
 }  // namespace muGrid
