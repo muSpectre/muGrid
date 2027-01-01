@@ -86,6 +86,8 @@ has_cuda = _muGrid.has_cuda
 has_rocm = _muGrid.has_rocm
 has_gpu = _muGrid.has_gpu
 has_netcdf = _muGrid.has_netcdf
+has_kokkos = _muGrid.has_kokkos
+kokkos = _muGrid.kokkos
 host_arch = _muGrid.host_arch
 device_arch = _muGrid.device_arch
 
@@ -357,6 +359,8 @@ __all__ = [
     "has_rocm",
     "has_gpu",
     "has_netcdf",
+    "has_kokkos",
+    "kokkos",
     "netcdf_backend",
     "netcdf_version",
     "version_string",

@@ -15,10 +15,13 @@ directly and under ``mpiexec -n 2``:
 * what is alive at the end: a distributed FFT engine, a decomposition with
   its fields, and a NetCDF file that was written and never closed, whose
   Python object is never destroyed
+* in a build with Kokkos: Kokkos, started by a kernel in the work, with the
+  fields the kernel ran on alive
 
 A cell passes if the process exits with the expected code and without an
 abort message, if the runtime was torn down exactly as expected, and if the
-file holds every frame that was written.
+file holds every frame that was written. Kokkos, where it is built in, must
+have been finalised by then, before MPI.
 
 The tests need a process that is not itself under an MPI launcher: a child
 that calls MPI_Init there would try to join the launcher's job.
@@ -54,7 +57,8 @@ pytestmark = pytest.mark.skipif(
 ABORT_MARKERS = [
     "after MPI_FINALIZE", "MPI_ABORT", "MPI_Abort", "Segmentation fault",
     "terminate called", "Aborted", "double free", "core dumped",
-    "PMPI_", "Fatal error in",
+    "PMPI_", "Fatal error in", "Kokkos::finalize", "Kokkos ERROR",
+    "Kokkos::abort",
 ]
 
 NB_FRAMES = 3
@@ -80,7 +84,8 @@ def _report():
     emit("REPORT", muGrid.runtime_state().replace(" ", "_"),
          m.runtime_teardown_trigger() or "-", int(m.mpi_initialized()),
          int(m.mpi_finalized()), len(m.runtime_teardown_errors()),
-         m.runtime_nb_registered(), files_open())
+         m.runtime_nb_registered(), files_open(),
+         muGrid.kokkos.state().replace(" ", "_"))
 
 def files_open():
     # The files the work left open, which only the runtime can have closed
@@ -145,6 +150,15 @@ def work(path):
     decomposition.communicate_ghosts(ghosted)
     keep.extend([decomposition, ghosted])
 
+    if muGrid.has_kokkos:
+        # Starts Kokkos the first time. The fields stay alive to the end.
+        laplacian = decomposition.real_field("laplacian")
+        muGrid.kokkos.laplace(ghosted, laplacian)
+        assert abs(laplacian.p).max() == 0
+        assert muGrid.kokkos.vecdot(ghosted, ghosted) == ghosted.p.size
+        assert muGrid.kokkos.state() == "running"
+        keep.append(laplacian)
+
     if hasattr(muGrid, "FFTEngine"):
         engine = muGrid.FFTEngine(nb_grid_pts, comm)
         real = engine.real_space_field("real")
@@ -192,7 +206,9 @@ ENDS = {
             del keep[:]
             del files[:]
             gc.collect()
-        assert muGrid._muGrid.runtime_nb_registered() == 0
+        # Kokkos stays up from its first use to the end of the process
+        assert muGrid._muGrid.runtime_nb_registered() == int(
+            muGrid.has_kokkos)
         work(path)
         """, 0, {}),
     "finalize_left_to_the_os": ("work(path)", 0,
@@ -240,7 +256,9 @@ def _expected_report(start, end):
     if start == "serial":
         # A NetCDF file of an MPI build goes through MPI (PnetCDF), which
         # muGrid then starts and stops
-        with_mpi = muGrid.has_mpi and muGrid.has_netcdf
+        # ... and so does Kokkos, which muGrid starts after MPI
+        with_mpi = muGrid.has_mpi and (muGrid.has_netcdf or
+                                       muGrid.has_kokkos)
         return "torn_down", "python", int(with_mpi), int(with_mpi)
     if end == "finalize_mpi_by_hand":
         return "torn_down", "finalize_mpi", 1, 1
@@ -304,9 +322,12 @@ def test_process_ends_cleanly(tmp_path, start, end, nb_ranks):
     lines = result.stdout.splitlines()
     nb_files = int(muGrid.has_netcdf)
     # At the end of the work the file is open, and the runtime knows of it
+    # and of Kokkos
+    nb_registered = nb_files + int(muGrid.has_kokkos)
     worked = [line for line in lines if line.startswith("WORKED ")]
     assert len(worked) >= nb_ranks, context
-    assert worked[-nb_ranks:] == [f"WORKED {nb_files} {nb_files}"] * nb_ranks
+    assert worked[-nb_ranks:] == [
+        f"WORKED {nb_registered} {nb_files}"] * nb_ranks
     reports = [line.split()[1:] for line in lines
                if line.startswith("REPORT ")]
     assert len(reports) == nb_ranks, context
@@ -314,8 +335,11 @@ def test_process_ends_cleanly(tmp_path, start, end, nb_ranks):
     for report in reports:
         # ... no errors while releasing, nothing left to release, and the
         # file, whose Python object is alive and was never closed, is closed
+        # ... and Kokkos is finalised
         assert report == [state, trigger, str(initialized), str(finalized),
-                          "0", "0", "0"], context
+                          "0", "0", "0",
+                          "finalized" if muGrid.has_kokkos
+                          else "not_built"], context
     if end in ("finalize_mpi_by_hand", "mpi4py_finalize_by_hand"):
         # Released when MPI went: the file is closed. Communicators are
         # serial afterwards.
