@@ -288,7 +288,7 @@ def test_fft_engine(comm, nb_grid_pts, decomposition, dtype):
 
 def test_netcdf_file_is_the_same_whatever_the_layout(comm, tmp_path_factory):
     """A field written from one layout reads back into the other"""
-    if not hasattr(muGrid, "FileIONetCDF"):
+    if not muGrid.has_netcdf:
         pytest.skip("muGrid was built without NetCDF")
     nb_grid_pts = _last_axis_slabs(comm, (5, 4, 3))
     path = comm.bcast(
