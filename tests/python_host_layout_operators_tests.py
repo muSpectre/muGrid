@@ -211,7 +211,8 @@ def test_grid_transfer(comm, nb_grid_pts, nb_components):
 @pytest.mark.parametrize("components", [(), (2,), (2, 2)])
 def test_grid_transfer_between_layouts(comm, components):
     """Between layouts a tensor would come out with its components
-    permuted, so that is refused. One value per pixel is the same in both."""
+    permuted, so that is refused. A scalar and a vector are the same in
+    both."""
     coarse_pts = _last_axis_slabs(comm, (4, 3))
     transfer = muGrid.GridTransfer(2)
     results = {}
@@ -223,7 +224,7 @@ def test_grid_transfer_between_layouts(comm, components):
         f = fine.real_field("f", components)
         r = coarse.real_field("r", components)
         _fill(coarse, c, 6)
-        if components and coarse_layout != fine_layout:
+        if len(components) > 1 and coarse_layout != fine_layout:
             with pytest.raises(RuntimeError, match="same memory layout"):
                 transfer.prolong(c, f)
             with pytest.raises(RuntimeError, match="same memory layout"):
@@ -234,7 +235,19 @@ def test_grid_transfer_between_layouts(comm, components):
     for mixed in set(results) - {("aos", "aos")}:
         np.testing.assert_allclose(results[mixed], results["aos", "aos"],
                                    rtol=1e-14)
-    assert len(results) == (1 if components else 3)
+    assert len(results) == (1 if len(components) > 1 else 3)
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_multigrid_lays_out_its_coarse_levels_as_the_fine_one(layout):
+    from muGrid.Multigrid import MultigridPreconditioner
+
+    fine = _decomposition(muGrid.Communicator(), [32, 32], layout)
+    multigrid = MultigridPreconditioner(lambda x, y: None, fine, 2)
+    levels = list(multigrid.levels) + list(multigrid.tail or [])
+    assert len(levels) > 2
+    for level in levels:
+        assert _order(level.decomposition.real_field("probe", (2,))) == layout
 
 
 @pytest.mark.parametrize("nb_grid_pts", GRIDS)

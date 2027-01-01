@@ -323,8 +323,14 @@ namespace muGrid {
             // memory. The two layouts count several component indices in
             // opposite order, so between layouts a tensor would come out
             // with its components permuted.
-            if (nb_dof > 1 and coarse_fc->get_storage_order() !=
-                                   fine_fc->get_storage_order()) {
+            // That matters once two of them (components, sub-points)
+            // have more than one value; a vector is the same in both.
+            Index_t nb_long_axes{coarse_field.get_nb_sub_pts() > 1 ? 1 : 0};
+            for (const auto extent : coarse_field.get_components_shape()) {
+                nb_long_axes += extent > 1 ? 1 : 0;
+            }
+            if (nb_long_axes > 1 and coarse_fc->get_storage_order() !=
+                                         fine_fc->get_storage_order()) {
                 std::stringstream err{};
                 err << op << ": the coarse and the fine field must have the "
                     << "same memory layout, but the coarse collection "
