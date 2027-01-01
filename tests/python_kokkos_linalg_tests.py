@@ -74,6 +74,14 @@ def to_numpy(array):
     return array.get() if hasattr(array, "get") else np.array(array)
 
 
+def fill(field, values):
+    """Set the whole buffer of a field from a numpy array"""
+    if hasattr(field.sg, "get"):
+        import cupy
+        values = cupy.asarray(values)
+    field.sg[...] = values
+
+
 def make_fields(layout, dtype, device, nb_fields=3):
     """Fields on a decomposed grid, each entry a value of its own, ghosts
     included: the update kernels reach them, the sums must not"""
@@ -91,8 +99,7 @@ def make_fields(layout, dtype, device, nb_fields=3):
         field = decomposition.real_field(f"f{number}", components, "quad",
                                          dtype=dtype)
         values = rng.standard_normal(field.sg.shape).astype(dtype)
-        field.sg[...] = type(field.sg)(values) if hasattr(
-            field.sg, "get") else values
+        fill(field, values)
         fields.append(field)
     return decomposition, fields
 
@@ -119,8 +126,7 @@ def both(kernels, fields, operation):
     results, buffers = [], []
     for name in ("native", "kokkos"):
         for field, values in zip(fields, start):
-            field.sg[...] = type(field.sg)(values) if hasattr(
-                field.sg, "get") else values
+            fill(field, values)
         kernels(name)
         results.append(operation(*fields))
         buffers.append([to_numpy(field.sg) for field in fields])
@@ -140,12 +146,17 @@ OPERATIONS = {
 
 
 def compare(results, buffers, dtype):
-    # The updates are the same arithmetic on every entry; the sums add in
-    # another order, and in double
+    # The updates are the same arithmetic on every entry, up to the rounding
+    # of a product that one compiled loop fuses with its sum and the other
+    # does not; the sums add in another order, and in double
     for native, kokkos in zip(*buffers):
-        np.testing.assert_array_equal(kokkos, native)
+        np.testing.assert_allclose(
+            kokkos, native, rtol=0,
+            atol=4 * np.finfo(dtype).eps * np.abs(native).max())
     if results[0] is not None:
-        np.testing.assert_allclose(results[1], results[0], rtol=1e-13)
+        # absolute as well: the terms of a dot product can cancel
+        np.testing.assert_allclose(results[1], results[0], rtol=1e-13,
+                                   atol=1e-13)
 
 
 @pytest.mark.parametrize("device", get_test_devices())

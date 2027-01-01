@@ -170,20 +170,31 @@ namespace muGrid {
                     Index_t count() const {
                         return (size + length - 1) / length;
                     }
+                    template <typename MemorySpace>
                     KOKKOS_INLINE_FUNCTION Index_t
                     begin(const Index_t piece) const {
-                        return piece * length;
+                        if constexpr (is_device_space_v<MemorySpace>) {
+                            return piece;
+                        } else {
+                            return piece * length;
+                        }
                     }
+                    template <typename MemorySpace>
                     KOKKOS_INLINE_FUNCTION Index_t
                     end(const Index_t piece) const {
-                        const Index_t last{(piece + 1) * length};
-                        return last < size ? last : size;
+                        if constexpr (is_device_space_v<MemorySpace>) {
+                            // the compiler knows that there is one entry
+                            return piece + 1;
+                        } else {
+                            const Index_t last{(piece + 1) * length};
+                            return last < size ? last : size;
+                        }
                     }
                     KOKKOS_INLINE_FUNCTION void
                     range(const Index_t piece, Index_t & first,
                           Index_t & last) const {
-                        first = begin(piece);
-                        last = end(piece);
+                        first = piece * length;
+                        last = first + length < size ? first + length : size;
                     }
                 };
 
@@ -250,8 +261,9 @@ namespace muGrid {
                     operator()(const Index_t piece) const {
                         const T * KOKKOS_RESTRICT in{x.data()};
                         T * KOKKOS_RESTRICT out{y.data()};
-                        const Index_t end{pieces.end(piece)};
-                        for (Index_t i{pieces.begin(piece)}; i < end; ++i) {
+                        const Index_t end{pieces.template end<MemorySpace>(piece)};
+                        for (Index_t i{pieces.template begin<MemorySpace>(piece)};
+                             i < end; ++i) {
                             out[i] += alpha * in[i];
                         }
                     }
@@ -265,8 +277,9 @@ namespace muGrid {
                     KOKKOS_INLINE_FUNCTION void
                     operator()(const Index_t piece) const {
                         T * KOKKOS_RESTRICT out{x.data()};
-                        const Index_t end{pieces.end(piece)};
-                        for (Index_t i{pieces.begin(piece)}; i < end; ++i) {
+                        const Index_t end{pieces.template end<MemorySpace>(piece)};
+                        for (Index_t i{pieces.template begin<MemorySpace>(piece)};
+                             i < end; ++i) {
                             out[i] *= alpha;
                         }
                     }
@@ -282,8 +295,9 @@ namespace muGrid {
                     operator()(const Index_t piece) const {
                         const T * KOKKOS_RESTRICT in{x.data()};
                         T * KOKKOS_RESTRICT out{y.data()};
-                        const Index_t end{pieces.end(piece)};
-                        for (Index_t i{pieces.begin(piece)}; i < end; ++i) {
+                        const Index_t end{pieces.template end<MemorySpace>(piece)};
+                        for (Index_t i{pieces.template begin<MemorySpace>(piece)};
+                             i < end; ++i) {
                             out[i] = alpha * in[i] + beta * out[i];
                         }
                     }
@@ -298,8 +312,9 @@ namespace muGrid {
                     operator()(const Index_t piece) const {
                         const T * KOKKOS_RESTRICT in{src.data()};
                         T * KOKKOS_RESTRICT out{dst.data()};
-                        const Index_t end{pieces.end(piece)};
-                        for (Index_t i{pieces.begin(piece)}; i < end; ++i) {
+                        const Index_t end{pieces.template end<MemorySpace>(piece)};
+                        for (Index_t i{pieces.template begin<MemorySpace>(piece)};
+                             i < end; ++i) {
                             out[i] = in[i];
                         }
                     }
@@ -341,38 +356,103 @@ namespace muGrid {
                     }
                 };
 
-                //! y += alpha x and |y|^2, over the whole buffer
+                /**
+                 * The pixels as the sums on a device take them: a thread
+                 * per pixel, which adds up the entries of that pixel, so
+                 * that its position is worked out once for all of them.
+                 */
+                struct Pixels {
+                    Index_t nx, nxy, nb_pixels;  //!< strides of y, z, block
+                    Index_t lo_x, lo_y, lo_z;    //!< first pixel
+                    Index_t ex, ey, ez;          //!< pixels along each axis
+                    Index_t nb_dof;
+                    bool whole;  //!< no ghosts: pixels are contiguous
+                    Index_t count() const { return ex * ey * ez; }
+                    KOKKOS_INLINE_FUNCTION Index_t
+                    offset(const Index_t pixel) const {
+                        if (whole) {
+                            return pixel;
+                        }
+                        const Index_t line{pixel / ex};
+                        const Index_t iz{line / ey};
+                        return lo_x + (pixel - line * ex) +
+                               nx * (lo_y + (line - iz * ey)) +
+                               nxy * (lo_z + iz);
+                    }
+                };
+
+                //! a . b without ghosts on a device, in double
                 template <typename T, typename MemorySpace>
-                struct AxpyNormSq {
+                struct PixelDot {
+                    Unmanaged<const T, MemorySpace> a, b;
+                    Pixels pixels;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t pixel, Real & sum) const {
+                        Index_t i{pixels.offset(pixel)};
+                        for (Index_t dof{0}; dof < pixels.nb_dof; ++dof) {
+                            sum += static_cast<Real>(a.data()[i]) *
+                                   static_cast<Real>(b.data()[i]);
+                            i += pixels.nb_pixels;
+                        }
+                    }
+                };
+
+                //! |x|^2 without ghosts on a device: reads each entry once
+                template <typename T, typename MemorySpace>
+                struct PixelNormSq {
+                    Unmanaged<const T, MemorySpace> x;
+                    Pixels pixels;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t pixel, Real & sum) const {
+                        Index_t i{pixels.offset(pixel)};
+                        for (Index_t dof{0}; dof < pixels.nb_dof; ++dof) {
+                            const Real value{static_cast<Real>(x.data()[i])};
+                            sum += value * value;
+                            i += pixels.nb_pixels;
+                        }
+                    }
+                };
+
+                /**
+                 * y += alpha x over the whole buffer, and |y|^2 without
+                 * ghosts, in one pass on a device. `Pixels` are all pixels
+                 * of the buffer here; the sum leaves those outside of `lo`
+                 * to `hi` out.
+                 */
+                template <typename T, typename MemorySpace>
+                struct PixelAxpyNormSq {
                     T alpha;
                     Unmanaged<const T, MemorySpace> x;
                     Unmanaged<T, MemorySpace> y;
-                    Pieces pieces;
-                    KOKKOS_INLINE_FUNCTION Real
-                    update(const T * KOKKOS_RESTRICT in,
-                           T * KOKKOS_RESTRICT out, const Index_t i) const {
-                        const T value{out[i] + alpha * in[i]};
-                        out[i] = value;
-                        return static_cast<Real>(value) *
-                               static_cast<Real>(value);
+                    Index_t nx, ny, nb_pixels, nb_dof;
+                    Index_t lo_x, lo_y, lo_z, hi_x, hi_y, hi_z;
+                    bool whole;
+                    KOKKOS_INLINE_FUNCTION bool
+                    counts(const Index_t pixel) const {
+                        if (whole) {
+                            return true;
+                        }
+                        const Index_t line{pixel / nx};
+                        const Index_t ix{pixel - line * nx};
+                        const Index_t iz{line / ny};
+                        const Index_t iy{line - iz * ny};
+                        return ix >= lo_x && ix < hi_x && iy >= lo_y &&
+                               iy < hi_y && iz >= lo_z && iz < hi_z;
                     }
                     KOKKOS_INLINE_FUNCTION void
-                    operator()(const Index_t piece, Real & sum) const {
-                        const T * KOKKOS_RESTRICT in{x.data()};
-                        T * KOKKOS_RESTRICT out{y.data()};
-                        const Index_t end{pieces.end(piece)};
-                        Index_t i{pieces.begin(piece)};
-                        Real s0{0}, s1{0}, s2{0}, s3{0};
-                        for (; i + 4 <= end; i += 4) {
-                            s0 += update(in, out, i);
-                            s1 += update(in, out, i + 1);
-                            s2 += update(in, out, i + 2);
-                            s3 += update(in, out, i + 3);
+                    operator()(const Index_t pixel, Real & sum) const {
+                        Real own{0};
+                        Index_t i{pixel};
+                        for (Index_t dof{0}; dof < nb_dof; ++dof) {
+                            const T value{y.data()[i] + alpha * x.data()[i]};
+                            y.data()[i] = value;
+                            own += static_cast<Real>(value) *
+                                   static_cast<Real>(value);
+                            i += nb_pixels;
                         }
-                        for (; i < end; ++i) {
-                            s0 += update(in, out, i);
+                        if (counts(pixel)) {
+                            sum += own;
                         }
-                        sum += (s0 + s1) + (s2 + s3);
                     }
                 };
 
@@ -415,6 +495,26 @@ namespace muGrid {
                     }
                 };
 
+                //! The three sums on a device
+                template <typename T, typename MemorySpace>
+                struct PixelThreeDots {
+                    using value_type = Three;
+                    Unmanaged<const T, MemorySpace> r, u, w;
+                    Pixels pixels;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t pixel, Three & sum) const {
+                        Index_t i{pixels.offset(pixel)};
+                        for (Index_t dof{0}; dof < pixels.nb_dof; ++dof) {
+                            const Real ri{static_cast<Real>(r.data()[i])};
+                            const Real ui{static_cast<Real>(u.data()[i])};
+                            sum.ru += ri * ui;
+                            sum.wu += static_cast<Real>(w.data()[i]) * ui;
+                            sum.rr += ri * ri;
+                            i += pixels.nb_pixels;
+                        }
+                    }
+                };
+
                 /**
                  * Run `body` with Kokkos up on the device of `field`, and
                  * that device selected for what muGrid does itself.
@@ -454,6 +554,25 @@ namespace muGrid {
                                       box.hi[1] - box.lo[1],
                                       box.hi[2] - box.lo[2],
                                       box.nb_dof};
+                }
+
+                inline Pixels pixels_of(const Box & box) {
+                    if (not box.has_ghosts) {
+                        // the entries are contiguous: a thread for each
+                        return Pixels{1, 1, 0, 0, 0, 0, box.size(), 1, 1, 1,
+                                      true};
+                    }
+                    return Pixels{box.n[0],
+                                  box.n[0] * box.n[1],
+                                  box.nb_pixels,
+                                  box.lo[0],
+                                  box.lo[1],
+                                  box.lo[2],
+                                  box.hi[0] - box.lo[0],
+                                  box.hi[1] - box.lo[1],
+                                  box.hi[2] - box.lo[2],
+                                  box.nb_dof,
+                                  false};
                 }
 
                 template <typename T, typename MemorySpace>
@@ -548,7 +667,24 @@ namespace muGrid {
                     using Execution = typename Spaces<MemorySpace>::execution;
                     const Pieces pieces{pieces_of<Execution>(box.size())};
                     Real result{0};
-                    if (box.has_ghosts) {
+                    if constexpr (is_device_space_v<MemorySpace>) {
+                        const Pixels pixels{pixels_of(box)};
+                        const Flat<Execution> policy(0, pixels.count());
+                        if (&a == &b) {
+                            Kokkos::parallel_reduce(
+                                "muGrid::norm_sq", policy,
+                                PixelNormSq<T, MemorySpace>{view_of(a, box),
+                                                            pixels},
+                                result);
+                        } else {
+                            Kokkos::parallel_reduce(
+                                "muGrid::vecdot", policy,
+                                PixelDot<T, MemorySpace>{view_of(a, box),
+                                                         view_of(b, box),
+                                                         pixels},
+                                result);
+                        }
+                    } else if (box.has_ghosts) {
                         const LinePieces lines{lines_of<Execution>(box)};
                         Kokkos::parallel_reduce(
                             "muGrid::vecdot",
@@ -594,11 +730,24 @@ namespace muGrid {
                     const Pieces pieces{pieces_of<Execution>(box.size())};
                     return on_device_of(x, [&]() {
                         Real result{0};
-                        if (box.has_ghosts || pieces.length > 1) {
-                            // Two passes. With ghosts, the update reaches
-                            // them and the sum does not. On the host, the
-                            // two loops vectorise and the fused one does
-                            // not.
+                        if constexpr (is_device_space_v<MemorySpace>) {
+                            Kokkos::parallel_reduce(
+                                "muGrid::axpy_norm_sq",
+                                Flat<Execution>(0, box.has_ghosts
+                                                       ? box.nb_pixels
+                                                       : box.size()),
+                                PixelAxpyNormSq<T, MemorySpace>{
+                                    alpha, view_of(x, box), view_of(y, box),
+                                    box.n[0], box.n[1], box.nb_pixels,
+                                    box.has_ghosts ? box.nb_dof : Index_t{1},
+                                    box.lo[0], box.lo[1],
+                                    box.lo[2], box.hi[0], box.hi[1],
+                                    box.hi[2], not box.has_ghosts},
+                                result);
+                        } else {
+                            // Two passes: the update reaches the ghosts and
+                            // the sum does not, and the two loops vectorise
+                            // while the fused one does not.
                             Kokkos::parallel_for(
                                 "muGrid::axpy",
                                 Flat<Execution>(0, pieces.count()),
@@ -607,14 +756,6 @@ namespace muGrid {
                                                      pieces});
                             const auto & updated{y};
                             result = dot(updated, updated, box);
-                        } else {
-                            Kokkos::parallel_reduce(
-                                "muGrid::axpy_norm_sq",
-                                Flat<Execution>(0, pieces.count()),
-                                AxpyNormSq<T, MemorySpace>{
-                                    alpha, view_of(x, box), view_of(y, box),
-                                    pieces},
-                                result);
                         }
                         return result;
                     });
@@ -631,14 +772,25 @@ namespace muGrid {
                     const Box box{box_of("pipelined_cg_dots", r)};
                     return on_device_of(r, [&]() {
                         Three sums{};
-                        const LinePieces lines{lines_of<Execution>(box)};
-                        Kokkos::parallel_reduce(
-                            "muGrid::pipelined_cg_dots",
-                            Flat<Execution>(0, lines.count()),
-                            ThreeDots<T, MemorySpace>{view_of(r, box),
-                                                      view_of(u, box),
-                                                      view_of(w, box), lines},
-                            sums);
+                        if constexpr (is_device_space_v<MemorySpace>) {
+                            const Pixels pixels{pixels_of(box)};
+                            Kokkos::parallel_reduce(
+                                "muGrid::pipelined_cg_dots",
+                                Flat<Execution>(0, pixels.count()),
+                                PixelThreeDots<T, MemorySpace>{
+                                    view_of(r, box), view_of(u, box),
+                                    view_of(w, box), pixels},
+                                sums);
+                        } else {
+                            const LinePieces lines{lines_of<Execution>(box)};
+                            Kokkos::parallel_reduce(
+                                "muGrid::pipelined_cg_dots",
+                                Flat<Execution>(0, lines.count()),
+                                ThreeDots<T, MemorySpace>{
+                                    view_of(r, box), view_of(u, box),
+                                    view_of(w, box), lines},
+                                sums);
+                        }
                         return std::array<Real, 3>{sums.ru, sums.wu,
                                                    sums.rr};
                     });
