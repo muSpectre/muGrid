@@ -289,6 +289,13 @@ if(MUGRID_ENABLE_KOKKOS)
         set(Kokkos_ENABLE_${MUGRID_KOKKOS_DEVICE_LANGUAGE} ON
             CACHE BOOL "" FORCE)
         set(Kokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE ON CACHE BOOL "" FORCE)
+        if(MUGRID_ENABLE_HIP)
+            # rocThrust only serves Kokkos' sort and scan algorithms, which
+            # muGrid does not use; not needing it keeps the ROCm packages
+            # a build depends on to those of muGrid's own HIP code
+            set(Kokkos_ENABLE_ROCTHRUST OFF CACHE BOOL
+                "Kokkos algorithms use rocThrust")
+        endif()
     endif()
     set(Kokkos_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
     set(Kokkos_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
