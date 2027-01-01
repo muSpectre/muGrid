@@ -280,6 +280,11 @@ if(MUGRID_ENABLE_KOKKOS)
     elseif(MUGRID_ENABLE_HIP)
         set(MUGRID_KOKKOS_DEVICE_LANGUAGE HIP)
     endif()
+    # Forced both ways: a build directory that is reconfigured without
+    # CUDA or HIP, or from one to the other, must not keep a backend
+    set(Kokkos_ENABLE_CUDA OFF CACHE BOOL "" FORCE)
+    set(Kokkos_ENABLE_HIP OFF CACHE BOOL "" FORCE)
+    set(Kokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE OFF CACHE BOOL "" FORCE)
     if(MUGRID_KOKKOS_DEVICE_LANGUAGE)
         if(CMAKE_VERSION VERSION_LESS 3.25.2)
             message(FATAL_ERROR

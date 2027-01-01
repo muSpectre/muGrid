@@ -577,12 +577,24 @@ def work(path):
         comm, [16, 16], [1, comm.size], (1, 1), (1, 1), device=device)
     ghosted = decomposition.real_field("ghosted")
     laplacian = decomposition.real_field("laplacian")
-    ghosted.p[...] = 1.0
+    # Array views of device fields are CuPy arrays: a process without CuPy
+    # must not touch them, or it would import CuPy after all
+    with_cupy = "cupy" in sys.modules
+    if with_cupy:
+        ghosted.p[...] = 1.0
+    else:
+        ghosted.set_zero()
+    laplacian.set_zero()
     decomposition.communicate_ghosts(ghosted)
     # Starts Kokkos the first time, on the device of the fields
     muGrid.kokkos.laplace(ghosted, laplacian)
-    assert float(abs(laplacian.p).max()) == 0
-    assert muGrid.kokkos.vecdot(ghosted, ghosted) == ghosted.p.size
+    assert muGrid.kokkos.vecdot(laplacian, laplacian) == 0
+    if with_cupy:
+        assert float(abs(laplacian.p).max()) == 0
+        assert muGrid.kokkos.vecdot(ghosted, ghosted) == ghosted.p.size
+    else:
+        assert muGrid.kokkos.vecdot(ghosted, ghosted) == 0
+        assert "cupy" not in sys.modules
     assert muGrid.kokkos.state() == "running"
     assert muGrid.kokkos.device_id() == 0
     # ... and a host field in the same process
@@ -592,7 +604,7 @@ def work(path):
     on_host.p[...] = 2.0
     assert muGrid.kokkos.vecdot(on_host, on_host) == 4 * on_host.p.size
     keep.extend([decomposition, ghosted, laplacian, host, on_host])
-    if "cupy" in sys.modules:
+    if with_cupy:
         import cupy
         keep.append(cupy.ones(1024) + cupy.asarray(ghosted.s).sum())
     emit("WORKED")

@@ -263,6 +263,7 @@ def test_device_kernels_refuse_mixed_fields():
 @subprocess_ok
 def test_kokkos_runs_on_one_device_per_process():
     """Fields on a second GPU are refused once Kokkos runs on the first"""
+    pytest.importorskip("cupy")  # counts the devices in the subprocess
     out = _run("""
         import muGrid
         import cupy
