@@ -311,14 +311,15 @@ namespace muGrid {
                 throw RuntimeError{err.str()};
             }
 
-            // The kernels hard-code the dof interleaving, and the stencil
-            // field always has several components per pixel.
-            const StorageOrder expected_order{
-                device ? StorageOrder::StructureOfArrays
-                       : StorageOrder::ArrayOfStructures};
-            if (fc->get_storage_order() != expected_order) {
+            // The kernels take the dof strides, so either layout works on
+            // the host; the device kernels are written for structure of
+            // arrays.
+            const bool soa{fc->get_storage_order() ==
+                           StorageOrder::StructureOfArrays};
+            if (device and not soa) {
                 std::stringstream err{};
-                err << op << " was compiled for " << expected_order
+                err << op << " was compiled for "
+                    << StorageOrder::StructureOfArrays
                     << " dof storage, but the field collection stores its "
                     << "fields in " << fc->get_storage_order() << " order";
                 throw RuntimeError{err.str()};
@@ -339,10 +340,10 @@ namespace muGrid {
             }
             // Host fields are arrays of structures (components fastest),
             // device fields structures of arrays (one plane per component).
-            const Index_t node_pixel{device ? 1 : this->nb_components};
-            const Index_t stencil_pixel{device ? 1 : nb_entries};
-            g.node_stride_dof = device ? nb_pixels : 1;
-            g.stencil_stride_dof = device ? nb_pixels : 1;
+            const Index_t node_pixel{soa ? 1 : this->nb_components};
+            const Index_t stencil_pixel{soa ? 1 : nb_entries};
+            g.node_stride_dof = soa ? nb_pixels : 1;
+            g.stencil_stride_dof = soa ? nb_pixels : 1;
             Index_t expected{1};
             for (Dim_t a{0}; a < Dim; ++a) {
                 if (pixel_strides[a] != expected) {

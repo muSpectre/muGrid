@@ -102,6 +102,7 @@ precisions. The Poisson case is a single (double-precision) script:
 | unpreconditioned solve time, device/MPI scaling | `job_scaling_unpreconditioned_{double,single}.sh` | `homogenization` / `time_vs_size` |
 | reference-preconditioned solve time, device/MPI scaling | `job_scaling_preconditioned_{double,single}.sh` | `homogenization_preconditioner` / `reference_timing` |
 | multigrid- (`-P heterogeneous-multigrid`) next to reference-preconditioned: CG iteration count and solve time | `job_scaling_multigrid_{double,single}.sh` | `homogenization_preconditioner` / `iterations` and `reference_timing` |
+| host memory layout, array of structures vs structure of arrays: unpreconditioned solve time and time applying the operator, 1 CPU core and the full node | `job_host_layout_{double,single}.sh` | `host_layout` / `time_vs_size` |
 
 ```bash
 # 1. Measure — submit any subset (each appends to the DB). Run both precisions

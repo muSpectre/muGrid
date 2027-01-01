@@ -222,11 +222,14 @@ namespace muGrid {
         Index_t mat_offset_y = STENCIL_LEFT;
         Index_t mat_offset_z = STENCIL_LEFT;
 
-        // Compute strides (AoS layout for host)
-        Index_t disp_stride_d = 1;
-        Index_t disp_stride_x = NB_DOFS_PER_NODE;
-        Index_t disp_stride_y = NB_DOFS_PER_NODE * nx;
-        Index_t disp_stride_z = NB_DOFS_PER_NODE * nx * ny;
+        // Strides of the node fields in the host layout of their
+        // collection (see internal::nodal_strides)
+        const auto disp_strides{
+            internal::nodal_strides(displacement, NB_DOFS_PER_NODE, nx, ny)};
+        Index_t disp_stride_d = disp_strides.d;
+        Index_t disp_stride_x = disp_strides.x;
+        Index_t disp_stride_y = disp_strides.y;
+        Index_t disp_stride_z = disp_strides.z;
 
         // Material field strides (with ghosts if present)
         auto mat_nb_pts_with_ghosts =
@@ -237,10 +240,12 @@ namespace muGrid {
         Index_t mat_stride_y = mat_nx;
         Index_t mat_stride_z = mat_nx * mat_ny;
 
-        Index_t force_stride_d = 1;
-        Index_t force_stride_x = NB_DOFS_PER_NODE;
-        Index_t force_stride_y = NB_DOFS_PER_NODE * nx;
-        Index_t force_stride_z = NB_DOFS_PER_NODE * nx * ny;
+        const auto force_strides{
+            internal::nodal_strides(force, NB_DOFS_PER_NODE, nx, ny)};
+        Index_t force_stride_d = force_strides.d;
+        Index_t force_stride_x = force_strides.x;
+        Index_t force_stride_y = force_strides.y;
+        Index_t force_stride_z = force_strides.z;
 
         // Offset data pointers to point to first computable node
         Index_t disp_offset = disp_offset_x * disp_stride_x +
@@ -324,14 +329,18 @@ namespace muGrid {
         Index_t nx = nb_with_ghosts[0];
         Index_t ny = nb_with_ghosts[1];
 
-        Index_t disp_stride_d = 1;
-        Index_t disp_stride_x = NB_DOFS_PER_NODE;
-        Index_t disp_stride_y = NB_DOFS_PER_NODE * nx;
-        Index_t disp_stride_z = NB_DOFS_PER_NODE * nx * ny;
-        Index_t force_stride_d = 1;
-        Index_t force_stride_x = NB_DOFS_PER_NODE;
-        Index_t force_stride_y = NB_DOFS_PER_NODE * nx;
-        Index_t force_stride_z = NB_DOFS_PER_NODE * nx * ny;
+        const auto disp_strides{
+            internal::nodal_strides(displacement, NB_DOFS_PER_NODE, nx, ny)};
+        Index_t disp_stride_d = disp_strides.d;
+        Index_t disp_stride_x = disp_strides.x;
+        Index_t disp_stride_y = disp_strides.y;
+        Index_t disp_stride_z = disp_strides.z;
+        const auto force_strides{
+            internal::nodal_strides(force, NB_DOFS_PER_NODE, nx, ny)};
+        Index_t force_stride_d = force_strides.d;
+        Index_t force_stride_x = force_strides.x;
+        Index_t force_stride_y = force_strides.y;
+        Index_t force_stride_z = force_strides.z;
 
         Index_t disp_offset = STENCIL_LEFT * disp_stride_x +
                               STENCIL_LEFT * disp_stride_y +
@@ -383,10 +392,12 @@ namespace muGrid {
         Index_t mat_stride_x = 1;
         Index_t mat_stride_y = mat_nx;
         Index_t mat_stride_z = mat_nx * mat_ny;
-        Index_t force_stride_d = 1;
-        Index_t force_stride_x = NB_DOFS_PER_NODE;
-        Index_t force_stride_y = NB_DOFS_PER_NODE * nx;
-        Index_t force_stride_z = NB_DOFS_PER_NODE * nx * ny;
+        const auto force_strides{
+            internal::nodal_strides(force, NB_DOFS_PER_NODE, nx, ny)};
+        Index_t force_stride_d = force_strides.d;
+        Index_t force_stride_x = force_strides.x;
+        Index_t force_stride_y = force_strides.y;
+        Index_t force_stride_z = force_strides.z;
 
         Index_t force_offset = STENCIL_LEFT * force_stride_x +
                                STENCIL_LEFT * force_stride_y +
@@ -441,10 +452,12 @@ namespace muGrid {
         Index_t mat_stride_x = 1;
         Index_t mat_stride_y = mat_nx;
         Index_t mat_stride_z = mat_nx * mat_ny;
-        Index_t force_stride_d = 1;
-        Index_t force_stride_x = NB_DOFS_PER_NODE;
-        Index_t force_stride_y = NB_DOFS_PER_NODE * nx;
-        Index_t force_stride_z = NB_DOFS_PER_NODE * nx * ny;
+        const auto force_strides{
+            internal::nodal_strides(diagonal, NB_DOFS_PER_NODE, nx, ny)};
+        Index_t force_stride_d = force_strides.d;
+        Index_t force_stride_x = force_strides.x;
+        Index_t force_stride_y = force_strides.y;
+        Index_t force_stride_z = force_strides.z;
 
         Index_t force_offset = STENCIL_LEFT * force_stride_x +
                                STENCIL_LEFT * force_stride_y +
@@ -503,10 +516,12 @@ namespace muGrid {
         Index_t nx = disp_wg[0], ny = disp_wg[1];
         Index_t out_nx = out_wg[0], out_ny = out_wg[1];
 
-        Index_t disp_stride_d = 1;
-        Index_t disp_stride_x = NB_DOFS_PER_NODE;
-        Index_t disp_stride_y = NB_DOFS_PER_NODE * nx;
-        Index_t disp_stride_z = NB_DOFS_PER_NODE * nx * ny;
+        const auto disp_strides{
+            internal::nodal_strides(forward_disp, NB_DOFS_PER_NODE, nx, ny)};
+        Index_t disp_stride_d = disp_strides.d;
+        Index_t disp_stride_x = disp_strides.x;
+        Index_t disp_stride_y = disp_strides.y;
+        Index_t disp_stride_z = disp_strides.z;
         Index_t out_stride_x = 1;
         Index_t out_stride_y = out_nx;
         Index_t out_stride_z = out_nx * out_ny;
@@ -571,10 +586,12 @@ namespace muGrid {
         Index_t mat_nx = mat_wg[0];
         Index_t mat_ny = mat_wg[1];
 
-        Index_t disp_stride_d = 1;
-        Index_t disp_stride_x = NB_DOFS_PER_NODE;
-        Index_t disp_stride_y = NB_DOFS_PER_NODE * nx;
-        Index_t disp_stride_z = NB_DOFS_PER_NODE * nx * ny;
+        const auto disp_strides{
+            internal::nodal_strides(displacement, NB_DOFS_PER_NODE, nx, ny)};
+        Index_t disp_stride_d = disp_strides.d;
+        Index_t disp_stride_x = disp_strides.x;
+        Index_t disp_stride_y = disp_strides.y;
+        Index_t disp_stride_z = disp_strides.z;
         Index_t mat_stride_x = 1;
         Index_t mat_stride_y = mat_nx;
         Index_t mat_stride_z = mat_nx * mat_ny;
@@ -617,22 +634,28 @@ namespace muGrid {
 
         // Vectorized shared kernel body for the per-pixel (Uniform == false)
         // and spatially-uniform (Uniform == true) stiffness apply. See the 2D
-        // counterpart for the full rationale: with the compile-time AoS
-        // x-strides the entry points hard-code (component stride 1, node
-        // stride NB_DOFS, material stride 1), every address within one grid
-        // row is affine in ix with a small constant offset, so the per-node
-        // computation is straight-line code the compiler vectorizes across
-        // ix. The row contraction is factored as
-        // f += 2μ·(G_row·u) + λ·(V_row·u), keeping the geometry coefficients
-        // loop-invariant broadcasts.
-        template <typename T, bool Uniform, bool Increment>
+        // counterpart for the full rationale: with compile-time x-strides
+        // every address within one grid row is affine in ix with a small
+        // constant offset, so the per-node computation is straight-line code
+        // the compiler vectorizes across ix. The row contraction is factored
+        // as f += 2μ·(G_row·u) + λ·(V_row·u), keeping the geometry
+        // coefficients loop-invariant broadcasts.
+        //
+        // The x-strides are those of one of the two host layouts, chosen at
+        // compile time: array of structures (Soa == false: component stride
+        // 1, node stride NB_DOFS) or structure of arrays (Soa == true: node
+        // stride 1, component c of a row `disp_stride_d`·c values further
+        // on, i.e. in its own block). The material stride is 1 in both. The
+        // two share every line but the address of a value.
+        template <typename T, bool Uniform, bool Increment, bool Soa>
         static void isotropic_stiffness_3d_row_kernel(
             const T * MUGRID_RESTRICT displacement,
             const T * MUGRID_RESTRICT lambda,
             const T * MUGRID_RESTRICT mu, T * MUGRID_RESTRICT force,
             Index_t nnx, Index_t nny, Index_t nnz, Index_t disp_stride_y,
-            Index_t disp_stride_z, Index_t mat_stride_y, Index_t mat_stride_z,
-            Index_t force_stride_y, Index_t force_stride_z,
+            Index_t disp_stride_z, Index_t disp_stride_d, Index_t mat_stride_y,
+            Index_t mat_stride_z, Index_t force_stride_y,
+            Index_t force_stride_z, Index_t force_stride_d,
             const T * MUGRID_RESTRICT G, const T * MUGRID_RESTRICT V, T alpha,
             T lam_u, T mu_u) {
 
@@ -647,19 +670,30 @@ namespace muGrid {
             const SIndex_t mz = static_cast<SIndex_t>(mat_stride_z);
             const SIndex_t fy = static_cast<SIndex_t>(force_stride_y);
             const SIndex_t fz = static_cast<SIndex_t>(force_stride_z);
+            // Between the components of a node (structure of arrays only)
+            [[maybe_unused]] const SIndex_t dd =
+                static_cast<SIndex_t>(disp_stride_d);
+            [[maybe_unused]] const SIndex_t fd =
+                static_cast<SIndex_t>(force_stride_d);
 
             // One element's contribution to its local node `ln` (rows
             // r0 = 3·ln .. r0+2 of K_e = 2μG + λV applied to the gathered
             // element displacement). The element's 8 nodes live on 4 nodal
-            // rows (y-offset × z-offset), each holding 2 x-consecutive nodes,
-            // i.e. 2·NB_DOFS consecutive values per row starting at
-            // xb = NB_DOFS·(ix + element x-offset).
+            // rows (y-offset × z-offset), each holding 2 x-consecutive nodes.
+            // Array of structures: 2·NB_DOFS consecutive values per row
+            // starting at xb = NB_DOFS·(ix + element x-offset). Structure of
+            // arrays: 2 consecutive values in each of the NB_DOFS component
+            // blocks, starting at xb = ix + element x-offset.
+            // `cs` is the component stride `dd`, handed in as a value: read
+            // through the closure it would be a load the vectorizer cannot
+            // see through (see elem_sweep below).
             const auto elem_contrib =
                 [G, V](const T * MUGRID_RESTRICT r00,
                        const T * MUGRID_RESTRICT r10,
                        const T * MUGRID_RESTRICT r01,
-                       const T * MUGRID_RESTRICT r11, SIndex_t xb, Index_t r0,
-                       T two_mu, T lam, T & f0, T & f1, T & f2) {
+                       const T * MUGRID_RESTRICT r11, SIndex_t xb,
+                       [[maybe_unused]] SIndex_t cs, Index_t r0, T two_mu,
+                       T lam, T & f0, T & f1, T & f2) MUGRID_ALWAYS_INLINE {
                     // Contract the three K_e rows of this node directly
                     // against the four nodal rows (u[j] = row[xb + d] with
                     // j = 6·row_index + d) — no local u[] array, so nothing
@@ -668,11 +702,14 @@ namespace muGrid {
                     const T * MUGRID_RESTRICT Gr = G + r0 * NB_ELEM_DOFS;
                     const T * MUGRID_RESTRICT Vr = V + r0 * NB_ELEM_DOFS;
                     T g0{0}, v0{0}, g1{0}, v1{0}, g2{0}, v2{0};
-                    for (Index_t d = 0; d < 2 * NB_DOFS; ++d) {
-                        const T u0 = r00[xb + d];
-                        const T u1 = r10[xb + d];
-                        const T u2 = r01[xb + d];
-                        const T u3 = r11[xb + d];
+                    // Value d = NB_DOFS·node + component of each of the four
+                    // rows, found at `at`
+                    const auto term = [&](Index_t d, SIndex_t at)
+                                          MUGRID_ALWAYS_INLINE {
+                        const T u0 = r00[at];
+                        const T u1 = r10[at];
+                        const T u2 = r01[at];
+                        const T u3 = r11[at];
                         g0 += Gr[d] * u0 + Gr[6 + d] * u1 + Gr[12 + d] * u2 +
                               Gr[18 + d] * u3;
                         v0 += Vr[d] * u0 + Vr[6 + d] * u1 + Vr[12 + d] * u2 +
@@ -685,6 +722,24 @@ namespace muGrid {
                               Gr[60 + d] * u2 + Gr[66 + d] * u3;
                         v2 += Vr[48 + d] * u0 + Vr[54 + d] * u1 +
                               Vr[60 + d] * u2 + Vr[66 + d] * u3;
+                    };
+                    if constexpr (Soa) {
+                        // Written out, not looped over: within a node the
+                        // values are a block apart, so nothing here is one
+                        // short contiguous load. What vectorizes is the loop
+                        // over the nodes of the row, each of these loads
+                        // being contiguous along it -- and that needs a
+                        // straight-line body.
+                        term(0, xb);
+                        term(1, xb + cs);
+                        term(2, xb + 2 * cs);
+                        term(3, xb + 1);
+                        term(4, xb + 1 + cs);
+                        term(5, xb + 1 + 2 * cs);
+                    } else {
+                        for (Index_t d = 0; d < 2 * NB_DOFS; ++d) {
+                            term(d, xb + d);
+                        }
                     }
                     f0 += two_mu * g0 + lam * v0;
                     f1 += two_mu * g1 + lam * v1;
@@ -716,8 +771,8 @@ namespace muGrid {
                                         const T * MUGRID_RESTRICT lrow,
                                         const T * MUGRID_RESTRICT mrow,
                                         T * MUGRID_RESTRICT facc_p,
-                                        SIndex_t coff, Index_t r0,
-                                        Index_t nx_count) {
+                                        SIndex_t coff, SIndex_t cs,
+                                        Index_t r0, Index_t nx_count) {
                 // assume_safety: the only store target is the private facc
                 // buffer (never aliased by the field rows), so the runtime
                 // alias checks the vectorizer would otherwise emit over the
@@ -742,11 +797,23 @@ namespace muGrid {
                         mu_val = mrow[ix + coff];
                     }
                     T f0{0}, f1{0}, f2{0};
-                    elem_contrib(r00, r10, r01, r11, NB_DOFS * (ix + coff), r0,
-                                 static_cast<T>(2) * mu_val, lam, f0, f1, f2);
-                    facc_p[NB_DOFS * ix + 0] += f0;
-                    facc_p[NB_DOFS * ix + 1] += f1;
-                    facc_p[NB_DOFS * ix + 2] += f2;
+                    if constexpr (Soa) {
+                        // The accumulator is laid out like the field: one
+                        // block of nx_count values per component
+                        elem_contrib(r00, r10, r01, r11, ix + coff, cs, r0,
+                                     static_cast<T>(2) * mu_val, lam, f0, f1,
+                                     f2);
+                        facc_p[ix] += f0;
+                        facc_p[nx_count + ix] += f1;
+                        facc_p[2 * nx_count + ix] += f2;
+                    } else {
+                        elem_contrib(r00, r10, r01, r11, NB_DOFS * (ix + coff),
+                                     cs, r0, static_cast<T>(2) * mu_val, lam,
+                                     f0, f1, f2);
+                        facc_p[NB_DOFS * ix + 0] += f0;
+                        facc_p[NB_DOFS * ix + 1] += f1;
+                        facc_p[NB_DOFS * ix + 2] += f2;
+                    }
                 }
             };
 
@@ -795,29 +862,39 @@ namespace muGrid {
                                                 Index_t r0_right) {
                         elem_sweep(drow[a][b], drow[a + 1][b], drow[a][b + 1],
                                    drow[a + 1][b + 1], lrow[a][b], mrow[a][b],
-                                   facc, -1, r0_left, nnx);
+                                   facc, -1, dd, r0_left, nnx);
                         elem_sweep(drow[a][b], drow[a + 1][b], drow[a][b + 1],
                                    drow[a + 1][b + 1], lrow[a][b], mrow[a][b],
-                                   facc, 0, r0_right, nnx);
+                                   facc, 0, dd, r0_right, nnx);
                     };
                     sweep_pair(0, 0, 21, 18);  // (·,-1,-1): ln 7 / ln 6
                     sweep_pair(1, 0, 15, 12);  // (·, 0,-1): ln 5 / ln 4
                     sweep_pair(0, 1, 9, 6);    // (·,-1, 0): ln 3 / ln 2
                     sweep_pair(1, 1, 3, 0);    // (·, 0, 0): ln 1 / ln 0
 
-                    #if defined(_MSC_VER)
-                    #pragma loop(ivdep)
-                    #elif defined(__clang__)
-                    #pragma clang loop vectorize(enable) interleave(enable)
-                    #elif defined(__GNUC__) && !defined(__NVCOMPILER)
-                    #pragma GCC ivdep
-                    #endif
-                    for (SIndex_t i = 0;
-                         i < static_cast<SIndex_t>(NB_DOFS * nnx); ++i) {
-                        if constexpr (Increment) {
-                            f_row[i] += alpha * facc[i];
-                        } else {
-                            f_row[i] = alpha * facc[i];
+                    // Array of structures: one run of NB_DOFS·nnx values.
+                    // Structure of arrays: one run of nnx values per
+                    // component, each in its block of the field.
+                    constexpr Index_t nb_runs{Soa ? NB_DOFS : Index_t{1}};
+                    const SIndex_t run_len{static_cast<SIndex_t>(
+                        Soa ? nnx : NB_DOFS * nnx)};
+                    for (Index_t run = 0; run < nb_runs; ++run) {
+                        T * MUGRID_RESTRICT f_run = f_row + run * fd;
+                        const T * MUGRID_RESTRICT facc_run =
+                            facc + run * run_len;
+                        #if defined(_MSC_VER)
+                        #pragma loop(ivdep)
+                        #elif defined(__clang__)
+                        #pragma clang loop vectorize(enable) interleave(enable)
+                        #elif defined(__GNUC__) && !defined(__NVCOMPILER)
+                        #pragma GCC ivdep
+                        #endif
+                        for (SIndex_t i = 0; i < run_len; ++i) {
+                            if constexpr (Increment) {
+                                f_run[i] += alpha * facc_run[i];
+                            } else {
+                                f_run[i] = alpha * facc_run[i];
+                            }
                         }
                     }
                 }
@@ -826,9 +903,9 @@ namespace muGrid {
 
         // Shared dispatcher for the per-pixel (Uniform == false) and the
         // spatially-uniform (Uniform == true) stiffness apply: resolves the
-        // runtime `increment` flag to a compile-time branch and asserts the
-        // compile-time AoS x-strides the entry points hard-code; only the
-        // row/plane pitches reach the kernel.
+        // runtime `increment` flag and the host layout, which it reads from
+        // the x- and component strides, to compile-time branches; only the
+        // row/plane pitches and the component stride reach the kernel.
         template <typename T, bool Uniform>
         static void isotropic_stiffness_3d_host_tmpl(
             const T * MUGRID_RESTRICT displacement,
@@ -841,31 +918,47 @@ namespace muGrid {
             Index_t force_stride_z, Index_t force_stride_d, const T * G,
             const T * V, T alpha, bool increment, T lam_u,
             T mu_u) {
-            [[maybe_unused]] constexpr Index_t NB_DOFS = 3;
-            assert(disp_stride_d == 1 && force_stride_d == 1);
-            assert(disp_stride_x == NB_DOFS && force_stride_x == NB_DOFS);
+            constexpr Index_t NB_DOFS = 3;
             assert(Uniform || mat_stride_x == 1);
-            (void)disp_stride_x;
-            (void)disp_stride_d;
             (void)mat_stride_x;
-            (void)force_stride_x;
-            (void)force_stride_d;
-            if (increment) {
-                isotropic_stiffness_3d_row_kernel<T, Uniform, true>(
-                    displacement, lambda, mu, force, nnx, nny, nnz,
-                    disp_stride_y, disp_stride_z, mat_stride_y, mat_stride_z,
-                    force_stride_y, force_stride_z, G, V, alpha, lam_u, mu_u);
+            const bool aos{disp_stride_d == 1 && force_stride_d == 1 &&
+                           disp_stride_x == NB_DOFS &&
+                           force_stride_x == NB_DOFS};
+            const bool soa{disp_stride_x == 1 && force_stride_x == 1 &&
+                           !aos};
+            if (!aos && !soa) {
+                throw RuntimeError(
+                    "the host stiffness kernel needs the displacement and "
+                    "the force in the same host layout, array of structures "
+                    "or structure of arrays, with the first axis fastest");
+            }
+            const auto run = [&](auto kernel) {
+                kernel(displacement, lambda, mu, force, nnx, nny, nnz,
+                       disp_stride_y, disp_stride_z, disp_stride_d,
+                       mat_stride_y, mat_stride_z, force_stride_y,
+                       force_stride_z, force_stride_d, G, V, alpha, lam_u,
+                       mu_u);
+            };
+            if (soa) {
+                if (increment) {
+                    run(isotropic_stiffness_3d_row_kernel<T, Uniform, true,
+                                                          true>);
+                } else {
+                    run(isotropic_stiffness_3d_row_kernel<T, Uniform, false,
+                                                          true>);
+                }
+            } else if (increment) {
+                run(isotropic_stiffness_3d_row_kernel<T, Uniform, true,
+                                                      false>);
             } else {
-                isotropic_stiffness_3d_row_kernel<T, Uniform, false>(
-                    displacement, lambda, mu, force, nnx, nny, nnz,
-                    disp_stride_y, disp_stride_z, mat_stride_y, mat_stride_z,
-                    force_stride_y, force_stride_z, G, V, alpha, lam_u, mu_u);
+                run(isotropic_stiffness_3d_row_kernel<T, Uniform, false,
+                                                      false>);
             }
         }
 
         // Per-pixel material entry point. Takes the full stride set so the
-        // impl methods pass layout explicitly; the x-strides are asserted to be
-        // the AoS constants and the element counts are unused (one element
+        // impl methods pass layout explicitly; the x-strides say which host
+        // layout it is and the element counts are unused (one element
         // per node in the computable region).
         template <typename T>
         void isotropic_stiffness_3d_host(

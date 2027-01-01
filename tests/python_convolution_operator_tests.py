@@ -1090,27 +1090,32 @@ class ConvolutionOperatorHostCheck(unittest.TestCase):
         )
 
 
-def test_rejects_soa_dof_storage_on_host():
-    """Host stencil traversal is compiled for array-of-structures dof
-    interleaving; a host collection storing multi-dof fields as
-    structure-of-arrays must be rejected instead of silently producing
-    wrong results."""
-    stencil = np.array([[[1.0, 0.0], [0.0, 1.0]]])
+def test_soa_dof_storage_on_host():
+    """The host stencil traversal follows the dof interleaving of the
+    collection: a host collection that stores multi-dof fields as
+    structure-of-arrays gives what array-of-structures gives."""
+    stencil = np.array([[[1.0, 2.0], [3.0, 4.0]]])
     conv_op = muGrid.GenericLinearOperator([0, 0], stencil)
-    fc = muGrid.GlobalFieldCollection(
-        [5, 4],
-        [],
-        [],
-        muGrid.StorageOrder.ArrayOfStructures,  # pixels: dense column-major
-        {"quad": 1},
-        muGrid.StorageOrder.StructureOfArrays,  # dof storage: SoA
-        [0, 0],
-        [1, 1],
-    )
-    nodal = fc.real_field("nodal", (2,))
-    quad = fc.real_field("quad", (2,), "quad")
-    with pytest.raises(RuntimeError):
+    results = []
+    for dof_order in (muGrid.StorageOrder.ArrayOfStructures,
+                      muGrid.StorageOrder.StructureOfArrays):
+        fc = muGrid.GlobalFieldCollection(
+            [5, 4],
+            [],
+            [],
+            muGrid.StorageOrder.ArrayOfStructures,  # pixels: column-major
+            {"quad": 1},
+            dof_order,
+            [0, 0],
+            [1, 1],
+        )
+        nodal = fc.real_field("nodal", (2,))
+        quad = fc.real_field("quad", (2,), "quad")
+        nodal.sg[...] = np.arange(nodal.sg.size).reshape(nodal.sg.shape)
         conv_op.apply(nodal, quad)
+        results.append(np.array(quad.s))
+    assert np.abs(results[0]).max() > 0
+    np.testing.assert_array_equal(results[1], results[0])
 
 
 def test_rejects_row_major_pixel_storage():

@@ -91,6 +91,10 @@ FIELDS = [
     "library_version", "build_options",
     # peak memory in GB, summed over the ranks
     "host_mem_gb", "device_mem_gb",
+    # where the components of a pixel sit in host memory, "aos" or "soa"
+    # (blank: "aos", the only layout before it was a choice), and the part
+    # of `secs` spent applying the operator (kernel and halo exchange)
+    "host_layout", "apply_secs",
 ]
 
 # Provenance of the muGrid build and of the job, recorded with every run since
@@ -869,7 +873,7 @@ def load(path=DB_PATH):
         return []
     numeric = {"dirty", "nranks", "dim", "n", "npts", "maxiter", "tol",
                "iters", "secs", "gbps", "E", "setup_secs", "nodes",
-               "host_mem_gb", "device_mem_gb"}
+               "host_mem_gb", "device_mem_gb", "apply_secs"}
     rows = []
     with open(path, newline="") as fh:
         for r in csv.DictReader(fh):
@@ -1041,8 +1045,15 @@ def _record_identity(record):
                            "gpu": record.get("gpu")})
 
 
+# Identity that only some benchmarks have. Left out of the key where it is
+# absent, so that the keys of every other point stay what they were.
+OPTIONAL_CACHE_KEY_FIELDS = ("host_layout",)
+
+
 def _cache_digest(fields, commit, identity):
     payload = {k: fields.get(k) for k in CACHE_KEY_FIELDS}
+    payload.update({k: fields[k] for k in OPTIONAL_CACHE_KEY_FIELDS
+                    if fields.get(k) not in (None, "")})
     blob = json.dumps([payload, identity], sort_keys=True, default=str)
     return hashlib.sha1(f"{commit}|{blob}".encode()).hexdigest()[:16]
 
@@ -1208,7 +1219,8 @@ def cache_rows(benchmark, studies, prov, cache_dir=CACHE_DIR):
             if rec.get("commit") != commit or not same_build(rec, prov):
                 continue
             f = rec.get("fields", {})
-            point = json.dumps({k: f.get(k) for k in CACHE_KEY_FIELDS},
+            point = json.dumps({k: f.get(k) for k in CACHE_KEY_FIELDS
+                                + OPTIONAL_CACHE_KEY_FIELDS},
                                sort_keys=True, default=str)
             # Per machine: see `_one_machine`
             point = (str(rec.get("cpu") or ""), str(rec.get("gpu") or ""),

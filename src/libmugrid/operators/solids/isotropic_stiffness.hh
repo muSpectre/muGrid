@@ -220,6 +220,32 @@ namespace muGrid {
     namespace internal {
 
         /**
+         * Strides, in buffer values, of a node field with `nb_dofs` degrees
+         * of freedom per node on a grid of `nx` x `ny` (x ...) nodes with
+         * ghosts: between the degrees of freedom of a node (`d`) and between
+         * neighbouring nodes along each axis (`z` is not used in 2-D, where
+         * `ny` is not needed either).
+         *
+         * In array-of-structures order the degrees of freedom of a node sit
+         * next to each other; in structure-of-arrays order each forms a block
+         * of its own, a whole buffer of nodes apart. The nodes are ordered
+         * the same way in both (first axis fastest), so the kernels, which
+         * take these strides, serve both.
+         */
+        struct NodalStrides {
+            Index_t d, x, y, z;
+        };
+
+        inline NodalStrides nodal_strides(const Field & field, Index_t nb_dofs,
+                                          Index_t nx, Index_t ny) {
+            if (field.get_storage_order() ==
+                StorageOrder::StructureOfArrays) {
+                return {field.get_nb_buffer_pixels(), 1, nx, nx * ny};
+            }
+            return {1, nb_dofs, nb_dofs * nx, nb_dofs * nx * ny};
+        }
+
+        /**
          * @brief Result of validate_stiffness_fields.
          *
          * Holds the two collections (already verified to be global) and the
@@ -353,8 +379,59 @@ namespace muGrid {
                     throw RuntimeError(err.str());
                 }
             };
+            // The kernels address pixels with the first axis fastest and
+            // no gaps. A collection can be laid out otherwise (a host
+            // collection made directly in structure-of-arrays order has
+            // the last axis fastest unless told otherwise), and its fields
+            // would be read at the wrong pixels.
+            auto check_pixel_order = [&op](const Field & field) {
+                const auto * fc{dynamic_cast<const GlobalFieldCollection *>(
+                    &field.get_collection())};
+                if (fc == nullptr) {
+                    return;  // refused with its own message by the caller
+                }
+                const auto & strides{
+                    fc->get_pixels_with_ghosts().get_strides()};
+                const auto & nb_pts{
+                    fc->get_nb_subdomain_grid_pts_with_ghosts()};
+                Index_t expected{1};
+                for (Dim_t i = 0; i < Dim; ++i) {
+                    if (strides[i] != expected) {
+                        std::stringstream err{};
+                        err << op << " requires the pixels of field '"
+                            << field.get_name()
+                            << "' stored with the first axis fastest, but "
+                            << "axis " << i << " has pixel stride "
+                            << strides[i] << " where " << expected
+                            << " was expected";
+                        throw RuntimeError(err.str());
+                    }
+                    expected *= nb_pts[i];
+                }
+            };
+            for (const Field * field : nodal_fields) {
+                check_pixel_order(*field);
+            }
+            for (const Field * field : pixel_fields) {
+                check_pixel_order(*field);
+            }
+
+            const Field * first{nullptr};
             for (const Field * field : nodal_fields) {
                 check(*field, Dim, "nodal");
+                // The kernels address all nodal fields with the strides of
+                // one of them
+                if (first == nullptr) {
+                    first = field;
+                } else if (field->get_storage_order() !=
+                           first->get_storage_order()) {
+                    std::stringstream err{};
+                    err << op << ": the nodal fields '" << first->get_name()
+                        << "' and '" << field->get_name()
+                        << "' must have the same memory layout (array of "
+                        << "structures or structure of arrays)";
+                    throw RuntimeError(err.str());
+                }
             }
             for (const Field * field : pixel_fields) {
                 check(*field, 1, "per-pixel");

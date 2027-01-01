@@ -92,23 +92,88 @@ inline bool has_ghosts(const GlobalFieldCollection& coll) {
 }
 
 /**
- * Throw unless the interior traversal of interior_vecdot and
- * interior_three_dots is valid for this layout. The traversal addresses
- * dofs as pixel_offset * nb_components_per_pixel + c, which is only valid
- * for array-of-structures storage. Scalar fields are layout-independent.
+ * Call `run(offset, length, is_row)` for contiguous segments of buffer values
+ * that together cover the interior (non-ghost) values of a field of `coll`
+ * with `nb_components_per_pixel` degrees of freedom per pixel exactly once.
+ *
+ * The degrees of freedom of a pixel sit next to each other (array of
+ * structures: value `c` of pixel `p` is at `p * nb_components_per_pixel + c`)
+ * or each forms a block of its own (structure of arrays: at
+ * `c * nb_buffer_pixels + p`); the pixels are ordered the same way in both.
+ * With x as the fastest pixel index (`is_row`) a segment is the interior of
+ * one grid row -- all its values in array-of-structures order, those of one
+ * degree of freedom in structure-of-arrays order, which is walked block by
+ * block. Otherwise a segment is what is contiguous of a single pixel.
  */
-inline void check_interior_reduction_layout(const GlobalFieldCollection& coll,
-                                            Index_t nb_components_per_pixel,
-                                            const char* name) {
-    if (nb_components_per_pixel > 1 &&
-        coll.get_storage_order() != StorageOrder::ArrayOfStructures) {
+template <typename Run>
+void for_interior_segments(const GlobalFieldCollection& coll,
+                           Index_t nb_components_per_pixel, const char* name,
+                           const Run& run) {
+    const auto spatial_dim = coll.get_spatial_dim();
+    const auto& nb_pts = coll.get_nb_subdomain_grid_pts_with_ghosts();
+    const auto& nb_ghosts_left = coll.get_nb_ghosts_left();
+    const auto& nb_ghosts_right = coll.get_nb_ghosts_right();
+    const auto& strides = coll.get_pixels_with_ghosts().get_strides();
+
+    if (spatial_dim < 1 || spatial_dim > 3) {
+        throw FieldError(std::string(name) +
+                         " only supports 1D, 2D and 3D fields");
+    }
+    // Scalar fields are the same in both orders
+    const auto order{coll.get_storage_order()};
+    const bool soa{nb_components_per_pixel > 1 &&
+                   order == StorageOrder::StructureOfArrays};
+    if (nb_components_per_pixel > 1 && !soa &&
+        order != StorageOrder::ArrayOfStructures) {
         std::stringstream error{};
         error << name
               << ": interior (ghost-skipping) reductions over fields with "
                  "more than one degree of freedom per pixel require "
-                 "array-of-structures storage, but the field collection uses "
-              << coll.get_storage_order() << " storage order";
+                 "array-of-structures or structure-of-arrays storage, but "
+                 "the field collection uses "
+              << order << " storage order";
         throw FieldError(error.str());
+    }
+
+    // Interior bounds; unused trailing dimensions degenerate to one pass
+    Index_t start[3]{0, 0, 0};
+    Index_t end[3]{1, 1, 1};
+    Index_t stride[3]{0, 0, 0};
+    for (Dim_t d = 0; d < spatial_dim; ++d) {
+        start[d] = nb_ghosts_left[d];
+        end[d] = nb_pts[d] - nb_ghosts_right[d];
+        stride[d] = strides[d];
+    }
+
+    const Index_t nb_blocks{soa ? nb_components_per_pixel : Index_t{1}};
+    const Index_t block_stride{soa ? coll.get_nb_buffer_pixels()
+                                   : Index_t{0}};
+    // Buffer values per pixel within a block, and between two pixels
+    const Index_t per_pixel{soa ? Index_t{1} : nb_components_per_pixel};
+    const bool is_row{stride[0] == 1};
+    const Index_t row_len{(end[0] - start[0]) * per_pixel};
+
+    for (Index_t block = 0; block < nb_blocks; ++block) {
+        const Index_t base{block * block_stride};
+        for (Index_t iz = start[2]; iz < end[2]; ++iz) {
+            for (Index_t iy = start[1]; iy < end[1]; ++iy) {
+                if (is_row) {
+                    if (row_len > 0) {
+                        run(base + (start[0] + iy * stride[1] +
+                                    iz * stride[2]) *
+                                       per_pixel,
+                            row_len, true);
+                    }
+                    continue;
+                }
+                for (Index_t ix = start[0]; ix < end[0]; ++ix) {
+                    run(base + (ix * stride[0] + iy * stride[1] +
+                                iz * stride[2]) *
+                                   per_pixel,
+                        per_pixel, false);
+                }
+            }
+        }
     }
 }
 
@@ -129,73 +194,37 @@ template <typename T>
 promoted_t<T> interior_vecdot(const T* a_data, const T* b_data,
                               const GlobalFieldCollection& coll,
                               Index_t nb_components_per_pixel) {
-    const auto spatial_dim = coll.get_spatial_dim();
-    const auto& nb_pts = coll.get_nb_subdomain_grid_pts_with_ghosts();
-    const auto& nb_ghosts_left = coll.get_nb_ghosts_left();
-    const auto& nb_ghosts_right = coll.get_nb_ghosts_right();
-    const auto& strides = coll.get_pixels_with_ghosts().get_strides();
-
-    if (spatial_dim < 1 || spatial_dim > 3) {
-        throw FieldError("interior_vecdot only supports 1D, 2D and 3D fields");
-    }
-    check_interior_reduction_layout(coll, nb_components_per_pixel,
-                                    "interior_vecdot");
-
-    // Interior bounds; unused trailing dimensions degenerate to one pass
-    Index_t start[3]{0, 0, 0};
-    Index_t end[3]{1, 1, 1};
-    Index_t stride[3]{0, 0, 0};
-    for (Dim_t d = 0; d < spatial_dim; ++d) {
-        start[d] = nb_ghosts_left[d];
-        end[d] = nb_pts[d] - nb_ghosts_right[d];
-        stride[d] = strides[d];
-    }
-
     using Acc = promoted_t<T>;
     Acc result{0};
-    if (stride[0] == 1) {
-        // x fastest with unit pixel stride: the interior of one grid row is a
-        // single contiguous segment of nnx * nb_components_per_pixel values.
-        // Reduce it with a vectorized Eigen dot (promoted accumulation) and
-        // sum the per-row results in the promoted type — the scalar
-        // pixel-by-pixel loop below runs ~4x under memory bandwidth.
-        const Index_t row_len = (end[0] - start[0]) * nb_components_per_pixel;
-        for (Index_t iz = start[2]; iz < end[2]; ++iz) {
-            for (Index_t iy = start[1]; iy < end[1]; ++iy) {
-                const Index_t offset =
-                    (start[0] + iy * stride[1] + iz * stride[2]) *
-                    nb_components_per_pixel;
+    for_interior_segments(
+        coll, nb_components_per_pixel, "interior_vecdot",
+        [&](Index_t offset, Index_t length, bool is_row) {
+            if (is_row) {
+                // The interior of one grid row is contiguous. Reduce it with
+                // a vectorized Eigen dot (promoted accumulation) and sum the
+                // per-row results in the promoted type — the scalar loop
+                // below runs ~4x under memory bandwidth.
                 Eigen::Map<const Eigen::Matrix<T, Eigen::Dynamic, 1>> row_a(
-                    a_data + offset, row_len);
+                    a_data + offset, length);
                 Eigen::Map<const Eigen::Matrix<T, Eigen::Dynamic, 1>> row_b(
-                    b_data + offset, row_len);
+                    b_data + offset, length);
                 if constexpr (std::is_same_v<Acc, T>) {
                     result += row_a.dot(row_b);
                 } else {
                     result += row_a.template cast<Acc>().dot(
                         row_b.template cast<Acc>());
                 }
+                return;
             }
-        }
-        return result;
-    }
-    for (Index_t iz = start[2]; iz < end[2]; ++iz) {
-        for (Index_t iy = start[1]; iy < end[1]; ++iy) {
-            for (Index_t ix = start[0]; ix < end[0]; ++ix) {
-                const Index_t offset =
-                    (ix * stride[0] + iy * stride[1] + iz * stride[2]) *
-                    nb_components_per_pixel;
-                for (Index_t c = 0; c < nb_components_per_pixel; ++c) {
-                    // Widen *before* multiplying: conj_product returns T, so
-                    // multiplying first would round each product to fp32 and
-                    // reintroduce the very error the promoted accumulator is
-                    // here to avoid (and can overflow fp32 for large entries).
-                    result += conj_product(static_cast<Acc>(a_data[offset + c]),
-                                           static_cast<Acc>(b_data[offset + c]));
-                }
+            for (Index_t i = 0; i < length; ++i) {
+                // Widen *before* multiplying: conj_product returns T, so
+                // multiplying first would round each product to fp32 and
+                // reintroduce the very error the promoted accumulator is
+                // here to avoid (and can overflow fp32 for large entries).
+                result += conj_product(static_cast<Acc>(a_data[offset + i]),
+                                       static_cast<Acc>(b_data[offset + i]));
             }
-        }
-    }
+        });
     return result;
 }
 
@@ -207,47 +236,21 @@ template <typename T>
 std::array<promoted_t<T>, 3> interior_three_dots(
     const T* r_data, const T* u_data, const T* w_data,
     const GlobalFieldCollection& coll, Index_t nb_components_per_pixel) {
-    const auto spatial_dim = coll.get_spatial_dim();
-    const auto& nb_pts = coll.get_nb_subdomain_grid_pts_with_ghosts();
-    const auto& nb_ghosts_left = coll.get_nb_ghosts_left();
-    const auto& nb_ghosts_right = coll.get_nb_ghosts_right();
-    const auto& strides = coll.get_pixels_with_ghosts().get_strides();
-
-    if (spatial_dim < 1 || spatial_dim > 3) {
-        throw FieldError("interior_three_dots only supports 1D, 2D and 3D fields");
-    }
-    check_interior_reduction_layout(coll, nb_components_per_pixel,
-                                    "interior_three_dots");
-
-    Index_t start[3]{0, 0, 0};
-    Index_t end[3]{1, 1, 1};
-    Index_t stride[3]{0, 0, 0};
-    for (Dim_t d = 0; d < spatial_dim; ++d) {
-        start[d] = nb_ghosts_left[d];
-        end[d] = nb_pts[d] - nb_ghosts_right[d];
-        stride[d] = strides[d];
-    }
-
     using Acc = promoted_t<T>;
     Acc ru{0}, wu{0}, rr{0};
-    for (Index_t iz = start[2]; iz < end[2]; ++iz) {
-        for (Index_t iy = start[1]; iy < end[1]; ++iy) {
-            for (Index_t ix = start[0]; ix < end[0]; ++ix) {
-                const Index_t offset =
-                    (ix * stride[0] + iy * stride[1] + iz * stride[2]) *
-                    nb_components_per_pixel;
-                for (Index_t c = 0; c < nb_components_per_pixel; ++c) {
-                    // Widen before multiplying — see interior_vecdot.
-                    const Acc rv = static_cast<Acc>(r_data[offset + c]);
-                    const Acc uv = static_cast<Acc>(u_data[offset + c]);
-                    const Acc wv = static_cast<Acc>(w_data[offset + c]);
-                    ru += conj_product(rv, uv);
-                    wu += conj_product(wv, uv);
-                    rr += conj_product(rv, rv);
-                }
+    for_interior_segments(
+        coll, nb_components_per_pixel, "interior_three_dots",
+        [&](Index_t offset, Index_t length, bool) {
+            for (Index_t i = 0; i < length; ++i) {
+                // Widen before multiplying — see interior_vecdot.
+                const Acc rv = static_cast<Acc>(r_data[offset + i]);
+                const Acc uv = static_cast<Acc>(u_data[offset + i]);
+                const Acc wv = static_cast<Acc>(w_data[offset + i]);
+                ru += conj_product(rv, uv);
+                wu += conj_product(wv, uv);
+                rr += conj_product(rv, rv);
             }
-        }
-    }
+        });
     return {ru, wu, rr};
 }
 
@@ -886,57 +889,21 @@ class MaxAbs {
 template <typename T>
 Real interior_max_abs(const T* a_data, const GlobalFieldCollection& coll,
                       Index_t nb_components_per_pixel) {
-    const auto spatial_dim = coll.get_spatial_dim();
-    const auto& nb_pts = coll.get_nb_subdomain_grid_pts_with_ghosts();
-    const auto& nb_ghosts_left = coll.get_nb_ghosts_left();
-    const auto& nb_ghosts_right = coll.get_nb_ghosts_right();
-    const auto& strides = coll.get_pixels_with_ghosts().get_strides();
-
-    if (spatial_dim < 1 || spatial_dim > 3) {
-        throw FieldError("norm_inf only supports 1D, 2D and 3D fields");
-    }
-    check_interior_reduction_layout(coll, nb_components_per_pixel, "norm_inf");
-
-    // Interior bounds; unused trailing dimensions degenerate to one pass
-    Index_t start[3]{0, 0, 0};
-    Index_t end[3]{1, 1, 1};
-    Index_t stride[3]{0, 0, 0};
-    for (Dim_t d = 0; d < spatial_dim; ++d) {
-        start[d] = nb_ghosts_left[d];
-        end[d] = nb_pts[d] - nb_ghosts_right[d];
-        stride[d] = strides[d];
-    }
-
     MaxAbs<T> max_abs{};
     Real result{0};
-    for (Index_t iz = start[2]; iz < end[2]; ++iz) {
-        for (Index_t iy = start[1]; iy < end[1]; ++iy) {
-            if (stride[0] == 1) {
-                // x fastest with unit stride: the interior of one grid row
-                // is contiguous, so Eigen can vectorise it
-                const Index_t row_len =
-                    (end[0] - start[0]) * nb_components_per_pixel;
-                if (row_len <= 0) {
-                    continue;
-                }
-                const Index_t offset =
-                    (start[0] + iy * stride[1] + iz * stride[2]) *
-                    nb_components_per_pixel;
-                max_abs.add(a_data + offset, row_len);
-                continue;
+    for_interior_segments(
+        coll, nb_components_per_pixel, "norm_inf",
+        [&](Index_t offset, Index_t length, bool is_row) {
+            if (is_row) {
+                // Contiguous, so Eigen can vectorise it
+                max_abs.add(a_data + offset, length);
+                return;
             }
-            for (Index_t ix = start[0]; ix < end[0]; ++ix) {
-                const Index_t offset =
-                    (ix * stride[0] + iy * stride[1] + iz * stride[2]) *
-                    nb_components_per_pixel;
-                for (Index_t c = 0; c < nb_components_per_pixel; ++c) {
-                    result = max_or_nan(
-                        result,
-                        static_cast<Real>(std::abs(a_data[offset + c])));
-                }
+            for (Index_t i = 0; i < length; ++i) {
+                result = max_or_nan(
+                    result, static_cast<Real>(std::abs(a_data[offset + i])));
             }
-        }
-    }
+        });
     return max_or_nan(result, max_abs.result());
 }
 
@@ -1090,47 +1057,11 @@ void for_interior_runs(const TypedField<T, HostSpace>& f, const char* name,
         const auto& global_coll =
             static_cast<const GlobalFieldCollection&>(coll);
         if (has_ghosts(global_coll)) {
-            const auto spatial_dim = global_coll.get_spatial_dim();
-            const auto& nb_pts =
-                global_coll.get_nb_subdomain_grid_pts_with_ghosts();
-            const auto& nb_ghosts_left = global_coll.get_nb_ghosts_left();
-            const auto& nb_ghosts_right = global_coll.get_nb_ghosts_right();
-            const auto& strides =
-                global_coll.get_pixels_with_ghosts().get_strides();
-            if (spatial_dim < 1 || spatial_dim > 3) {
-                throw FieldError(std::string(name) +
-                                 " only supports 1D, 2D and 3D fields");
-            }
-            check_interior_reduction_layout(global_coll,
-                                            nb_components_per_pixel, name);
-            Index_t start[3]{0, 0, 0};
-            Index_t end[3]{1, 1, 1};
-            Index_t stride[3]{0, 0, 0};
-            for (Dim_t d = 0; d < spatial_dim; ++d) {
-                start[d] = nb_ghosts_left[d];
-                end[d] = nb_pts[d] - nb_ghosts_right[d];
-                stride[d] = strides[d];
-            }
-            for (Index_t iz = start[2]; iz < end[2]; ++iz) {
-                for (Index_t iy = start[1]; iy < end[1]; ++iy) {
-                    if (stride[0] == 1) {
-                        const Index_t row_len{(end[0] - start[0]) *
-                                              nb_components_per_pixel};
-                        if (row_len > 0) {
-                            run((start[0] + iy * stride[1] + iz * stride[2]) *
-                                    nb_components_per_pixel,
-                                row_len);
-                        }
-                        continue;
-                    }
-                    for (Index_t ix = start[0]; ix < end[0]; ++ix) {
-                        run((ix * stride[0] + iy * stride[1] +
-                             iz * stride[2]) *
-                                nb_components_per_pixel,
-                            nb_components_per_pixel);
-                    }
-                }
-            }
+            for_interior_segments(
+                global_coll, nb_components_per_pixel, name,
+                [&run](Index_t offset, Index_t length, bool) {
+                    run(offset, length);
+                });
             return;
         }
     }
