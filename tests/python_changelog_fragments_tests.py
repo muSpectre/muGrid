@@ -38,6 +38,23 @@ def test_fragments_of_this_repository_pass():
     assert result.returncode == 0, result.stderr
 
 
+def test_released_entries_keep_the_rule():
+    """The change log itself: every bullet within 200 characters, every line
+    within 100 columns"""
+    with open(os.path.join(ROOT, "CHANGELOG.md")) as fh:
+        lines = fh.read().split("\n")
+    bullets = []
+    for line in lines:
+        if line.startswith("- "):
+            bullets.append(line)
+        elif line.startswith("  ") and line.strip() and bullets:
+            bullets[-1] += " " + line.strip()
+    assert len(bullets) > 200
+    assert [b for b in bullets if len(b) > 200] == []
+    assert [line for line in lines if len(line) > 100] == []
+    assert [b for b in bullets if b.endswith(".")] == []
+
+
 def test_length_limit_counts_the_prefix(repo):
     # "- ENH: " is 7 of the 200 characters
     for length, passes in ((193, True), (194, False)):

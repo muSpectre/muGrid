@@ -48,7 +48,8 @@ energy-cg.enh.md` writes the file for you.
   released edits that file instead of adding one.
 
 A pull request without a user-visible change carries the label
-`no-changelog`; otherwise CI asks for a fragment. The fragments a pull
+`no-changelog`; otherwise CI asks for a fragment. Entries already released
+keep the same length and line width (a test checks `CHANGELOG.md`). The fragments a pull
 request adds or changes are checked in either case. To check locally:
 
     python .github/check_changelog_fragments.py
