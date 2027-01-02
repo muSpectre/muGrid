@@ -35,7 +35,6 @@ Program grant you additional permission to convey the resulting work.
 """
 
 import os
-from datetime import datetime, timedelta
 
 import numpy as np
 import pytest
@@ -519,23 +518,28 @@ def test_processes_need_not_agree_on_the_time(path, time_zone):
     """The time of the last change is written when a file is closed. If some
     processes read another second from their clocks than when they created
     it, and others did not, only the former defined the attribute again and
-    waited for the others forever. Here their clocks are hours apart."""
-    time_zone("UTC")
-    with muGrid.FileIONetCDF(path, "overwrite", comm) as file:
-        created = [file.read_global_attribute(name)
-                   for name in ("creation_date", "creation_time")]
-        file.write_global_attribute("title", "a test")
-        file.sync()
-        if comm.rank > 0:
-            time_zone(f"ZONE-{comm.rank}")
-    with muGrid.FileIONetCDF(path, "read", comm) as file:
-        modified = [file.read_global_attribute(f"last_modified_{name}")
-                    for name in ("date", "time")]
-    # that of the first process, which has changed by seconds at most
-    begin, end = (datetime.strptime(
-        " ".join(text.split()[0] for text in stamp), "%d-%m-%Y %H:%M:%S")
-        for stamp in (created, modified))
-    assert timedelta(0) <= end - begin < timedelta(minutes=10)
+    waited for the others forever. Here the clocks of all but the first
+    process change by hours."""
+    def stamps():
+        """The times in a file that was created and closed"""
+        time_zone("UTC")
+        with muGrid.FileIONetCDF(path, "overwrite", comm) as file:
+            file.write_global_attribute("title", "a test")
+            file.sync()
+            if comm.rank > 0:
+                time_zone(f"ZONE-{comm.rank}")
+        with muGrid.FileIONetCDF(path, "read", comm) as file:
+            return [[file.read_global_attribute(f"{event}_{part}")
+                     for part in ("date", "time")]
+                    for event in ("creation", "last_modified")]
+
+    # Only a file that the first process created and closed within the same
+    # second counts: otherwise the time has changed for all of them
+    for _ in range(20):
+        created, modified = stamps()
+        if modified == created:
+            return
+    pytest.fail(f"created {created}, but modified {modified}")
 
 
 def test_global_attributes(path):
