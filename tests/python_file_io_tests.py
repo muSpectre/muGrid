@@ -35,6 +35,7 @@ Program grant you additional permission to convey the resulting work.
 """
 
 import os
+from datetime import datetime, timedelta
 
 import numpy as np
 import pytest
@@ -501,6 +502,40 @@ def test_attributes_without_values(path, dtype):
     with muGrid.FileIONetCDF(path, "read", comm) as file:
         assert file.read_global_attribute("empty") == []
         assert file.read_global_attribute("emptied") == []
+
+
+@pytest.fixture
+def time_zone():
+    """Set the time zone of this process; as it was afterwards"""
+    before = os.environ.get("TZ")
+    yield lambda name: os.environ.update(TZ=name)
+    if before is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = before
+
+
+def test_processes_need_not_agree_on_the_time(path, time_zone):
+    """The time of the last change is written when a file is closed. If some
+    processes read another second from their clocks than when they created
+    it, and others did not, only the former defined the attribute again and
+    waited for the others forever. Here their clocks are hours apart."""
+    time_zone("UTC")
+    with muGrid.FileIONetCDF(path, "overwrite", comm) as file:
+        created = [file.read_global_attribute(name)
+                   for name in ("creation_date", "creation_time")]
+        file.write_global_attribute("title", "a test")
+        file.sync()
+        if comm.rank > 0:
+            time_zone(f"ZONE-{comm.rank}")
+    with muGrid.FileIONetCDF(path, "read", comm) as file:
+        modified = [file.read_global_attribute(f"last_modified_{name}")
+                    for name in ("date", "time")]
+    # that of the first process, which has changed by seconds at most
+    begin, end = (datetime.strptime(
+        " ".join(text.split()[0] for text in stamp), "%d-%m-%Y %H:%M:%S")
+        for stamp in (created, modified))
+    assert timedelta(0) <= end - begin < timedelta(minutes=10)
 
 
 def test_global_attributes(path):

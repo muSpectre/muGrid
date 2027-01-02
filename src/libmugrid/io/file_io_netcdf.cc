@@ -44,6 +44,7 @@
 #include "mpi/mpi_environment.hh"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <ctime>
 #include <numeric>
@@ -81,11 +82,32 @@ namespace muGrid {
       return values;
     }
 
-    std::string now(const char * format) {
+    /**
+     * Date and time as the file stores them. They are those of the first
+     * process on all of them: the processes read their clocks at different
+     * moments, and only those on which an attribute has changed would take
+     * part in defining it again, which is collective.
+     */
+    std::pair<std::string, std::string> now(const Communicator & comm) {
       const std::time_t time{std::time(nullptr)};
-      char text[64];
-      std::strftime(text, sizeof(text), format, std::localtime(&time));
-      return text;
+      const std::tm local{*std::localtime(&time)};
+      std::array<int, 6> fields{local.tm_mday, local.tm_mon, local.tm_year,
+                                local.tm_hour, local.tm_min, local.tm_sec};
+      comm.bcast(fields.data(), fields.size(), TypeDescriptor::Int, 0,
+                 BufferLocation::Host);
+      std::tm shared{};
+      shared.tm_mday = fields[0];
+      shared.tm_mon = fields[1];
+      shared.tm_year = fields[2];
+      shared.tm_hour = fields[3];
+      shared.tm_min = fields[4];
+      shared.tm_sec = fields[5];
+      const auto text{[&shared](const char * format) {
+        char buffer[64];
+        std::strftime(buffer, sizeof(buffer), format, &shared);
+        return std::string{buffer};
+      }};
+      return {text("%d-%m-%Y (d-m-Y)"), text("%H:%M:%S (H:M:S)")};
     }
 
     //! True if the buffer of the field cannot be read by the host
@@ -148,10 +170,11 @@ namespace muGrid {
     } else {
       this->schema.add_dimension(dataset::frame_dimension, 0, true);
       auto & attributes{this->schema.attributes};
-      attributes.emplace_back("creation_date", now("%d-%m-%Y (d-m-Y)"));
-      attributes.emplace_back("creation_time", now("%H:%M:%S (H:M:S)"));
-      attributes.emplace_back("last_modified_date", now("%d-%m-%Y (d-m-Y)"));
-      attributes.emplace_back("last_modified_time", now("%H:%M:%S (H:M:S)"));
+      const auto [date, time]{now(this->comm)};
+      attributes.emplace_back("creation_date", date);
+      attributes.emplace_back("creation_time", time);
+      attributes.emplace_back("last_modified_date", date);
+      attributes.emplace_back("last_modified_time", time);
       attributes.emplace_back("muGrid_version_info", version::info());
       attributes.emplace_back("muGrid_git_hash", std::string{version::hash()});
       attributes.emplace_back("muGrid_description",
@@ -932,10 +955,11 @@ namespace muGrid {
     if (this->open_mode != OpenMode::Read) {
       this->define();
       if (this->modified) {
+        const auto [date, time]{now(this->comm)};
         dataset::set_attribute(this->schema.attributes, "last_modified_date",
-                               now("%d-%m-%Y (d-m-Y)"));
+                               date);
         dataset::set_attribute(this->schema.attributes, "last_modified_time",
-                               now("%H:%M:%S (H:M:S)"));
+                               time);
         this->backend->define(this->schema);
       }
     }
