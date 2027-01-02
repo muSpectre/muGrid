@@ -445,6 +445,7 @@ jobs:
           export TESTS_BUILDDIR=$PWD/build/tests
           python3 -m pytest -v -rs tests/python_kokkos_tests.py \
             tests/python_kokkos_linalg_tests.py \
+            tests/python_kokkos_fourier_tests.py \
             tests/python_lifecycle_matrix_tests.py
 
       - name: Linear algebra and solvers on the Kokkos kernels, with a GPU
