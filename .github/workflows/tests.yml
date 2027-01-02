@@ -206,6 +206,17 @@ jobs:
             tests/python_linalg_host_tests.py tests/python_solvers_tests.py \
             tests/python_cg_energy_tests.py tests/python_kokkos_linalg_tests.py
 
+      - name: Whole Python suite on the Kokkos kernels
+        run: |
+          source venv/bin/activate
+          export PYTHONPATH=$PWD/build/language_bindings/python:$PWD/language_bindings/python
+          export TESTS_BUILDDIR=$PWD/build/tests
+          export MUGRID_KERNEL_BACKEND=kokkos
+          python3 -c "import muGrid; assert muGrid.kokkos.kernels_enabled()"
+          python3 -c "import muGrid; assert muGrid.kokkos.linalg_enabled()"
+          python3 -m pytest -q \
+            --deselect tests/python_lifecycle_matrix_tests.py tests
+
   # CUDA compile-only test (no GPU required)
   cuda-compile:
     # Pinned to 24.04 by the CUDA version below, not by preference: NVIDIA
@@ -445,6 +456,22 @@ jobs:
           python3 -m pytest -q -rs tests/python_linalg_tests.py \
             tests/python_linalg_host_tests.py tests/python_solvers_tests.py \
             tests/python_cg_energy_tests.py
+
+      - name: Operators on the Kokkos kernels, with a GPU
+        run: |
+          source venv/bin/activate
+          export PYTHONPATH=$PWD/build/language_bindings/python:$PWD/language_bindings/python
+          export TESTS_BUILDDIR=$PWD/build/tests
+          export MUGRID_KERNEL_BACKEND=kokkos
+          python3 -m pytest -q -rs tests/python_kokkos_kernel_tests.py \
+            tests/python_laplace_operator_tests.py \
+            tests/python_fem_gradient_gpu_tests.py \
+            tests/python_fem_gradient_transpose_tests.py \
+            tests/python_generic_operator_combinations_tests.py \
+            tests/python_generic_operator_multinode_gpu_tests.py \
+            tests/python_nodal_moment_tests.py \
+            tests/python_heterogeneous_multigrid_tests.py \
+            tests/python_isotropic_stiffness_operator_tests.py
 
       - name: Kokkos kernels on two ranks sharing the GPU
         run: |

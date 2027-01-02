@@ -1,0 +1,1448 @@
+/**
+ * @file   kokkos_operators.cc
+ *
+ * @author Lars Pastewka <lars.pastewka@imtek.uni-freiburg.de>
+ *
+ * @date   02 Jan 2027
+ *
+ * @brief  Kernels of the operators through Kokkos: one source for host and device
+ *
+ * Copyright © 2027 Lars Pastewka
+ *
+ * µGrid is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public License as
+ * published by the Free Software Foundation, either version 3, or (at
+ * your option) any later version.
+ *
+ * µGrid is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with µGrid; see the file COPYING. If not, write to the
+ * Free Software Foundation, Inc., 59 Temple Place - Suite 330,
+ * Boston, MA 02111-1307, USA.
+ *
+ * Additional permission under GNU GPL version 3 section 7
+ *
+ * If you modify this Program, or any covered work, by linking or combining it
+ * with proprietary FFT implementations or numerical libraries, containing parts
+ * covered by the terms of those libraries' licenses, the licensors of this
+ * Program grant you additional permission to convey the resulting work.
+ *
+ */
+
+#include "kokkos/kokkos_operators.hh"
+
+#include "core/exception.hh"
+#include "kokkos/kokkos_detail.hh"
+#include "kokkos/kokkos_linalg.hh"
+#include "kokkos/kokkos_runtime.hh"
+#include "operators/convolution_kernels_cpu.hh"
+#include "operators/nodal_moments.hh"
+
+#if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+#include "memory/gpu_runtime.hh"
+#endif
+
+#include <atomic>
+#include <cstdlib>
+#include <string>
+#include <type_traits>
+
+namespace muGrid {
+    namespace kokkos {
+
+        namespace {
+            //! -1: not asked yet; 0: native; 1: Kokkos
+            std::atomic<int> switch_state{-1};
+            std::atomic<std::uint64_t> nb_launches{0};
+        }  // namespace
+
+        /* ---------------------------------------------------------------- */
+        bool kernels_enabled() {
+            int state{switch_state.load(std::memory_order_relaxed)};
+            if (state < 0) {
+                const char * asked{std::getenv("MUGRID_KERNEL_BACKEND")};
+                state = is_built() && asked != nullptr &&
+                        std::string{asked} == "kokkos";
+                // a choice made with set_kernels_enabled meanwhile stays
+                int current{-1};
+                if (!switch_state.compare_exchange_strong(
+                        current, state, std::memory_order_relaxed)) {
+                    state = current;
+                }
+            }
+            return state == 1;
+        }
+
+        /* ---------------------------------------------------------------- */
+        void set_kernels_enabled(bool enable) {
+            if (enable && !is_built()) {
+                throw RuntimeError("muGrid was built without Kokkos: its "
+                                   "operators cannot run through it");
+            }
+            switch_state.store(enable, std::memory_order_relaxed);
+        }
+
+        /* ---------------------------------------------------------------- */
+        std::uint64_t get_nb_kernel_launches() {
+            return nb_launches.load(std::memory_order_relaxed);
+        }
+
+        namespace raw {
+            namespace {
+#ifdef MUGRID_WITH_KOKKOS
+                using namespace detail;
+
+                using HostExecution = Spaces<HostSpace>::execution;
+
+                /**
+                 * Run `kernel(execution space)` where the buffers are: on
+                 * the host, or on device `device`, with Kokkos up and that
+                 * device selected for what muGrid does itself.
+                 */
+                template <typename Kernel>
+                void run_on(int device, Kernel && kernel) {
+                    nb_launches.fetch_add(1, std::memory_order_relaxed);
+#if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+                    if (device >= 0) {
+                        // Kokkos selects its device and leaves it selected
+                        const DeviceGuard device_guard{device};
+                        const ScopedUse use{device};
+                        kernel(Spaces<DefaultDeviceSpace>::execution{});
+                        return;
+                    }
+#endif
+                    if (device >= 0) {
+                        throw RuntimeError(
+                            "This build of muGrid has no device kernels");
+                    }
+                    const ScopedUse use{-1};
+                    kernel(HostExecution{});
+                }
+
+                //! Calls `body(line, x0, x1)` for a whole line
+                template <typename Body>
+                struct WholeLine {
+                    Body body;
+                    Index_t x_lo, x_hi;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line) const {
+                        body(line, x_lo, x_hi);
+                    }
+                };
+
+                //! Calls `body(line, x0, x1)` for one entry of a line
+                template <typename Body>
+                struct LineEntry {
+                    Body body;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x) const {
+                        body(line, x, x + 1);
+                    }
+                };
+
+                //! Lines, and entries of each, in a block of device threads:
+                //! the kernels read neighbouring lines, which the threads
+                //! of a block then find in the cache
+                constexpr Index_t BLOCK_LINES{8};
+                constexpr Index_t BLOCK_ENTRIES{32};
+
+                /**
+                 * `body(line, x0, x1)` for the entries x_lo <= x < x_hi of
+                 * `nb_lines` lines: a line per call on the host, an entry
+                 * per call on a device. Returns when it is done.
+                 */
+                template <typename Execution, typename Body>
+                void for_lines(const Execution & execution, const char * name,
+                               Index_t nb_lines, Index_t x_lo, Index_t x_hi,
+                               const Body & body) {
+                    if (nb_lines <= 0 || x_hi <= x_lo) {
+                        return;
+                    }
+                    if constexpr (Kokkos::SpaceAccessibility<
+                                      Execution,
+                                      Kokkos::HostSpace>::accessible) {
+                        Kokkos::parallel_for(
+                            name,
+                            Kokkos::RangePolicy<Execution,
+                                                Kokkos::IndexType<Index_t>>(
+                                execution, 0, nb_lines),
+                            WholeLine<Body>{body, x_lo, x_hi});
+                    } else {
+                        using Bounds = Kokkos::Array<Index_t, 2>;
+                        Kokkos::parallel_for(
+                            name,
+                            Kokkos::MDRangePolicy<
+                                Execution,
+                                Kokkos::Rank<2, Kokkos::Iterate::Right,
+                                             Kokkos::Iterate::Right>,
+                                Kokkos::IndexType<Index_t>>(
+                                execution, Bounds{0, x_lo},
+                                Bounds{nb_lines, x_hi},
+                                Bounds{BLOCK_LINES, BLOCK_ENTRIES}),
+                            LineEntry<Body>{body});
+                    }
+                    execution.fence(name);
+                }
+
+                /* -------------------------------------------------------- */
+                template <typename T>
+                struct Laplace2 {
+                    const T * input;
+                    T * output;
+                    Index_t stride_x, stride_y;
+                    T wx, wy, wc;
+                    bool increment;
+                    //! line: iy - 1
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x0,
+                               const Index_t x1) const {
+                        const T * KOKKOS_RESTRICT in{input +
+                                                     (line + 1) * stride_y};
+                        T * KOKKOS_RESTRICT out{output +
+                                                (line + 1) * stride_y};
+                        for (Index_t ix{x0}; ix < x1; ++ix) {
+                            const Index_t i{ix * stride_x};
+                            const T result{
+                                wx * (in[i - stride_x] + in[i + stride_x]) +
+                                wy * (in[i - stride_y] + in[i + stride_y]) +
+                                wc * in[i]};
+                            if (increment) {
+                                out[i] += result;
+                            } else {
+                                out[i] = result;
+                            }
+                        }
+                    }
+                };
+
+                template <typename T>
+                struct Laplace3 {
+                    const T * input;
+                    T * output;
+                    Index_t ny_inner;
+                    Index_t stride_x, stride_y, stride_z;
+                    T wx, wy, wz, wc;
+                    bool increment;
+                    //! line: (iy - 1) + ny_inner * (iz - 1)
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x0,
+                               const Index_t x1) const {
+                        const Index_t offset{(line % ny_inner + 1) * stride_y +
+                                             (line / ny_inner + 1) * stride_z};
+                        const T * KOKKOS_RESTRICT in{input + offset};
+                        T * KOKKOS_RESTRICT out{output + offset};
+                        for (Index_t ix{x0}; ix < x1; ++ix) {
+                            const Index_t i{ix * stride_x};
+                            const T result{
+                                wx * (in[i - stride_x] + in[i + stride_x]) +
+                                wy * (in[i - stride_y] + in[i + stride_y]) +
+                                wz * (in[i - stride_z] + in[i + stride_z]) +
+                                wc * in[i]};
+                            if (increment) {
+                                out[i] += result;
+                            } else {
+                                out[i] = result;
+                            }
+                        }
+                    }
+                };
+
+                template <typename T>
+                void laplace_2d_impl(int device, const T * input, T * output,
+                                     Index_t nx, Index_t ny, Index_t stride_x,
+                                     Index_t stride_y, const T * w,
+                                     bool increment) {
+                    const T wx{w[0]}, wy{w[1]};
+                    const Laplace2<T> body{
+                        input,    output, stride_x,
+                        stride_y, wx,     wy,
+                        static_cast<T>(-2) * (wx + wy), increment};
+                    run_on(device, [&](const auto & execution) {
+                        for_lines(execution, "muGrid::laplace_2d", ny - 2, 1,
+                                  nx - 1, body);
+                    });
+                }
+
+                template <typename T>
+                void laplace_3d_impl(int device, const T * input, T * output,
+                                     Index_t nx, Index_t ny, Index_t nz,
+                                     Index_t stride_x, Index_t stride_y,
+                                     Index_t stride_z, const T * w,
+                                     bool increment) {
+                    const T wx{w[0]}, wy{w[1]}, wz{w[2]};
+                    const Laplace3<T> body{
+                        input,    output,   ny - 2, stride_x,
+                        stride_y, stride_z, wx,     wy,
+                        wz,       static_cast<T>(-2) * (wx + wy + wz),
+                        increment};
+                    run_on(device, [&](const auto & execution) {
+                        for_lines(execution, "muGrid::laplace_3d",
+                                  (ny - 2) * (nz - 2), 1, nx - 1, body);
+                    });
+                }
+
+                /* -------------------------------------------------------- */
+                //! The coarse line of a transfer kernel: cy, cz and dof
+                struct CoarseLine {
+                    Index_t ncy, ncz;
+                    KOKKOS_INLINE_FUNCTION void
+                    split(const Index_t line, Index_t & cy, Index_t & cz,
+                          Index_t & dof) const {
+                        cy = line % ncy;
+                        const Index_t rest{line / ncy};
+                        cz = rest % ncz;
+                        dof = rest / ncz;
+                    }
+                };
+
+                /**
+                 * Writes the 2^Dim fine nodes 2c + o of each coarse cell:
+                 * f(2c + o) = 2^-|o| sum_{s <= o} u(c + s)
+                 */
+                template <typename T>
+                struct Prolong {
+                    const T * coarse;
+                    T * fine;
+                    CoarseLine lines;
+                    Index_t csx, csy, csz, csd, fsx, fsy, fsz, fsd;
+                    bool three_d;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x0,
+                               const Index_t x1) const {
+                        Index_t cy{}, cz{}, dof{};
+                        lines.split(line, cy, cz, dof);
+                        const T * KOKKOS_RESTRICT c{coarse + dof * csd +
+                                                    cy * csy + cz * csz};
+                        T * KOKKOS_RESTRICT f{fine + dof * fsd +
+                                              2 * (cy * fsy + cz * fsz)};
+                        const T half{static_cast<T>(0.5)};
+                        const T quarter{static_cast<T>(0.25)};
+                        const T eighth{static_cast<T>(0.125)};
+                        for (Index_t cx{x0}; cx < x1; ++cx) {
+                            const Index_t ci{cx * csx};
+                            const Index_t fi{2 * cx * fsx};
+                            const T c000{c[ci]};
+                            const T c100{c[ci + csx]};
+                            const T c010{c[ci + csy]};
+                            const T c110{c[ci + csx + csy]};
+                            f[fi] = c000;
+                            f[fi + fsx] = half * (c000 + c100);
+                            f[fi + fsy] = half * (c000 + c010);
+                            f[fi + fsx + fsy] =
+                                quarter * (c000 + c100 + c010 + c110);
+                            if (three_d) {
+                                const T c001{c[ci + csz]};
+                                const T c101{c[ci + csx + csz]};
+                                const T c011{c[ci + csy + csz]};
+                                const T c111{c[ci + csx + csy + csz]};
+                                f[fi + fsz] = half * (c000 + c001);
+                                f[fi + fsx + fsz] =
+                                    quarter * (c000 + c100 + c001 + c101);
+                                f[fi + fsy + fsz] =
+                                    quarter * (c000 + c010 + c001 + c011);
+                                f[fi + fsx + fsy + fsz] =
+                                    eighth * (c000 + c100 + c010 + c001 +
+                                              c110 + c101 + c011 + c111);
+                            }
+                        }
+                    }
+                };
+
+                //! The [1/2, 1, 1/2]^Dim weighted sum of the 3^Dim fine
+                //! nodes around 2c
+                template <typename T>
+                struct Restrict {
+                    const T * fine;
+                    T * coarse;
+                    CoarseLine lines;
+                    Index_t fsx, fsy, fsz, fsd, csx, csy, csz, csd;
+                    bool three_d;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x0,
+                               const Index_t x1) const {
+                        Index_t cy{}, cz{}, dof{};
+                        lines.split(line, cy, cz, dof);
+                        const T * KOKKOS_RESTRICT f{fine + dof * fsd +
+                                                    2 * (cy * fsy + cz * fsz)};
+                        T * KOKKOS_RESTRICT c{coarse + dof * csd + cy * csy +
+                                              cz * csz};
+                        const T half{static_cast<T>(0.5)};
+                        const int z_reach{three_d ? 1 : 0};
+                        for (Index_t cx{x0}; cx < x1; ++cx) {
+                            const Index_t fi{2 * cx * fsx};
+                            T acc{0};
+                            for (int oz{-z_reach}; oz <= z_reach; ++oz) {
+                                const T wz{oz == 0 ? static_cast<T>(1)
+                                                   : half};
+                                for (int oy{-1}; oy <= 1; ++oy) {
+                                    const T wyz{
+                                        (oy == 0 ? static_cast<T>(1) : half) *
+                                        wz};
+                                    const Index_t row{fi + oy * fsy +
+                                                      oz * fsz};
+                                    // Each entry by its own weight: the
+                                    // sum of a row can overflow where the
+                                    // result does not
+                                    const T side{half * wyz};
+                                    acc += side * f[row - fsx] +
+                                           wyz * f[row] +
+                                           side * f[row + fsx];
+                                }
+                            }
+                            c[cx * csx] = acc;
+                        }
+                    }
+                };
+
+                template <typename T>
+                void prolong_impl(int device, const T * coarse, T * fine,
+                                  Index_t ncx, Index_t ncy, Index_t ncz,
+                                  Index_t nb_dof, Index_t csx, Index_t csy,
+                                  Index_t csz, Index_t csd, Index_t fsx,
+                                  Index_t fsy, Index_t fsz, Index_t fsd,
+                                  bool three_d) {
+                    const Prolong<T> body{coarse, fine, CoarseLine{ncy, ncz},
+                                          csx,    csy,  csz,
+                                          csd,    fsx,  fsy,
+                                          fsz,    fsd,  three_d};
+                    run_on(device, [&](const auto & execution) {
+                        for_lines(execution, "muGrid::prolong",
+                                  ncy * ncz * nb_dof, 0, ncx, body);
+                    });
+                }
+
+                template <typename T>
+                void restrict_impl(int device, const T * fine, T * coarse,
+                                   Index_t ncx, Index_t ncy, Index_t ncz,
+                                   Index_t nb_dof, Index_t fsx, Index_t fsy,
+                                   Index_t fsz, Index_t fsd, Index_t csx,
+                                   Index_t csy, Index_t csz, Index_t csd,
+                                   bool three_d) {
+                    const Restrict<T> body{fine, coarse, CoarseLine{ncy, ncz},
+                                           fsx,  fsy,    fsz,
+                                           fsd,  csx,    csy,
+                                           csz,  csd,    three_d};
+                    run_on(device, [&](const auto & execution) {
+                        for_lines(execution, "muGrid::restrict",
+                                  ncy * ncz * nb_dof, 0, ncx, body);
+                    });
+                }
+
+                /* -------------------------------------------------------- */
+                //! Most stored offsets of a variable stencil: (3^3 - 1) / 2
+                constexpr Index_t MAX_HALF{13};
+
+                template <typename T, Index_t NC>
+                struct VariableStencil {
+                    const T * stencil;
+                    const T * x;
+                    T * y;
+                    Index_t nb_half, n1;
+                    Index_t node_stride[3], stencil_stride[3];
+                    Index_t nd, sd;
+                    Index_t node_offset[MAX_HALF], stencil_offset[MAX_HALF];
+                    T alpha;
+                    bool increment;
+                    //! line: k1 + n1 * k2
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x0,
+                               const Index_t x1) const {
+                        constexpr Index_t NN{NC * NC};
+                        const Index_t k1{line % n1};
+                        const Index_t k2{line / n1};
+                        const Index_t centre{nb_half * NN};
+                        for (Index_t k0{x0}; k0 < x1; ++k0) {
+                            const Index_t n{k0 * node_stride[0] +
+                                            k1 * node_stride[1] +
+                                            k2 * node_stride[2]};
+                            const Index_t e{k0 * stencil_stride[0] +
+                                            k1 * stencil_stride[1] +
+                                            k2 * stencil_stride[2]};
+                            T acc[NC];
+                            for (Index_t i{0}; i < NC; ++i) {
+                                acc[i] = T{0};
+                            }
+                            Index_t t{centre};
+                            for (Index_t i{0}; i < NC; ++i) {
+                                for (Index_t j{i}; j < NC; ++j, ++t) {
+                                    const T c{stencil[e + t * sd]};
+                                    acc[i] += c * x[n + j * nd];
+                                    if (j != i) {
+                                        acc[j] += c * x[n + i * nd];
+                                    }
+                                }
+                            }
+                            for (Index_t k{0}; k < nb_half; ++k) {
+                                const T * a_plus{stencil + e + k * NN * sd};
+                                const T * a_minus{stencil + e -
+                                                  stencil_offset[k] +
+                                                  k * NN * sd};
+                                const T * x_plus{x + n + node_offset[k]};
+                                const T * x_minus{x + n - node_offset[k]};
+                                for (Index_t i{0}; i < NC; ++i) {
+                                    for (Index_t j{0}; j < NC; ++j) {
+                                        acc[i] += a_plus[(i * NC + j) * sd] *
+                                                      x_plus[j * nd] +
+                                                  a_minus[(j * NC + i) * sd] *
+                                                      x_minus[j * nd];
+                                    }
+                                }
+                            }
+                            for (Index_t i{0}; i < NC; ++i) {
+                                T & out{y[n + i * nd]};
+                                out = increment ? out + alpha * acc[i]
+                                                : alpha * acc[i];
+                            }
+                        }
+                    }
+                };
+
+                template <typename T, Index_t NC>
+                void variable_stencil_nc(
+                    int device, const T * stencil, const T * x, T * y,
+                    Index_t nb_half, const Index_t * nb_interior,
+                    const Index_t * node_stride, Index_t node_stride_dof,
+                    const Index_t * stencil_stride,
+                    Index_t stencil_stride_dof, const Index_t * node_offset,
+                    const Index_t * stencil_offset, T alpha,
+                    bool increment) {
+                    if (nb_half > MAX_HALF) {
+                        throw RuntimeError(
+                            "variable stencil: too many stored offsets");
+                    }
+                    VariableStencil<T, NC> body{};
+                    body.stencil = stencil;
+                    body.x = x;
+                    body.y = y;
+                    body.nb_half = nb_half;
+                    body.n1 = nb_interior[1];
+                    for (int a{0}; a < 3; ++a) {
+                        body.node_stride[a] = node_stride[a];
+                        body.stencil_stride[a] = stencil_stride[a];
+                    }
+                    body.nd = node_stride_dof;
+                    body.sd = stencil_stride_dof;
+                    for (Index_t k{0}; k < nb_half; ++k) {
+                        body.node_offset[k] = node_offset[k];
+                        body.stencil_offset[k] = stencil_offset[k];
+                    }
+                    body.alpha = alpha;
+                    body.increment = increment;
+                    run_on(device, [&](const auto & execution) {
+                        for_lines(execution, "muGrid::variable_stencil",
+                                  nb_interior[1] * nb_interior[2], 0,
+                                  nb_interior[0], body);
+                    });
+                }
+
+                template <typename T>
+                void variable_stencil_impl(
+                    int device, const T * stencil, const T * x, T * y,
+                    Index_t nb_components, Index_t nb_half,
+                    const Index_t * nb_interior, const Index_t * node_stride,
+                    Index_t node_stride_dof, const Index_t * stencil_stride,
+                    Index_t stencil_stride_dof, const Index_t * node_offset,
+                    const Index_t * stencil_offset, T alpha,
+                    bool increment) {
+                    switch (nb_components) {
+                    case 1:
+                        variable_stencil_nc<T, 1>(
+                            device, stencil, x, y, nb_half, nb_interior,
+                            node_stride, node_stride_dof, stencil_stride,
+                            stencil_stride_dof, node_offset, stencil_offset,
+                            alpha, increment);
+                        break;
+                    case 2:
+                        variable_stencil_nc<T, 2>(
+                            device, stencil, x, y, nb_half, nb_interior,
+                            node_stride, node_stride_dof, stencil_stride,
+                            stencil_stride_dof, node_offset, stencil_offset,
+                            alpha, increment);
+                        break;
+                    case 3:
+                        variable_stencil_nc<T, 3>(
+                            device, stencil, x, y, nb_half, nb_interior,
+                            node_stride, node_stride_dof, stencil_stride,
+                            stencil_stride_dof, node_offset, stencil_offset,
+                            alpha, increment);
+                        break;
+                    default:
+                        throw RuntimeError{"VariableStencilOperator: "
+                                           "nb_components must be 1, 2 or 3"};
+                    }
+                }
+
+                /* -------------------------------------------------------- */
+                //! The sparse operator of the generic stencil, pixel by
+                //! pixel; `transpose` swaps what is read and written
+                template <typename T>
+                struct Convolution {
+                    const T * from;
+                    T * to;
+                    T alpha;
+                    Index_t ny;
+                    Index_t from_base, to_base;
+                    Index_t from_stride[3], to_stride[3];
+                    const Index_t * from_indices;
+                    const Index_t * to_indices;
+                    const Real * op_values;
+                    const Index_t * quad_pt_indices;
+                    const Real * weights;
+                    Index_t nnz;
+                    Index_t piece;  //!< entries of a line swept at a time
+                    //! line: y + ny * z
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x0,
+                               const Index_t x1) const {
+                        const Index_t y{line % ny};
+                        const Index_t z{line / ny};
+                        const Index_t from_line{from_base +
+                                                z * from_stride[2] +
+                                                y * from_stride[1]};
+                        const Index_t to_line{to_base + z * to_stride[2] +
+                                              y * to_stride[1]};
+                        // Pieces of a line that stay in cache, and all
+                        // coefficients on each: the loop over x is what the
+                        // compiler vectorises. A device has one x per call.
+                        for (Index_t xs{x0}; xs < x1; xs += piece) {
+                            const Index_t xe{x1 - xs < piece ? x1
+                                                             : xs + piece};
+                            for (Index_t i{0}; i < nnz; ++i) {
+                                const T w{weights != nullptr
+                                              ? static_cast<T>(
+                                                    weights[quad_pt_indices[i]])
+                                              : T{1}};
+                                const T scaled{alpha * w *
+                                               static_cast<T>(op_values[i])};
+                                const T * KOKKOS_RESTRICT in{
+                                    from + from_line + from_indices[i]};
+                                T * KOKKOS_RESTRICT out{to + to_line +
+                                                        to_indices[i]};
+                                for (Index_t x{xs}; x < xe; ++x) {
+                                    out[x * to_stride[0]] +=
+                                        scaled * in[x * from_stride[0]];
+                                }
+                            }
+                        }
+                    }
+                };
+
+                template <typename T>
+                void convolution_impl(
+                    int device, const T * from, T * to, T alpha, Index_t nx,
+                    Index_t ny, Index_t nz, Index_t from_base,
+                    Index_t to_base, const Index_t * from_stride,
+                    const Index_t * to_stride, const Index_t * from_indices,
+                    const Index_t * to_indices, const Real * op_values,
+                    const Index_t * quad_pt_indices, const Real * weights,
+                    Index_t nnz) {
+                    Convolution<T> body{};
+                    body.from = from;
+                    body.to = to;
+                    body.alpha = alpha;
+                    body.ny = ny;
+                    body.from_base = from_base;
+                    body.to_base = to_base;
+                    for (int a{0}; a < 3; ++a) {
+                        body.from_stride[a] = from_stride[a];
+                        body.to_stride[a] = to_stride[a];
+                    }
+                    body.from_indices = from_indices;
+                    body.to_indices = to_indices;
+                    body.op_values = op_values;
+                    body.quad_pt_indices = quad_pt_indices;
+                    body.weights = weights;
+                    body.nnz = nnz;
+                    GridTraversalParams line{};
+                    line.nx = nx;
+                    line.nodal_stride_x = from_stride[0];
+                    line.quad_stride_x = to_stride[0];
+                    body.piece = cpu::row_block_size(
+                        line, static_cast<Index_t>(sizeof(T)));
+                    run_on(device, [&](const auto & execution) {
+                        for_lines(execution, "muGrid::convolution", ny * nz,
+                                  0, nx, body);
+                    });
+                }
+
+                /* -------------------------------------------------------- */
+                template <typename T, class Element>
+                struct NodalMoments {
+                    using Q = MomentQuadrature<Element>;
+                    const T * rho;
+                    T * moments;
+                    T * moment_gradients;
+                    Index_t ny;
+                    Index_t rs[3], ms[3];
+                    Index_t mom_stride_c;
+                    T cell_volume;
+                    // The quadrature in the precision of the kernel, held
+                    // by the kernel: the tables of the element are host
+                    // data that a device cannot read
+                    T N[Q::NbQuad][Q::NbNodes];
+                    T W[Q::NbQuad];
+                    //! Offset of corner n of a cell from its first corner
+                    KOKKOS_INLINE_FUNCTION Index_t
+                    shift(const Index_t n) const {
+                        constexpr Index_t D{Q::SpatialDim};
+                        Index_t s{fem_node_offset(n, D - 1) * rs[0] +
+                                  fem_node_offset(n, D - 2) * rs[1]};
+                        if (D == 3) {
+                            s += fem_node_offset(n, 0) * rs[2];
+                        }
+                        return s;
+                    }
+                    //! line: iy + ny * iz
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x0,
+                               const Index_t x1) const {
+                        const Index_t iy{line % ny};
+                        const Index_t iz{line / ny};
+                        for (Index_t ix{x0}; ix < x1; ++ix) {
+                            const Index_t r0{ix * rs[0] + iy * rs[1] +
+                                             iz * rs[2]};
+                            T value[NB_NODAL_MOMENTS]{};
+                            T grad[NB_NODAL_MOMENTS]{};
+                            // the cells around the node: it is their
+                            // corner c
+                            for (Index_t c{0}; c < Q::NbNodes; ++c) {
+                                const Index_t e0{r0 - shift(c)};
+                                for (Index_t q{0}; q < Q::NbQuad; ++q) {
+                                    T rho_q{};
+                                    for (Index_t n{0}; n < Q::NbNodes; ++n) {
+                                        rho_q +=
+                                            N[q][n] * rho[e0 + shift(n)];
+                                    }
+                                    const T w{W[q]};
+                                    if (c == 0) {
+                                        T pv{rho_q * rho_q};
+                                        for (Index_t j{0};
+                                             j < NB_NODAL_MOMENTS; ++j) {
+                                            value[j] += w * pv;
+                                            pv *= rho_q;
+                                        }
+                                    }
+                                    const T wN{w * N[q][c]};
+                                    T p{rho_q};
+                                    for (Index_t j{0}; j < NB_NODAL_MOMENTS;
+                                         ++j) {
+                                        grad[j] +=
+                                            wN *
+                                            static_cast<T>(
+                                                j + FIRST_NODAL_MOMENT) *
+                                            p;
+                                        p *= rho_q;
+                                    }
+                                }
+                            }
+                            const Index_t m0{ix * ms[0] + iy * ms[1] +
+                                             iz * ms[2]};
+                            for (Index_t j{0}; j < NB_NODAL_MOMENTS; ++j) {
+                                moments[m0 + j * mom_stride_c] =
+                                    value[j] * cell_volume;
+                                moment_gradients[m0 + j * mom_stride_c] =
+                                    grad[j] * cell_volume;
+                            }
+                        }
+                    }
+                };
+
+                template <typename T, class Element>
+                void nodal_moments_impl(
+                    int device, const T * rho, T * moments,
+                    T * moment_gradients, Index_t nx, Index_t ny, Index_t nz,
+                    Index_t rho_stride_x, Index_t rho_stride_y,
+                    Index_t rho_stride_z, Index_t mom_stride_x,
+                    Index_t mom_stride_y, Index_t mom_stride_z,
+                    Index_t mom_stride_c, T cell_volume) {
+                    using Q = MomentQuadrature<Element>;
+                    NodalMoments<T, Element> body{
+                        rho,
+                        moments,
+                        moment_gradients,
+                        ny,
+                        {rho_stride_x, rho_stride_y, rho_stride_z},
+                        {mom_stride_x, mom_stride_y, mom_stride_z},
+                        mom_stride_c,
+                        cell_volume,
+                        {},
+                        {}};
+                    for (Index_t q{0}; q < Q::NbQuad; ++q) {
+                        body.W[q] = static_cast<T>(Q::weight(q));
+                        for (Index_t n{0}; n < Q::NbNodes; ++n) {
+                            body.N[q][n] = static_cast<T>(Q::shape(q, n));
+                        }
+                    }
+                    run_on(device, [&](const auto & execution) {
+                        for_lines(execution, "muGrid::nodal_moments", ny * nz,
+                                  0, nx, body);
+                    });
+                }
+
+                /* -------------------------------------------------------- */
+                // The B matrix of an element is known when compiling: its
+                // zeros are dropped from the sums, which unroll.
+
+                //! sum_n B[q][d][n] u[n]
+                template <typename T, class E, Index_t q, Index_t d,
+                          Index_t n = 0>
+                KOKKOS_FORCEINLINE_FUNCTION T bsum(const T * u) {
+                    if constexpr (n == E::NbNodes) {
+                        return T(0);
+                    } else {
+                        constexpr Real b = E::B[q][d][n];
+                        if constexpr (b != Real(0)) {
+                            return static_cast<T>(b) * u[n] +
+                                   bsum<T, E, q, d, n + 1>(u);
+                        } else {
+                            return bsum<T, E, q, d, n + 1>(u);
+                        }
+                    }
+                }
+
+                template <typename T, class E, Index_t k = 0>
+                KOKKOS_FORCEINLINE_FUNCTION void
+                grad_store(const T * u, T * grad, Index_t base, Index_t gsq,
+                           Index_t gsd, const T * inv_h, bool increment) {
+                    constexpr Index_t Dim = E::SpatialDim;
+                    if constexpr (k == E::NbQuad * Dim) {
+                        return;
+                    } else {
+                        constexpr Index_t q = k / Dim;
+                        constexpr Index_t d = k % Dim;
+                        const T v{bsum<T, E, q, d>(u) * inv_h[d]};
+                        const Index_t idx{base + q * gsq + d * gsd};
+                        if (increment) {
+                            grad[idx] += v;
+                        } else {
+                            grad[idx] = v;
+                        }
+                        grad_store<T, E, k + 1>(u, grad, base, gsq, gsd,
+                                                inv_h, increment);
+                    }
+                }
+
+                //! What the quadrature points of one cell give its corner m
+                template <typename T, class E, Index_t m, Index_t k = 0>
+                KOKKOS_FORCEINLINE_FUNCTION T
+                div_node(const T * g, Index_t base, Index_t gsq, Index_t gsd,
+                         const T (&coeff)[E::NbQuad][E::SpatialDim]) {
+                    constexpr Index_t Dim = E::SpatialDim;
+                    if constexpr (k == E::NbQuad * Dim) {
+                        return T(0);
+                    } else {
+                        constexpr Index_t q = k / Dim;
+                        constexpr Index_t d = k % Dim;
+                        constexpr Real b = E::B[q][d][m];
+                        const T rest{div_node<T, E, m, k + 1>(g, base, gsq,
+                                                              gsd, coeff)};
+                        if constexpr (b != Real(0)) {
+                            return coeff[q][d] * static_cast<T>(b) *
+                                       g[base + q * gsq + d * gsd] +
+                                   rest;
+                        } else {
+                            return rest;
+                        }
+                    }
+                }
+
+                //! The cells around a node, of which it is corner `po`
+                template <typename T, class E, Index_t po = 0>
+                KOKKOS_FORCEINLINE_FUNCTION T
+                div_gather(const T * g, const Index_t * c,
+                           const Index_t * gstride, Index_t gsq, Index_t gsd,
+                           const T (&coeff)[E::NbQuad][E::SpatialDim]) {
+                    constexpr Index_t Dim = E::SpatialDim;
+                    if constexpr (po == (Index_t(1) << Dim)) {
+                        return T(0);
+                    } else {
+                        Index_t base{0};
+                        for (Index_t d{0}; d < Dim; ++d) {
+                            base += (c[d] - kernel_node_offset<Dim>(po, d)) *
+                                    gstride[d];
+                        }
+                        return div_node<T, E, po>(g, base, gsq, gsd, coeff) +
+                               div_gather<T, E, po + 1>(g, c, gstride, gsq,
+                                                        gsd, coeff);
+                    }
+                }
+
+                //! Splits a line into the indices of all axes but the last
+                template <Index_t Dim>
+                KOKKOS_INLINE_FUNCTION void
+                split_line(const Index_t line, const Index_t * extent,
+                           Index_t * c) {
+                    Index_t rest{line};
+                    for (Index_t d{Dim - 2}; d >= 0; --d) {
+                        c[d] = rest % extent[d];
+                        rest /= extent[d];
+                    }
+                }
+
+                template <typename T, class E>
+                struct FemGradient {
+                    const T * nodal;
+                    T * grad;
+                    Index_t extent[E::SpatialDim];  //!< cells per axis
+                    Index_t nstride[E::SpatialDim];
+                    Index_t gstride[E::SpatialDim];
+                    Index_t gsq, gsd;
+                    T inv_h[E::SpatialDim];
+                    bool increment;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x0,
+                               const Index_t x1) const {
+                        constexpr Index_t Dim = E::SpatialDim;
+                        Index_t c[Dim];
+                        split_line<Dim>(line, extent, c);
+                        Index_t nbase{0}, gbase{0};
+                        for (Index_t d{0}; d < Dim - 1; ++d) {
+                            nbase += c[d] * nstride[d];
+                            gbase += c[d] * gstride[d];
+                        }
+                        Index_t node[E::NbNodes];
+                        for (Index_t n{0}; n < E::NbNodes; ++n) {
+                            node[n] = 0;
+                            for (Index_t d{0}; d < Dim; ++d) {
+                                node[n] += ((n >> d) & 1) * nstride[d];
+                            }
+                        }
+                        for (Index_t x{x0}; x < x1; ++x) {
+                            T u[E::NbNodes];
+                            for (Index_t n{0}; n < E::NbNodes; ++n) {
+                                u[n] = nodal[nbase + x * nstride[Dim - 1] +
+                                             node[n]];
+                            }
+                            grad_store<T, E>(u, grad,
+                                             gbase + x * gstride[Dim - 1],
+                                             gsq, gsd, inv_h, increment);
+                        }
+                    }
+                };
+
+                template <typename T, class E>
+                struct FemDivergence {
+                    const T * g;
+                    T * nodal;
+                    Index_t lo[E::SpatialDim];
+                    Index_t extent[E::SpatialDim];  //!< owned nodes
+                    Index_t nstride[E::SpatialDim];
+                    Index_t gstride[E::SpatialDim];
+                    Index_t gsq, gsd;
+                    T coeff[E::NbQuad][E::SpatialDim];
+                    bool increment;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x0,
+                               const Index_t x1) const {
+                        constexpr Index_t Dim = E::SpatialDim;
+                        Index_t c[Dim];
+                        split_line<Dim>(line, extent, c);
+                        Index_t base{0};
+                        for (Index_t d{0}; d < Dim - 1; ++d) {
+                            c[d] += lo[d];
+                            base += c[d] * nstride[d];
+                        }
+                        for (Index_t x{x0}; x < x1; ++x) {
+                            c[Dim - 1] = x + lo[Dim - 1];
+                            const T contrib{div_gather<T, E>(
+                                g, c, gstride, gsq, gsd, coeff)};
+                            const Index_t idx{base +
+                                              c[Dim - 1] * nstride[Dim - 1]};
+                            if (increment) {
+                                nodal[idx] += contrib;
+                            } else {
+                                nodal[idx] = contrib;
+                            }
+                        }
+                    }
+                };
+
+                template <class E, typename T>
+                void fem_gradient_impl(
+                    int device, const T * nodal, T * grad, const Index_t * nb,
+                    const Index_t * nstride, const Index_t * gstride,
+                    Index_t gsq, Index_t gsd, const T * h, T alpha,
+                    bool increment) {
+                    constexpr Index_t Dim = E::SpatialDim;
+                    FemGradient<T, E> body{};
+                    body.nodal = nodal;
+                    body.grad = grad;
+                    Index_t nb_lines{1};
+                    for (Index_t d{0}; d < Dim; ++d) {
+                        // a cell needs the node after it
+                        body.extent[d] = nb[d] - 1;
+                        body.nstride[d] = nstride[d];
+                        body.gstride[d] = gstride[d];
+                        body.inv_h[d] = alpha / h[d];
+                        if (body.extent[d] <= 0) {
+                            return;
+                        }
+                        if (d < Dim - 1) {
+                            nb_lines *= body.extent[d];
+                        }
+                    }
+                    body.gsq = gsq;
+                    body.gsd = gsd;
+                    body.increment = increment;
+                    run_on(device, [&](const auto & execution) {
+                        for_lines(execution, "muGrid::fem_gradient", nb_lines,
+                                  0, body.extent[Dim - 1], body);
+                    });
+                }
+
+                template <class E, typename T>
+                void fem_divergence_impl(
+                    int device, const T * grad, T * nodal, const Index_t * lo,
+                    const Index_t * nb, const Index_t * nstride,
+                    const Index_t * gstride, Index_t gsq, Index_t gsd,
+                    const T * h, const T * quad_weights, T alpha,
+                    bool increment) {
+                    constexpr Index_t Dim = E::SpatialDim;
+                    FemDivergence<T, E> body{};
+                    body.g = grad;
+                    body.nodal = nodal;
+                    Index_t nb_lines{1};
+                    for (Index_t d{0}; d < Dim; ++d) {
+                        body.lo[d] = lo[d];
+                        body.extent[d] = nb[d];
+                        body.nstride[d] = nstride[d];
+                        body.gstride[d] = gstride[d];
+                        if (nb[d] == 0) {
+                            return;  // empty subdomain
+                        }
+                        if (d < Dim - 1) {
+                            nb_lines *= nb[d];
+                        }
+                    }
+                    body.gsq = gsq;
+                    body.gsd = gsd;
+                    for (Index_t q{0}; q < E::NbQuad; ++q) {
+                        for (Index_t d{0}; d < Dim; ++d) {
+                            body.coeff[q][d] = alpha * quad_weights[q] / h[d];
+                        }
+                    }
+                    body.increment = increment;
+                    run_on(device, [&](const auto & execution) {
+                        for_lines(execution, "muGrid::fem_divergence",
+                                  nb_lines, 0, body.extent[Dim - 1], body);
+                    });
+                }
+
+                /* -------------------------------------------------------- */
+                /**
+                 * The fused isotropic stiffness. A node gathers from the
+                 * 2^Dim elements around it, of which it is corner `corner`
+                 * (x the lowest bit), the rows of K_e u_e that are its
+                 * own. `Piece` nodes of a line are worked on at a time,
+                 * coefficient by coefficient, so the loops over x are what
+                 * the compiler vectorises; 1 on a device.
+                 */
+                template <typename T, int Dim, int Piece>
+                struct Stiffness {
+                    static constexpr int NB_NODES{1 << Dim};
+                    static constexpr int NB_ELEM_DOFS{NB_NODES * Dim};
+                    const T * u;
+                    const T * lambda;
+                    const T * mu;
+                    T * force;
+                    Index_t ny;
+                    Index_t us[3], ms[3], fs[3];
+                    Index_t ud, fd;
+                    T alpha, lambda_uniform, mu_uniform;
+                    bool increment, uniform;
+                    T G[NB_ELEM_DOFS * NB_ELEM_DOFS];
+                    T V[NB_ELEM_DOFS * NB_ELEM_DOFS];
+
+                    //! Offset of corner `corner` of an element from its
+                    //! first one
+                    KOKKOS_INLINE_FUNCTION Index_t
+                    corner_offset(const int corner,
+                                  const Index_t * stride) const {
+                        Index_t offset{0};
+                        for (int a{0}; a < Dim; ++a) {
+                            offset += ((corner >> a) & 1) * stride[a];
+                        }
+                        return offset;
+                    }
+
+                    //! line: iy + ny * iz
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x0,
+                               const Index_t x1) const {
+                        const Index_t iy{line % ny};
+                        const Index_t iz{line / ny};
+                        const Index_t u_line{iy * us[1] +
+                                             (Dim == 3 ? iz * us[2] : 0)};
+                        const Index_t m_line{iy * ms[1] +
+                                             (Dim == 3 ? iz * ms[2] : 0)};
+                        const Index_t f_line{iy * fs[1] +
+                                             (Dim == 3 ? iz * fs[2] : 0)};
+                        for (Index_t xs{x0}; xs < x1; xs += Piece) {
+                            const int n{static_cast<int>(
+                                x1 - xs < Piece ? x1 - xs : Piece)};
+                            T f[Dim][Piece];
+                            for (int d{0}; d < Dim; ++d) {
+                                for (int i{0}; i < n; ++i) {
+                                    f[d][i] = T(0);
+                                }
+                            }
+                            for (int corner{0}; corner < NB_NODES; ++corner) {
+                                // the element of which the node is `corner`
+                                const T * KOKKOS_RESTRICT ue{
+                                    u + u_line + xs * us[0] -
+                                    corner_offset(corner, us)};
+                                const Index_t me{m_line + xs * ms[0] -
+                                                 corner_offset(corner, ms)};
+                                for (int d{0}; d < Dim; ++d) {
+                                    const int row{(corner * Dim + d) *
+                                                  NB_ELEM_DOFS};
+                                    T gu[Piece], vu[Piece];
+                                    for (int i{0}; i < n; ++i) {
+                                        gu[i] = T(0);
+                                        vu[i] = T(0);
+                                    }
+                                    for (int node{0}; node < NB_NODES;
+                                         ++node) {
+                                        const Index_t at{
+                                            corner_offset(node, us)};
+                                        for (int c{0}; c < Dim; ++c) {
+                                            const T g{G[row + node * Dim +
+                                                        c]};
+                                            const T v{V[row + node * Dim +
+                                                        c]};
+                                            if (g == T(0) && v == T(0)) {
+                                                continue;
+                                            }
+                                            const T * KOKKOS_RESTRICT uc{
+                                                ue + at + c * ud};
+                                            for (int i{0}; i < n; ++i) {
+                                                const T value{
+                                                    uc[i * us[0]]};
+                                                gu[i] += g * value;
+                                                vu[i] += v * value;
+                                            }
+                                        }
+                                    }
+                                    if (uniform) {
+                                        for (int i{0}; i < n; ++i) {
+                                            f[d][i] +=
+                                                T(2) * mu_uniform * gu[i] +
+                                                lambda_uniform * vu[i];
+                                        }
+                                    } else {
+                                        for (int i{0}; i < n; ++i) {
+                                            f[d][i] +=
+                                                T(2) * mu[me + i * ms[0]] *
+                                                    gu[i] +
+                                                lambda[me + i * ms[0]] *
+                                                    vu[i];
+                                        }
+                                    }
+                                }
+                            }
+                            for (int d{0}; d < Dim; ++d) {
+                                T * KOKKOS_RESTRICT out{
+                                    force + f_line + xs * fs[0] + d * fd};
+                                if (increment) {
+                                    for (int i{0}; i < n; ++i) {
+                                        out[i * fs[0]] += alpha * f[d][i];
+                                    }
+                                } else {
+                                    for (int i{0}; i < n; ++i) {
+                                        out[i * fs[0]] = alpha * f[d][i];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                };
+
+                template <typename T, int Dim, int Piece, typename Execution>
+                void stiffness_run(
+                    const Execution & execution, const T * displacement,
+                    const T * lambda, const T * mu, T * force,
+                    const Index_t * nb_nodes, const Index_t * disp_stride,
+                    Index_t disp_stride_d, const Index_t * mat_stride,
+                    const Index_t * force_stride, Index_t force_stride_d,
+                    const Real * G, const Real * V, T alpha, bool increment,
+                    bool uniform, T lambda_uniform, T mu_uniform) {
+                    Stiffness<T, Dim, Piece> body{};
+                    body.u = displacement;
+                    body.lambda = lambda;
+                    body.mu = mu;
+                    body.force = force;
+                    body.ny = nb_nodes[1];
+                    for (int a{0}; a < 3; ++a) {
+                        body.us[a] = a < Dim ? disp_stride[a] : 0;
+                        body.ms[a] = a < Dim && !uniform ? mat_stride[a] : 0;
+                        body.fs[a] = a < Dim ? force_stride[a] : 0;
+                    }
+                    body.ud = disp_stride_d;
+                    body.fd = force_stride_d;
+                    body.alpha = alpha;
+                    body.lambda_uniform = lambda_uniform;
+                    body.mu_uniform = mu_uniform;
+                    body.increment = increment;
+                    body.uniform = uniform;
+                    constexpr int NN{Stiffness<T, Dim, Piece>::NB_ELEM_DOFS *
+                                     Stiffness<T, Dim, Piece>::NB_ELEM_DOFS};
+                    for (int i{0}; i < NN; ++i) {
+                        body.G[i] = static_cast<T>(G[i]);
+                        body.V[i] = static_cast<T>(V[i]);
+                    }
+                    for_lines(execution, "muGrid::isotropic_stiffness",
+                              nb_nodes[1] * (Dim == 3 ? nb_nodes[2] : 1), 0,
+                              nb_nodes[0], body);
+                }
+
+                //! Nodes of a line the host works on at a time
+                constexpr int STIFFNESS_PIECE{128};
+
+                template <typename T>
+                void isotropic_stiffness_impl(
+                    int device, int dim, const T * displacement,
+                    const T * lambda, const T * mu, T * force,
+                    const Index_t * nb_nodes, const Index_t * disp_stride,
+                    Index_t disp_stride_d, const Index_t * mat_stride,
+                    const Index_t * force_stride, Index_t force_stride_d,
+                    const Real * G, const Real * V, T alpha, bool increment,
+                    bool uniform, T lambda_uniform, T mu_uniform) {
+                    if (dim != 2 && dim != 3) {
+                        throw RuntimeError(
+                            "isotropic stiffness: 2 or 3 dimensions");
+                    }
+                    run_on(device, [&](const auto & execution) {
+                        using Execution =
+                            std::remove_cv_t<std::remove_reference_t<
+                                decltype(execution)>>;
+                        constexpr bool on_host{Kokkos::SpaceAccessibility<
+                            Execution, Kokkos::HostSpace>::accessible};
+                        constexpr int PIECE{on_host ? STIFFNESS_PIECE : 1};
+                        if (dim == 2) {
+                            stiffness_run<T, 2, PIECE>(
+                                execution, displacement, lambda, mu, force,
+                                nb_nodes, disp_stride, disp_stride_d,
+                                mat_stride, force_stride, force_stride_d, G,
+                                V, alpha, increment, uniform, lambda_uniform,
+                                mu_uniform);
+                        } else {
+                            stiffness_run<T, 3, PIECE>(
+                                execution, displacement, lambda, mu, force,
+                                nb_nodes, disp_stride, disp_stride_d,
+                                mat_stride, force_stride, force_stride_d, G,
+                                V, alpha, increment, uniform, lambda_uniform,
+                                mu_uniform);
+                        }
+                    });
+                }
+
+#else  // MUGRID_WITH_KOKKOS
+
+                //! Throws: muGrid was built without Kokkos
+                template <typename... Args>
+                void laplace_2d_impl(Args &&...) { ensure_initialized(); }
+                template <typename... Args>
+                void laplace_3d_impl(Args &&...) { ensure_initialized(); }
+                template <typename... Args>
+                void prolong_impl(Args &&...) { ensure_initialized(); }
+                template <typename... Args>
+                void restrict_impl(Args &&...) { ensure_initialized(); }
+                template <typename T, typename... Args>
+                void variable_stencil_impl(int, const T *, Args &&...) {
+                    ensure_initialized();
+                }
+                template <typename T, typename... Args>
+                void convolution_impl(int, const T *, Args &&...) {
+                    ensure_initialized();
+                }
+                template <typename T, class Element, typename... Args>
+                void nodal_moments_impl(Args &&...) { ensure_initialized(); }
+                template <class E, typename T, typename... Args>
+                void fem_gradient_impl(Args &&...) { ensure_initialized(); }
+                template <class E, typename T, typename... Args>
+                void fem_divergence_impl(Args &&...) { ensure_initialized(); }
+                template <typename T, typename... Args>
+                void isotropic_stiffness_impl(int, int, const T *,
+                                              Args &&...) {
+                    ensure_initialized();
+                }
+
+#endif  // MUGRID_WITH_KOKKOS
+            }  // namespace
+
+#define MUGRID_KOKKOS_OPERATORS(T)                                             \
+    void laplace_2d(int device, const T * input, T * output, Index_t nx,       \
+                    Index_t ny, Index_t stride_x, Index_t stride_y,            \
+                    const T * w, bool increment) {                             \
+        laplace_2d_impl(device, input, output, nx, ny, stride_x, stride_y, w,  \
+                        increment);                                            \
+    }                                                                          \
+    void laplace_3d(int device, const T * input, T * output, Index_t nx,       \
+                    Index_t ny, Index_t nz, Index_t stride_x,                  \
+                    Index_t stride_y, Index_t stride_z, const T * w,           \
+                    bool increment) {                                          \
+        laplace_3d_impl(device, input, output, nx, ny, nz, stride_x,           \
+                        stride_y, stride_z, w, increment);                     \
+    }                                                                          \
+    void prolongation(int device, const T * coarse, T * fine, Index_t ncx,          \
+                 Index_t ncy, Index_t ncz, Index_t nb_dof, Index_t csx,        \
+                 Index_t csy, Index_t csz, Index_t csd, Index_t fsx,           \
+                 Index_t fsy, Index_t fsz, Index_t fsd, bool three_d) {        \
+        prolong_impl(device, coarse, fine, ncx, ncy, ncz, nb_dof, csx, csy,    \
+                     csz, csd, fsx, fsy, fsz, fsd, three_d);                   \
+    }                                                                          \
+    void restriction(int device, const T * fine, T * coarse, Index_t ncx,         \
+                  Index_t ncy, Index_t ncz, Index_t nb_dof, Index_t fsx,       \
+                  Index_t fsy, Index_t fsz, Index_t fsd, Index_t csx,          \
+                  Index_t csy, Index_t csz, Index_t csd, bool three_d) {       \
+        restrict_impl(device, fine, coarse, ncx, ncy, ncz, nb_dof, fsx, fsy,   \
+                      fsz, fsd, csx, csy, csz, csd, three_d);                  \
+    }
+            MUGRID_KOKKOS_OPERATORS(Real)
+            MUGRID_KOKKOS_OPERATORS(Real32)
+#undef MUGRID_KOKKOS_OPERATORS
+
+#define MUGRID_KOKKOS_OPERATORS(T)                                             \
+    void variable_stencil(int device, const T * stencil, const T * x, T * y,   \
+                          Index_t nb_components, Index_t nb_half,              \
+                          const Index_t * nb_interior,                         \
+                          const Index_t * node_stride,                         \
+                          Index_t node_stride_dof,                             \
+                          const Index_t * stencil_stride,                      \
+                          Index_t stencil_stride_dof,                          \
+                          const Index_t * node_offset,                         \
+                          const Index_t * stencil_offset, T alpha,             \
+                          bool increment) {                                    \
+        variable_stencil_impl<T>(device, stencil, x, y, nb_components,         \
+                                 nb_half, nb_interior, node_stride,            \
+                                 node_stride_dof, stencil_stride,              \
+                                 stencil_stride_dof, node_offset,              \
+                                 stencil_offset, alpha, increment);            \
+    }                                                                          \
+    void convolution(int device, const T * nodal_data, T * quad_data,          \
+                     T alpha, Index_t nx, Index_t ny, Index_t nz,              \
+                     Index_t nodal_base, Index_t quad_base,                    \
+                     const Index_t * nodal_stride,                             \
+                     const Index_t * quad_stride,                              \
+                     const Index_t * quad_indices,                             \
+                     const Index_t * nodal_indices, const Real * op_values,    \
+                     Index_t nnz) {                                            \
+        convolution_impl<T>(device, nodal_data, quad_data, alpha, nx, ny, nz,  \
+                            nodal_base, quad_base, nodal_stride, quad_stride,  \
+                            nodal_indices, quad_indices, op_values,            \
+                            static_cast<const Index_t *>(nullptr),             \
+                            static_cast<const Real *>(nullptr), nnz);          \
+    }                                                                          \
+    void convolution_transpose(                                                \
+        int device, const T * quad_data, T * nodal_data, T alpha, Index_t nx,  \
+        Index_t ny, Index_t nz, Index_t nodal_base, Index_t quad_base,         \
+        const Index_t * nodal_stride, const Index_t * quad_stride,             \
+        const Index_t * quad_indices, const Index_t * nodal_indices,           \
+        const Real * op_values, const Index_t * quad_pt_indices,               \
+        const Real * weights, Index_t nnz) {                                   \
+        convolution_impl<T>(device, quad_data, nodal_data, alpha, nx, ny, nz,  \
+                            quad_base, nodal_base, quad_stride, nodal_stride,  \
+                            quad_indices, nodal_indices, op_values,            \
+                            quad_pt_indices, weights, nnz);                    \
+    }
+            MUGRID_KOKKOS_OPERATORS(Real)
+            MUGRID_KOKKOS_OPERATORS(Real32)
+#undef MUGRID_KOKKOS_OPERATORS
+
+#define MUGRID_KOKKOS_OPERATORS(T)                                             \
+    void isotropic_stiffness(                                                  \
+        int device, int dim, const T * displacement, const T * lambda,         \
+        const T * mu, T * force, const Index_t * nb_nodes,                     \
+        const Index_t * disp_stride, Index_t disp_stride_d,                    \
+        const Index_t * mat_stride, const Index_t * force_stride,              \
+        Index_t force_stride_d, const Real * G, const Real * V, T alpha,       \
+        bool increment, bool uniform, T lambda_uniform, T mu_uniform) {        \
+        isotropic_stiffness_impl<T>(                                           \
+            device, dim, displacement, lambda, mu, force, nb_nodes,            \
+            disp_stride, disp_stride_d, mat_stride, force_stride,              \
+            force_stride_d, G, V, alpha, increment, uniform, lambda_uniform,   \
+            mu_uniform);                                                       \
+    }
+            MUGRID_KOKKOS_OPERATORS(Real)
+            MUGRID_KOKKOS_OPERATORS(Real32)
+#undef MUGRID_KOKKOS_OPERATORS
+
+            template <typename T, class Element>
+            void nodal_moments(int device, const T * rho, T * moments,
+                               T * moment_gradients, Index_t nx, Index_t ny,
+                               Index_t nz, Index_t rho_stride_x,
+                               Index_t rho_stride_y, Index_t rho_stride_z,
+                               Index_t mom_stride_x, Index_t mom_stride_y,
+                               Index_t mom_stride_z, Index_t mom_stride_c,
+                               T cell_volume) {
+                nodal_moments_impl<T, Element>(
+                    device, rho, moments, moment_gradients, nx, ny, nz,
+                    rho_stride_x, rho_stride_y, rho_stride_z, mom_stride_x,
+                    mom_stride_y, mom_stride_z, mom_stride_c, cell_volume);
+            }
+
+            template <class Element, typename T>
+            void fem_gradient(int device, const T * nodal, T * grad,
+                              const Index_t * nb, const Index_t * nstride,
+                              const Index_t * gstride, Index_t gsq,
+                              Index_t gsd, const T * h, T alpha,
+                              bool increment) {
+                fem_gradient_impl<Element, T>(device, nodal, grad, nb,
+                                              nstride, gstride, gsq, gsd, h,
+                                              alpha, increment);
+            }
+
+            template <class Element, typename T>
+            void fem_divergence(int device, const T * grad, T * nodal,
+                                const Index_t * lo, const Index_t * nb,
+                                const Index_t * nstride,
+                                const Index_t * gstride, Index_t gsq,
+                                Index_t gsd, const T * h,
+                                const T * quad_weights, T alpha,
+                                bool increment) {
+                fem_divergence_impl<Element, T>(
+                    device, grad, nodal, lo, nb, nstride, gstride, gsq, gsd,
+                    h, quad_weights, alpha, increment);
+            }
+
+#define MUGRID_KOKKOS_MOMENTS(T, E)                                            \
+    template void nodal_moments<T, E>(                                         \
+        int, const T *, T *, T *, Index_t, Index_t, Index_t, Index_t, Index_t, \
+        Index_t, Index_t, Index_t, Index_t, Index_t, T);
+            MUGRID_KOKKOS_MOMENTS(Real, Q1Quad2D)
+            MUGRID_KOKKOS_MOMENTS(Real, P1Tri2D)
+            MUGRID_KOKKOS_MOMENTS(Real32, Q1Quad2D)
+            MUGRID_KOKKOS_MOMENTS(Real32, P1Tri2D)
+            MUGRID_KOKKOS_MOMENTS(Real, Q1Hex3D)
+            MUGRID_KOKKOS_MOMENTS(Real, P1Tet3D)
+            MUGRID_KOKKOS_MOMENTS(Real32, Q1Hex3D)
+            MUGRID_KOKKOS_MOMENTS(Real32, P1Tet3D)
+#undef MUGRID_KOKKOS_MOMENTS
+
+#define MUGRID_KOKKOS_FEM(E, T)                                                \
+    template void fem_gradient<E, T>(                                          \
+        int, const T *, T *, const Index_t *, const Index_t *,                 \
+        const Index_t *, Index_t, Index_t, const T *, T, bool);                \
+    template void fem_divergence<KernelElement<E>, T>(                         \
+        int, const T *, T *, const Index_t *, const Index_t *,                 \
+        const Index_t *, const Index_t *, Index_t, Index_t, const T *,         \
+        const T *, T, bool);
+            MUGRID_KOKKOS_FEM(P1Tri2D, Real)
+            MUGRID_KOKKOS_FEM(P1Tet3D, Real)
+            MUGRID_KOKKOS_FEM(Q1Quad2D, Real)
+            MUGRID_KOKKOS_FEM(Q1Hex3D, Real)
+            MUGRID_KOKKOS_FEM(Q1Hex3DReduced, Real)
+            MUGRID_KOKKOS_FEM(P1Tri2D, Real32)
+            MUGRID_KOKKOS_FEM(P1Tet3D, Real32)
+            MUGRID_KOKKOS_FEM(Q1Quad2D, Real32)
+            MUGRID_KOKKOS_FEM(Q1Hex3D, Real32)
+            MUGRID_KOKKOS_FEM(Q1Hex3DReduced, Real32)
+#undef MUGRID_KOKKOS_FEM
+
+        }  // namespace raw
+    }  // namespace kokkos
+}  // namespace muGrid

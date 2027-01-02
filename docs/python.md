@@ -302,6 +302,19 @@ Results agree with the native kernels: the updates entry by entry, the sums to
 rounding. With the OpenMP backend these operations run on all threads
 (`OMP_NUM_THREADS`), which the native host kernels do not.
 
+The kernels of the operators are the second family: the Laplacian, the generic
+stencil (`GenericLinearOperator`), the variable stencil, the nodal moments,
+the grid transfer, the FEM gradient with its transpose and `apply` of the
+isotropic stiffness operator (fields or uniform constants, with increments
+and plane ranges), each written once for the host and the GPU. The operators use them after
+`muGrid.kokkos.set_kernels_enabled(True)`. The environment variable
+`MUGRID_KERNEL_BACKEND=kokkos` switches these and the linear algebra above.
+The native kernels are the default. Native only are the other kernels of the
+stiffness operator (macroscopic right-hand side, stress average, diagonal,
+sensitivity), the ghost exchange and the linear algebra outside a
+conjugate-gradients iteration. `muGrid.kokkos.nb_kernel_launches()`
+counts the operator kernels that went through Kokkos.
+
 In a build with `-DMUGRID_ENABLE_CUDA=ON` or `-DMUGRID_ENABLE_HIP=ON` Kokkos
 gets the matching device backend, and the two kernels also take fields of a
 device collection. Fields in one call live in one memory space.

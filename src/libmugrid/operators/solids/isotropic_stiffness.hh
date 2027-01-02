@@ -62,6 +62,7 @@
 #define SRC_LIBMUGRID_OPERATORS_SOLIDS_ISOTROPIC_STIFFNESS_HH_
 
 #include "core/types.hh"
+#include "kokkos/kokkos_operators.hh"
 #include "core/exception.hh"
 #include "field/field_typed.hh"
 #include "memory/memory_space.hh"
@@ -1028,6 +1029,96 @@ namespace muGrid {
                 }
             }
             return tbl;
+        }
+
+        /**
+         * apply and apply_uniform through the kernel of
+         * kokkos/kokkos_operators.hh, on the host or a device: the fields
+         * `lambda` and `mu`, or the constants when those are null.
+         */
+        template <typename T, typename MemorySpace>
+        void apply_kokkos(const TypedFieldBase<T, MemorySpace> & displacement,
+                          const TypedFieldBase<T, MemorySpace> * lambda,
+                          const TypedFieldBase<T, MemorySpace> * mu,
+                          T lambda_uniform, T mu_uniform, T alpha,
+                          TypedFieldBase<T, MemorySpace> & force,
+                          bool increment, Index_t plane_begin = 0,
+                          Index_t plane_end = -1) const {
+            const bool uniform{lambda == nullptr};
+            const auto * disp_fc{dynamic_cast<const GlobalFieldCollection *>(
+                &displacement.get_collection())};
+            if (disp_fc == nullptr) {
+                throw RuntimeError("IsotropicStiffnessOperator requires "
+                                   "GlobalFieldCollection");
+            }
+            const GlobalFieldCollection * mat_fc{nullptr};
+            if (uniform) {
+                internal::check_stiffness_field_shapes<Dim>(
+                    {&displacement, &force}, {});
+                const auto left{disp_fc->get_nb_ghosts_left()};
+                const auto right{disp_fc->get_nb_ghosts_right()};
+                for (Dim_t d{0}; d < Dim; ++d) {
+                    if (left[d] < 1 || right[d] < 1) {
+                        throw RuntimeError(
+                            "IsotropicStiffnessOperator requires at least 1 "
+                            "ghost cell on both sides of displacement/force "
+                            "fields");
+                    }
+                }
+            } else {
+                internal::check_stiffness_field_shapes<Dim>(
+                    {&displacement, &force}, {lambda, mu});
+                const auto info{internal::validate_stiffness_fields<Dim>(
+                    displacement.get_collection(),
+                    lambda->get_collection())};
+                mat_fc = info.mat_fc;
+            }
+            // One ghost on either side; in the frame of the kernel, whose
+            // x is the last, contiguous grid axis
+            const auto nb{internal::kernel_frame(
+                disp_fc->get_nb_subdomain_grid_pts_with_ghosts())};
+            const auto mat_nb{
+                uniform ? nb
+                        : internal::kernel_frame(
+                              mat_fc
+                                  ->get_nb_subdomain_grid_pts_with_ghosts())};
+            std::array<Index_t, Dim> nb_nodes{}, stride{}, mat_stride{};
+            Index_t span{1}, mat_span{1}, offset{0}, mat_offset{0};
+            for (Dim_t a{0}; a < Dim; ++a) {
+                nb_nodes[a] = nb[a] - 2;
+                stride[a] = span;
+                mat_stride[a] = mat_span;
+                offset += span;
+                mat_offset += mat_span;
+                span *= nb[a];
+                mat_span *= mat_nb[a];
+            }
+            const auto planes{internal::plane_range(nb_nodes[Dim - 1],
+                                                    plane_begin, plane_end)};
+            if (planes.second == 0) {
+                return;
+            }
+            nb_nodes[Dim - 1] = planes.second;
+            offset += planes.first * stride[Dim - 1];
+            mat_offset += planes.first * mat_stride[Dim - 1];
+            const auto pointer{[](auto & field) {
+                if constexpr (is_host_space_v<MemorySpace>) {
+                    return field.data();
+                } else {
+                    return field.view().data();
+                }
+            }};
+            const int device{is_host_space_v<MemorySpace>
+                                 ? -1
+                                 : displacement.get_device_id()};
+            kokkos::raw::isotropic_stiffness(
+                device, Dim, pointer(displacement) + offset,
+                uniform ? nullptr : pointer(*lambda) + mat_offset,
+                uniform ? nullptr : pointer(*mu) + mat_offset,
+                pointer(force) + offset, nb_nodes.data(), stride.data(), span,
+                mat_stride.data(), stride.data(), span, G_matrix.data(),
+                V_matrix.data(), alpha, increment, uniform, lambda_uniform,
+                mu_uniform);
         }
 
         //! Host apply with optional increment (dimension-specific; explicit

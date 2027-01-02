@@ -54,6 +54,7 @@
 #include "memory/memory_space.hh"
 #include "operators/linear.hh"
 #include "operators/fem_element.hh"
+#include "kokkos/kokkos_operators.hh"
 
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
 #include "memory/gpu_runtime.hh"
@@ -705,6 +706,17 @@ namespace muGrid {
                 h[d] = static_cast<T>(grid_spacing[d]);
             }
 
+            if (kokkos::kernels_enabled()) {
+                for (Index_t comp = 0; comp < nb_components; ++comp) {
+                    kokkos::raw::fem_gradient<Element, T>(
+                        -1, nodal + comp * strides.nodal_c,
+                        gradient + comp * strides.grad_c, nbg.data(),
+                        strides.nodal.data(), strides.grad.data(),
+                        strides.grad_q, strides.grad_d, h.data(), alpha,
+                        increment);
+                }
+                return;
+            }
             for (Index_t comp = 0; comp < nb_components; ++comp) {
                 fem_gradient_kernels::fem_gradient_host_generic<Element, T>(
                     nodal + comp * strides.nodal_c,
@@ -754,6 +766,17 @@ namespace muGrid {
                 h[d] = static_cast<T>(grid_spacing[d]);
             }
 
+            if (kokkos::kernels_enabled()) {
+                for (Index_t comp = 0; comp < nb_components; ++comp) {
+                    kokkos::raw::fem_divergence<KernelElement<Element>, T>(
+                        -1, gradient + comp * strides.grad_c,
+                        nodal + comp * strides.nodal_c, lo.data(), own.data(),
+                        strides.nodal.data(), strides.grad.data(),
+                        strides.grad_q, strides.grad_d, h.data(),
+                        quad_weights.data(), alpha, increment);
+                }
+                return;
+            }
             for (Index_t comp = 0; comp < nb_components; ++comp) {
                 fem_gradient_kernels::fem_divergence_host_generic<
                     KernelElement<Element>, T>(
@@ -799,6 +822,17 @@ namespace muGrid {
             const Index_t gsd = span * NB_QUAD;
             const Index_t nodal_stride_c = span * nb_input;
             const Index_t grad_stride_c = span * NB_QUAD * DIM;
+            if (kokkos::kernels_enabled()) {
+                for (Index_t comp = 0; comp < nb_components; ++comp) {
+                    kokkos::raw::fem_gradient<Element, T>(
+                        nodal_field.get_device_id(),
+                        nodal + comp * nodal_stride_c,
+                        gradient + comp * grad_stride_c, nbg.data(),
+                        nstride.data(), gstride.data(), gsq, gsd, h.data(),
+                        alpha, increment);
+                }
+                return;
+            }
             for (Index_t comp = 0; comp < nb_components; ++comp) {
                 fem_gradient_kernels::fem_gradient_gpu<Element, T>(
                     nodal + comp * nodal_stride_c,
@@ -859,6 +893,17 @@ namespace muGrid {
             const Index_t grad_stride_c = span * NB_QUAD * DIM;
             // The wrapper folds the quadrature weights into per-(quad, dim)
             // coefficients on the host, so no device staging is needed.
+            if (kokkos::kernels_enabled()) {
+                for (Index_t comp = 0; comp < nb_components; ++comp) {
+                    kokkos::raw::fem_divergence<KernelElement<Element>, T>(
+                        gradient_field.get_device_id(),
+                        gradient + comp * grad_stride_c,
+                        nodal + comp * nodal_stride_c, lo.data(), own.data(),
+                        nstride.data(), gstride.data(), gsq, gsd, h.data(),
+                        quad_weights.data(), alpha, increment);
+                }
+                return;
+            }
             for (Index_t comp = 0; comp < nb_components; ++comp) {
                 fem_gradient_kernels::fem_divergence_gpu<
                     KernelElement<Element>, T>(

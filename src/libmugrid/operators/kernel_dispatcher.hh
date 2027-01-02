@@ -38,7 +38,12 @@
 
 #include "memory/memory_space.hh"
 #include "memory/array.hh"
+#include "kokkos/kokkos_operators.hh"
 #include "convolution_kernels_cpu.hh"
+
+#if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+#include "memory/gpu_runtime.hh"
+#endif
 
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
 #include "convolution_kernels_gpu.hh"
@@ -56,6 +61,15 @@ namespace muGrid {
      *
      * @tparam MemorySpace The memory space where the data resides
      */
+    //! The device muGrid's device kernels run on now; -1 in a host build
+    inline int current_device() {
+#if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+        return gpu_get_device();
+#else
+        return -1;
+#endif
+    }
+
     template<typename MemorySpace>
     struct KernelDispatcher {
         /**
@@ -72,6 +86,23 @@ namespace muGrid {
             const GridTraversalParams& params,
             const SparseOperatorSoA<MemorySpace>& sparse_op) {
 
+            if (kokkos::kernels_enabled()) {
+                const Index_t nodal_stride[3]{params.nodal_stride_x,
+                                              params.nodal_stride_y,
+                                              params.nodal_stride_z};
+                const Index_t quad_stride[3]{params.quad_stride_x,
+                                             params.quad_stride_y,
+                                             params.quad_stride_z};
+                kokkos::raw::convolution(
+                    is_host_space_v<MemorySpace> ? -1 : current_device(), nodal_data, quad_data, alpha, params.nx, params.ny,
+                    params.nz,
+                    params.start_pixel_index * params.nodal_elems_per_pixel,
+                    params.start_pixel_index * params.quad_elems_per_pixel,
+                    nodal_stride, quad_stride, sparse_op.quad_indices.data(),
+                    sparse_op.nodal_indices.data(), sparse_op.values.data(),
+                    sparse_op.size);
+                return;
+            }
             if constexpr (is_host_space_v<MemorySpace>) {
                 cpu::apply_convolution_kernel<T>(
                     nodal_data, quad_data, alpha, params,
@@ -112,6 +143,24 @@ namespace muGrid {
             const SparseOperatorSoA<MemorySpace>& sparse_op,
             const Real* weights = nullptr) {
 
+            if (kokkos::kernels_enabled()) {
+                const Index_t nodal_stride[3]{params.nodal_stride_x,
+                                              params.nodal_stride_y,
+                                              params.nodal_stride_z};
+                const Index_t quad_stride[3]{params.quad_stride_x,
+                                             params.quad_stride_y,
+                                             params.quad_stride_z};
+                kokkos::raw::convolution_transpose(
+                    is_host_space_v<MemorySpace> ? -1 : current_device(), quad_data, nodal_data, alpha, params.nx, params.ny,
+                    params.nz,
+                    params.start_pixel_index * params.nodal_elems_per_pixel,
+                    params.start_pixel_index * params.quad_elems_per_pixel,
+                    nodal_stride, quad_stride, sparse_op.quad_indices.data(),
+                    sparse_op.nodal_indices.data(), sparse_op.values.data(),
+                    sparse_op.quad_pt_indices.data(), weights,
+                    sparse_op.size);
+                return;
+            }
             if constexpr (is_host_space_v<MemorySpace>) {
                 cpu::transpose_convolution_kernel<T>(
                     quad_data, nodal_data, alpha, params,

@@ -338,7 +338,9 @@ def test_kokkos_with_a_device_backend_needs_a_device():
         assert muGrid.linalg.vecdot(a, a) == 4 * 6 * 4
         print("HOST KERNELS WORK")
         """, env={"CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": "",
-                  "ROCR_VISIBLE_DEVICES": ""})
+                  "ROCR_VISIBLE_DEVICES": "",
+                  # muGrid's own kernels, whatever this run is asked to use
+                  "MUGRID_KERNEL_BACKEND": "", "MUGRID_LINALG_BACKEND": ""})
     assert out.returncode == 0, out.stderr
     assert "REFUSED" in out.stdout, out.stdout + out.stderr
     assert "HOST KERNELS WORK" in out.stdout, out.stdout + out.stderr

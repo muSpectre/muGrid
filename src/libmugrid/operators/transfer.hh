@@ -41,6 +41,7 @@
 #include "collection/field_collection_global.hh"
 #include "field/field_typed.hh"
 #include "memory/memory_space.hh"
+#include "kokkos/kokkos_operators.hh"
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
 #include "memory/gpu_runtime.hh"
 #endif
@@ -408,6 +409,18 @@ namespace muGrid {
             const auto & f = info[1];
             const T * coarse = coarse_field.data() + c.offset;
             T * fine = fine_field.data() + f.offset;
+            if (kokkos::kernels_enabled()) {
+                const bool three_d{Dim == 3};
+                kokkos::raw::prolongation(
+                    -1, coarse, fine, c.nb_interior[0], c.nb_interior[1],
+                    three_d ? c.nb_interior[Dim - 1] : 1, c.nb_dof,
+                    c.strides[0], c.strides[1],
+                    three_d ? c.strides[Dim - 1] : 0, c.stride_dof,
+                    f.strides[0], f.strides[1],
+                    three_d ? f.strides[Dim - 1] : 0, f.stride_dof,
+                    three_d);
+                return;
+            }
             if constexpr (Dim == 2) {
                 transfer_kernels::prolong_2d_host<T>(
                     coarse, fine, c.nb_interior[0], c.nb_interior[1], c.nb_dof,
@@ -430,6 +443,18 @@ namespace muGrid {
             const auto & f = info[1];
             const T * fine = fine_field.data() + f.offset;
             T * coarse = coarse_field.data() + c.offset;
+            if (kokkos::kernels_enabled()) {
+                const bool three_d{Dim == 3};
+                kokkos::raw::restriction(
+                    -1, fine, coarse, c.nb_interior[0], c.nb_interior[1],
+                    three_d ? c.nb_interior[Dim - 1] : 1, c.nb_dof,
+                    f.strides[0], f.strides[1],
+                    three_d ? f.strides[Dim - 1] : 0, f.stride_dof,
+                    c.strides[0], c.strides[1],
+                    three_d ? c.strides[Dim - 1] : 0, c.stride_dof,
+                    three_d);
+                return;
+            }
             if constexpr (Dim == 2) {
                 transfer_kernels::restrict_2d_host<T>(
                     fine, coarse, c.nb_interior[0], c.nb_interior[1], c.nb_dof,
@@ -454,6 +479,18 @@ namespace muGrid {
             const auto & c = info[0];
             const auto & f = info[1];
             const bool three_d{Dim == 3};
+            if (kokkos::kernels_enabled()) {
+                kokkos::raw::prolongation(
+                    coarse_field.get_device_id(),
+                    coarse_field.view().data() + c.offset,
+                    fine_field.view().data() + f.offset, c.nb_interior[0],
+                    c.nb_interior[1], three_d ? c.nb_interior[Dim - 1] : 1,
+                    c.nb_dof, c.strides[0], c.strides[1],
+                    three_d ? c.strides[Dim - 1] : 0, c.stride_dof,
+                    f.strides[0], f.strides[1],
+                    three_d ? f.strides[Dim - 1] : 0, f.stride_dof, three_d);
+                return;
+            }
             transfer_kernels::prolong_gpu<T>(
                 coarse_field.view().data() + c.offset,
                 fine_field.view().data() + f.offset, c.nb_interior[0],
@@ -473,6 +510,18 @@ namespace muGrid {
             const auto & c = info[0];
             const auto & f = info[1];
             const bool three_d{Dim == 3};
+            if (kokkos::kernels_enabled()) {
+                kokkos::raw::restriction(
+                    fine_field.get_device_id(),
+                    fine_field.view().data() + f.offset,
+                    coarse_field.view().data() + c.offset, c.nb_interior[0],
+                    c.nb_interior[1], three_d ? c.nb_interior[Dim - 1] : 1,
+                    c.nb_dof, f.strides[0], f.strides[1],
+                    three_d ? f.strides[Dim - 1] : 0, f.stride_dof,
+                    c.strides[0], c.strides[1],
+                    three_d ? c.strides[Dim - 1] : 0, c.stride_dof, three_d);
+                return;
+            }
             transfer_kernels::restrict_gpu<T>(
                 fine_field.view().data() + f.offset,
                 coarse_field.view().data() + c.offset, c.nb_interior[0],
