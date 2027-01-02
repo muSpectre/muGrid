@@ -45,6 +45,7 @@
 #include "operators/laplace.hh"
 #include "operators/solids/isotropic_stiffness.hh"
 
+#include <iterator>
 #include <sstream>
 
 namespace muGrid {
@@ -100,6 +101,21 @@ namespace muGrid {
     CHECK_THROWS_AS(full.push_back(1), std::length_error);
     CHECK_THROWS_AS(Shape_t(Shape_t::max_size + 1), std::length_error);
     CHECK_THROWS_AS(full.at(Shape_t::max_size), std::out_of_range);
+    CHECK_THROWS_AS(
+        shape.insert(shape.begin(), static_cast<std::size_t>(-1), Index_t{1}),
+        std::length_error);
+    CHECK_THROWS_AS(shape.insert(shape.begin(), full.begin(), full.end()),
+                    std::length_error);
+    CHECK_EQ(shape, Shape_t{3, 4, 5, 7, 8});
+
+    // a range that can be read once only, and a part of the shape itself
+    std::istringstream numbers{"7 8 9"};
+    Shape_t pair{1, 2};
+    pair.insert(pair.begin() + 1, std::istream_iterator<Index_t>{numbers},
+                std::istream_iterator<Index_t>{});
+    CHECK_EQ(pair, Shape_t{1, 7, 8, 9, 2});
+    pair.insert(pair.begin(), pair.begin() + 3, pair.end());
+    CHECK_EQ(pair, Shape_t{9, 2, 1, 7, 8, 9, 2});
   }
 
   TEST_CASE("buffers_are_planned_then_refused") {

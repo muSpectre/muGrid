@@ -189,7 +189,7 @@ namespace muGrid {
         Array(Array && other) noexcept
             : data_(other.data_), size_(other.size_),
               label_(std::move(other.label_)),
-              space_(std::move(other.space_)) {
+              space_(std::move(other.space_)), has_space_(other.has_space_) {
             other.data_ = nullptr;
             other.size_ = 0;
         }
@@ -204,6 +204,7 @@ namespace muGrid {
                 size_ = other.size_;
                 label_ = std::move(other.label_);
                 space_ = std::move(other.space_);
+                has_space_ = other.has_space_;
                 other.data_ = nullptr;
                 other.size_ = 0;
             }
@@ -256,6 +257,7 @@ namespace muGrid {
         void set_label(const std::string & label, const std::string & space) {
             label_ = label;
             space_ = space;
+            has_space_ = true;
         }
 
         /**
@@ -285,6 +287,12 @@ namespace muGrid {
         //! Allocate @p n elements, as the memory plan allows (it throws
         //! MemoryError after the commit; see memory/memory_plan.hh)
         void allocate(std::size_t n) {
+            if constexpr (is_device_space_v<MemorySpace>) {
+                // without a field that says so, it is on the active device
+                if (n > 0 and not this->has_space_) {
+                    space_ = current_device_space();
+                }
+            }
             memory::before_allocate(label_, space_, n * sizeof(T));
             data_ = allocator_type::allocate(n);
             size_ = n;
@@ -312,6 +320,7 @@ namespace muGrid {
         std::size_t size_;
         std::string label_{"<unnamed>"};
         std::string space_{device_name<MemorySpace>()};
+        bool has_space_{false};  //!< set_label() named the space
     };
 
     /**

@@ -100,7 +100,8 @@ namespace muGrid {
 
         /**
          * While one lives, on any thread, buffers may be asked for after
-         * the commit. They are recorded with what was given as reason.
+         * the commit. They are recorded with the reason of the youngest
+         * that lives.
          */
         class Recommit {
            public:

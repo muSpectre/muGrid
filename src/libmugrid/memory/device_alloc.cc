@@ -47,19 +47,17 @@
 
 namespace muGrid {
 
-    namespace {
-        //! Canonical device-pool key for the active device, matching the space
-        //! string a device Field uses (see Field::get_device_string), so
-        //! chokepoint-recorded allocations land in the same profiler pool.
-        std::string current_device_space() {
+    std::string current_device_space() {
 #if defined(MUGRID_ENABLE_CUDA)
-            return "cuda:" + std::to_string(gpu_get_device());
+        return "cuda:" + std::to_string(gpu_get_device());
 #elif defined(MUGRID_ENABLE_HIP)
-            return "rocm:" + std::to_string(gpu_get_device());
+        return "rocm:" + std::to_string(gpu_get_device());
 #else
-            return "device";
+        return "device";
 #endif
-        }
+    }
+
+    namespace {
 
         //! One set_device_allocator() call. Shared by the allocator state
         //! (while current) and by every pointer it produced, so `ctx` is

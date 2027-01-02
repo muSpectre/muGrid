@@ -98,6 +98,20 @@ def test_a_buffer_after_the_commit_is_refused():
     collection.real_field("after the reset")
 
 
+def test_a_buffer_has_the_reason_of_the_scope_it_is_in():
+    collection = muGrid.GlobalFieldCollection((8, 8))
+    memory.commit()
+    with memory.recommit("outer"):
+        collection.real_field("a")
+        with memory.recommit("inner"):
+            collection.real_field("b")
+        collection.real_field("c")
+    with pytest.raises(MemoryError):
+        collection.real_field("d")
+    assert [entry["label"] for entry in memory.late_allocations()] == [
+        "a (outer)", "b (inner)", "c (outer)"]
+
+
 def test_not_strict_records_instead():
     collection = muGrid.GlobalFieldCollection((8, 8))
     memory.set_strict(False)
@@ -282,6 +296,23 @@ def cupy():
     return module
 
 
+def test_device_buffers_name_their_device(cupy):
+    """Those of operators and transforms too, which belong to no field"""
+    device = muGrid.Device.gpu()
+    collection = muGrid.GlobalFieldCollection(
+        (8, 8), nb_ghosts_left=(1, 1), nb_ghosts_right=(1, 1), device=device)
+    x, y = collection.real_field("x"), collection.real_field("y")
+    muGrid.GenericLinearOperator([0, 0], np.ones((1, 1, 1, 2, 2))).apply(x, y)
+    engine = muGrid.FFTEngine((16, 16, 16), comm, device=device)
+    real = engine.real_space_field("r")
+    engine.fft(real, engine.fourier_space_field("f"))
+    buffers = memory.plan()
+    if comm.size > 1:
+        assert "fft-work-area" in [entry["label"] for entry in buffers]
+    spaces = {entry["space"] for entry in buffers} - {"cpu"}
+    assert spaces and all(":" in space for space in spaces), spaces
+
+
 @pytest.mark.parametrize("work_area", ["linalg-reduction-scratch",
                                        "stiffness-average-scratch"])
 def test_a_refused_device_work_area_is_forgotten(cupy, work_area):
@@ -312,6 +343,9 @@ def test_a_refused_device_work_area_is_forgotten(cupy, work_area):
 
     small = problem(8)
     expected = run(*small)
+    # the reductions have two areas, of which an earlier test may have left
+    # the one that this does not use
+    nb_areas = len(sizes())
     # a grid whose work area is larger than any an earlier test left
     nb_grid_pts = 16
     while True:
@@ -324,10 +358,10 @@ def test_a_refused_device_work_area_is_forgotten(cupy, work_area):
         memory.reset()
         nb_grid_pts *= 2
         assert nb_grid_pts <= 256
-    assert sizes() == []
+    assert len(sizes()) == nb_areas - 1
     memory.reset()
     np.testing.assert_allclose(run(*small), expected)
-    assert len(sizes()) == 1  # a new one, not the address of the old one
+    assert len(sizes()) == nb_areas  # a new one, not the address of the old one
 
 
 def test_device_transpose_with_weights_asks_once(cupy):

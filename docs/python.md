@@ -694,7 +694,7 @@ behind the plan: shapes and strides live in the object that asks for them,
 and the stiffness kernel accumulates a row on the stack. A build with
 `-DMUGRID_COUNT_HEAP_ALLOCATIONS=ON` counts allocations from the heap
 (`muGrid.memory.nb_heap_allocations()`, `-1` otherwise), and the tests use it
-to hold that line. Two things are outside it for now: the FFT backend takes
+to hold that line (not on Windows). Two things are outside it for now: the FFT backend takes
 small work areas from the heap per transform, and pybind11 takes a few small
 blocks to find a single-precision overload.
 

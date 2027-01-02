@@ -199,6 +199,10 @@ option(MUGRID_ENABLE_PYTHON "Enable Python bindings" ON)
 option(MUGRID_ENABLE_TESTS "Enable tests" ON)
 option(MUGRID_COUNT_HEAP_ALLOCATIONS
     "Count heap allocations of muGrid (replaces operator new; for tests)" OFF)
+if(MUGRID_COUNT_HEAP_ALLOCATIONS AND WIN32)
+    message(FATAL_ERROR
+        "MUGRID_COUNT_HEAP_ALLOCATIONS is not available on Windows")
+endif()
 option(MUGRID_ENABLE_EXAMPLES "Enable examples" ON)
 
 # Set default build type

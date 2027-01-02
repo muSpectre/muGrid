@@ -38,7 +38,10 @@
 #include <algorithm>
 #include <atomic>
 #include <mutex>
+#include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #ifdef MUGRID_COUNT_HEAP_ALLOCATIONS
 #include <cstdlib>
@@ -53,8 +56,9 @@ namespace muGrid {
                 std::mutex mutex{};
                 std::unordered_map<const void *, Request> alive{};
                 std::vector<Request> late{};
-                std::string recommit_reason{};
-                int nb_recommits{0};
+                // those that live, the youngest last
+                std::vector<std::pair<const Recommit *, std::string>>
+                    recommits{};
             };
 
             State & state() {
@@ -92,13 +96,15 @@ namespace muGrid {
         /* ---------------------------------------------------------------- */
         Recommit::Recommit(const std::string & reason) {
             std::lock_guard<std::mutex> lock{state().mutex};
-            ++state().nb_recommits;
-            state().recommit_reason = reason;
+            state().recommits.emplace_back(this, reason);
         }
 
         Recommit::~Recommit() {
             std::lock_guard<std::mutex> lock{state().mutex};
-            --state().nb_recommits;
+            // not always the youngest: they may live on different threads
+            std::erase_if(state().recommits, [this](const auto & entry) {
+                return entry.first == this;
+            });
         }
 
         /* ---------------------------------------------------------------- */
@@ -108,7 +114,7 @@ namespace muGrid {
                 return;
             }
             std::lock_guard<std::mutex> lock{state().mutex};
-            if (state().nb_recommits == 0) {
+            if (state().recommits.empty()) {
                 throw MemoryError(
                     "A buffer of " + std::to_string(bytes) + " bytes ('" +
                     (label.empty() ? "<unnamed>" : label) + "', " + space +
@@ -130,11 +136,11 @@ namespace muGrid {
             std::lock_guard<std::mutex> lock{state().mutex};
             Request request{label.empty() ? "<unnamed>" : label, space, bytes};
             if (committed.load()) {
-                request.recommit = state().nb_recommits > 0;
+                request.recommit = not state().recommits.empty();
                 state().late.push_back(request);
                 if (request.recommit) {
                     state().late.back().label +=
-                        " (" + state().recommit_reason + ")";
+                        " (" + state().recommits.back().second + ")";
                 }
             }
             state().alive[buffer] = std::move(request);

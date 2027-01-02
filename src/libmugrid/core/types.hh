@@ -282,17 +282,18 @@ namespace muGrid {
             }
             return this->values + at;
         }
-        //! Insert a range before `position`; it must not be part of this
+        //! Insert a range before `position`
         template <class Iterator,
                   class = typename std::iterator_traits<
                       Iterator>::iterator_category>
         iterator insert(const_iterator position, Iterator first,
                         Iterator last) {
-            const size_type at{this->open(
-                position, static_cast<size_type>(std::distance(first, last)))};
-            size_type i{at};
-            for (; first != last; ++first, ++i) {
-                this->values[i] = static_cast<Index_t>(*first);
+            // a range may allow one pass only, so it is not counted first
+            Shape_t entries{};
+            entries.assign(first, last);
+            const size_type at{this->open(position, entries.size())};
+            for (size_type i{0}; i < entries.size(); ++i) {
+                this->values[at + i] = entries[i];
             }
             return this->values + at;
         }
@@ -338,6 +339,8 @@ namespace muGrid {
         //! Make room for `nb` entries before `position`; returns its index
         size_type open(const_iterator position, size_type nb) {
             const size_type at{static_cast<size_type>(position - this->values)};
+            // in this order nothing overflows
+            check(nb);
             check(this->count + nb);
             for (size_type i{this->count}; i-- > at;) {
                 this->values[i + nb] = this->values[i];
