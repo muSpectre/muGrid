@@ -43,6 +43,23 @@
 
 #include <type_traits>
 
+/*
+ * For a loop over i: what it writes at entry i depends on nothing that
+ * another entry writes, so it may be vectorised even when an output is one of
+ * the inputs.
+ */
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__) ||               \
+    defined(__NVCOMPILER)
+#define MUGRID_INDEPENDENT_ENTRIES
+#elif defined(__clang__)
+#define MUGRID_INDEPENDENT_ENTRIES                                             \
+    _Pragma("clang loop vectorize(enable) interleave(enable)")
+#elif defined(__GNUC__)
+#define MUGRID_INDEPENDENT_ENTRIES _Pragma("GCC ivdep")
+#else
+#define MUGRID_INDEPENDENT_ENTRIES
+#endif
+
 namespace muGrid {
     namespace kokkos {
         namespace detail {

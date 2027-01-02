@@ -47,9 +47,11 @@
 #endif
 
 #include <atomic>
+#include <cstddef>
 #include <cstdlib>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 namespace muGrid {
     namespace kokkos {
@@ -1049,6 +1051,250 @@ namespace muGrid {
                     }
                 };
 
+                /**
+                 * Whether the quadrature points of `E` lie in two layers
+                 * along the contiguous axis, in each of which the corners
+                 * 2k and 2k + 1 share a gradient across the axis in the
+                 * same proportion and take opposite ones along it. This is
+                 * so for the full Q1 elements, whose shape functions are
+                 * products. `layer_share` is the part of corner 2k.
+                 */
+                template <class E>
+                constexpr Real layer_share(const Index_t q) {
+                    return E::B[q][0][0] / (E::B[q][0][0] + E::B[q][0][1]);
+                }
+
+                template <class E>
+                constexpr bool has_layers() {
+                    constexpr Index_t Dim{E::SpatialDim};
+                    constexpr Real tolerance{1e-14};
+                    if (E::NbQuad != (Index_t{1} << Dim)) {
+                        return false;
+                    }
+                    const auto differ{[](const Real a, const Real b) {
+                        return a - b > tolerance || b - a > tolerance;
+                    }};
+                    for (Index_t q{0}; q < E::NbQuad; ++q) {
+                        const Real share{layer_share<E>(
+                            q < E::NbQuad / 2 ? 0 : E::NbQuad / 2)};
+                        for (Index_t n{0}; n < E::NbNodes; n += 2) {
+                            for (Index_t d{0}; d < Dim - 1; ++d) {
+                                const Real lower{E::B[q][d][n]};
+                                const Real upper{E::B[q][d][n + 1]};
+                                if (differ(lower, share * (lower + upper))) {
+                                    return false;
+                                }
+                            }
+                            if (differ(E::B[q][Dim - 1][n],
+                                       -E::B[q][Dim - 1][n + 1])) {
+                                return false;
+                            }
+                        }
+                    }
+                    return true;
+                }
+
+                /**
+                 * `FemDivergence` for a host, in loops over x that the
+                 * compiler vectorises. A node gathers from the 2^Dim cells
+                 * around it (a scatter from the cells would need fewer
+                 * operations, but threads would write to the same node).
+                 *
+                 * With the full Q1 elements that is a lot to compute. Both
+                 * corners of a cell along the line need the same products,
+                 * see `has_layers`: `PIECE` nodes of a line are worked on
+                 * at a time, and for the cells along them the shares of
+                 * both corners are computed together.
+                 */
+                template <typename T, class E>
+                struct HostFemDivergence {
+                    static constexpr Index_t DIM{E::SpatialDim};
+                    static constexpr Index_t NB_QUAD{E::NbQuad};
+                    [[maybe_unused]] static constexpr Index_t NB_LAYER{NB_QUAD / 2};
+                    [[maybe_unused]] static constexpr Index_t PIECE{64};
+
+                    FemDivergence<T, E> node;
+                    //! Of a pair of corners 2k and 2k + 1: the sum of their
+                    //! weights across the line, or the weight of the second
+                    //! one along it
+                    T weight[E::NbNodes / 2][NB_QUAD][DIM];
+                    //! The parts of both corners across the line, by layer
+                    T to_lower[2], to_upper[2];
+
+                    explicit HostFemDivergence(
+                        const FemDivergence<T, E> & node)
+                        : node{node}, weight{}, to_lower{}, to_upper{} {
+                        if constexpr (has_layers<E>()) {
+                            for (Index_t k{0}; k < E::NbNodes / 2; ++k) {
+                                for (Index_t q{0}; q < NB_QUAD; ++q) {
+                                    for (Index_t d{0}; d < DIM; ++d) {
+                                        const Real lower{
+                                            d == DIM - 1
+                                                ? Real(0)
+                                                : E::B[q][d][2 * k]};
+                                        weight[k][q][d] =
+                                            node.coeff[q][d] *
+                                            static_cast<T>(
+                                                lower +
+                                                E::B[q][d][2 * k + 1]);
+                                    }
+                                }
+                            }
+                            for (Index_t layer{0}; layer < 2; ++layer) {
+                                const Real share{
+                                    layer_share<E>(layer * NB_LAYER)};
+                                to_lower[layer] = static_cast<T>(share);
+                                to_upper[layer] =
+                                    static_cast<T>(Real(1) - share);
+                            }
+                        }
+                    }
+
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x0,
+                               const Index_t x1) const {
+                        if (node.nstride[DIM - 1] != 1 ||
+                            node.gstride[DIM - 1] != 1) {
+                            node(line, x0, x1);
+                            return;
+                        }
+                        Index_t c[DIM];
+                        split_line<DIM>(line, node.extent, c);
+                        Index_t base{node.lo[DIM - 1]};
+                        for (Index_t d{0}; d < DIM - 1; ++d) {
+                            c[d] += node.lo[d];
+                            base += c[d] * node.nstride[d];
+                        }
+                        if constexpr (has_layers<E>()) {
+                            for (Index_t x{x0}; x < x1; x += PIECE) {
+                                piece(c, x, x1 - x < PIECE ? x1 - x : PIECE,
+                                      node.nodal + base + x);
+                            }
+                        } else if (node.increment) {
+                            whole<true>(c, node.nodal + base + x0, x0,
+                                        x1 - x0);
+                        } else {
+                            whole<false>(c, node.nodal + base + x0, x0,
+                                         x1 - x0);
+                        }
+                    }
+
+                 private:
+                    //! All terms of a node in one loop over the line
+                    template <bool Increment>
+                    KOKKOS_INLINE_FUNCTION void
+                    whole(const Index_t * c, T * KOKKOS_RESTRICT out,
+                          const Index_t x0, const Index_t n) const {
+                        // Copies: the compiler sees that the loop does not
+                        // write to them
+                        T coeff[NB_QUAD][DIM];
+                        for (Index_t q{0}; q < NB_QUAD; ++q) {
+                            for (Index_t d{0}; d < DIM; ++d) {
+                                coeff[q][d] = node.coeff[q][d];
+                            }
+                        }
+                        Index_t stride[DIM], first[DIM];
+                        for (Index_t d{0}; d < DIM - 1; ++d) {
+                            stride[d] = node.gstride[d];
+                            first[d] = c[d];
+                        }
+                        stride[DIM - 1] = 1;
+                        first[DIM - 1] = node.lo[DIM - 1] + x0;
+                        const T * const g{node.g};
+                        const Index_t gsq{node.gsq}, gsd{node.gsd};
+                        MUGRID_INDEPENDENT_ENTRIES
+                        for (Index_t i = 0; i < n; ++i) {
+                            Index_t at[DIM];
+                            for (Index_t d{0}; d < DIM; ++d) {
+                                at[d] = first[d] + (d == DIM - 1 ? i : 0);
+                            }
+                            const T sum{div_gather<T, E>(g, at, stride, gsq,
+                                                         gsd, coeff)};
+                            if constexpr (Increment) {
+                                out[i] += sum;
+                            } else {
+                                out[i] = sum;
+                            }
+                        }
+                    }
+
+                    //! The `n` nodes of a line from x on
+                    KOKKOS_INLINE_FUNCTION void
+                    piece(Index_t * c, const Index_t x, const Index_t n,
+                          T * KOKKOS_RESTRICT out) const {
+                        // What the n + 1 cells from x - 1 on give to their
+                        // lower and to their upper node along the line
+                        T lower[PIECE + 1], upper[PIECE + 1];
+                        for (Index_t i{0}; i <= n; ++i) {
+                            lower[i] = T(0);
+                            upper[i] = T(0);
+                        }
+                        c[DIM - 1] = node.lo[DIM - 1] + x - 1;
+                        for (Index_t pair{0}; pair < E::NbNodes / 2; ++pair) {
+                            for (int layer{0}; layer < 2; ++layer) {
+                                add_layer(
+                                    c, pair, layer, n + 1, lower, upper,
+                                    std::make_index_sequence<
+                                        NB_LAYER * (DIM - 1)>{},
+                                    std::make_index_sequence<NB_LAYER>{});
+                            }
+                        }
+                        if (node.increment) {
+                            for (Index_t i{0}; i < n; ++i) {
+                                out[i] += lower[i + 1] + upper[i];
+                            }
+                        } else {
+                            for (Index_t i{0}; i < n; ++i) {
+                                out[i] = lower[i + 1] + upper[i];
+                            }
+                        }
+                    }
+
+                    /**
+                     * Adds what a layer of quadrature points gives to the
+                     * nodes that are corner 2 * `pair` and the next one of
+                     * `nb` cells in a line. `A` counts the
+                     * points and the directions across the line, `L` the
+                     * points for the direction along it.
+                     */
+                    template <std::size_t... A, std::size_t... L>
+                    KOKKOS_FORCEINLINE_FUNCTION void
+                    add_layer(const Index_t * c, const Index_t pair,
+                              const int layer, const Index_t nb,
+                              T * KOKKOS_RESTRICT lower,
+                              T * KOKKOS_RESTRICT upper,
+                              std::index_sequence<A...>,
+                              std::index_sequence<L...>) const {
+                        const Index_t q0{layer * NB_LAYER};
+                        const T * first{node.g + q0 * node.gsq};
+                        for (Index_t d{0}; d < DIM; ++d) {
+                            first += (c[d] -
+                                      (d == DIM - 1
+                                           ? 0
+                                           : kernel_node_offset<DIM>(2 * pair,
+                                                                     d))) *
+                                     node.gstride[d];
+                        }
+                        const T * const across[]{
+                            first + (A % NB_LAYER) * node.gsq +
+                            (A / NB_LAYER) * node.gsd...};
+                        const T * const along[]{first + L * node.gsq +
+                                                (DIM - 1) * node.gsd...};
+                        const T a[]{weight[pair][q0 + A % NB_LAYER]
+                                          [A / NB_LAYER]...};
+                        const T l[]{weight[pair][q0 + L][DIM - 1]...};
+                        const T part_lower{to_lower[layer]};
+                        const T part_upper{to_upper[layer]};
+                        MUGRID_INDEPENDENT_ENTRIES
+                        for (Index_t i = 0; i < nb; ++i) {
+                            const T both{((a[A] * across[A][i]) + ...)};
+                            const T difference{((l[L] * along[L][i]) + ...)};
+                            lower[i] += part_lower * both - difference;
+                            upper[i] += part_upper * both + difference;
+                        }
+                    }
+                };
+
                 template <class E, typename T>
                 void fem_gradient_impl(
                     int device, const T * nodal, T * grad, const Index_t * nb,
@@ -1115,8 +1361,19 @@ namespace muGrid {
                     }
                     body.increment = increment;
                     run_on(device, [&](const auto & execution) {
-                        for_lines(execution, "muGrid::fem_divergence",
-                                  nb_lines, 0, body.extent[Dim - 1], body);
+                        using Execution = std::decay_t<decltype(execution)>;
+                        const auto run{[&](const auto & lines) {
+                            for_lines(execution, "muGrid::fem_divergence",
+                                      nb_lines, 0, body.extent[Dim - 1],
+                                      lines);
+                        }};
+                        if constexpr (Kokkos::SpaceAccessibility<
+                                          Execution,
+                                          Kokkos::HostSpace>::accessible) {
+                            run(HostFemDivergence<T, E>{body});
+                        } else {
+                            run(body);
+                        }
                     });
                 }
 

@@ -365,6 +365,34 @@ def test_generic_operator_on_long_lines(dim, dtype, both):
     assert_same(*both(transpose), dtype)
 
 
+@pytest.mark.parametrize("dim, element", FEM_ELEMENTS,
+                         ids=[f"{d}d-{e}" for d, e in FEM_ELEMENTS])
+@pytest.mark.parametrize("length", [1, 63, 64, 65, 200])
+@pytest.mark.parametrize("increment", [False, True])
+def test_fem_divergence_on_long_lines(dim, element, length, increment, dtype,
+                                      both):
+    """The host works on 64 nodes of a line at a time"""
+    kind = getattr(muGrid.FEMElement, element, None)
+    if kind is None:
+        pytest.skip(f"no element {element}")
+    op = muGrid.FEMGradientOperator(dim, list(SPACING[:dim]), kind, dtype)
+    fc = collection((3, length) if dim == 2 else (3, 2, length), "cpu",
+                    op.nb_quad_pts)
+    nodal = make_field(fc, "nodal", dtype, (1,))
+    gradient = make_field(fc, "gradient", dtype, (1, dim), "quad")
+    fill(gradient, 33)
+
+    def transpose():
+        fill(nodal, 34)
+        if increment:
+            op.transpose_increment(gradient, 0.75, nodal)
+        else:
+            op.transpose(gradient, nodal)
+        return content(nodal)
+
+    assert_same(*both(transpose), dtype)
+
+
 STIFFNESS_ELEMENTS = [(2, "p1"), (2, "q1"), (3, "p1"), (3, "q1")]
 # A device works on tiles of 4 x 8 x 8 nodes in 3D: less than one, whole ones
 # and a rest along each axis

@@ -95,23 +95,6 @@ namespace muGrid {
 #ifdef MUGRID_WITH_KOKKOS
                 using namespace detail;
 
-                /*
-                 * Entry i of what these loops write depends on entry i of
-                 * what they read only, so they may be vectorised even when
-                 * an output is one of the inputs.
-                 */
-#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__) ||               \
-    defined(__NVCOMPILER)
-#define MUGRID_INDEPENDENT_ENTRIES
-#elif defined(__clang__)
-#define MUGRID_INDEPENDENT_ENTRIES                                             \
-    _Pragma("clang loop vectorize(enable) interleave(enable)")
-#elif defined(__GNUC__)
-#define MUGRID_INDEPENDENT_ENTRIES _Pragma("GCC ivdep")
-#else
-#define MUGRID_INDEPENDENT_ENTRIES
-#endif
-
                 /**
                  * What a kernel computes with for entries of type T, and
                  * what it adds them up in. `std::complex` has no operators
