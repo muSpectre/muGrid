@@ -1282,6 +1282,62 @@ class FFTEngine:
             name, components, sub_pt, dtype=dtype
         )
 
+    def prepare(self, components: Shape = (), dtype: Any = np.float64,
+                sub_pt: str = "pixel") -> None:
+        """
+        Size the work areas of the engine for fields of a shape.
+
+        A distributed transform works in areas that are as large as the
+        largest field it has transformed. This sizes them during the set-up,
+        so that transforms of such fields ask for no buffer once
+        ``muGrid.memory.commit()`` was called. It transforms a pair of
+        temporary fields once and frees them. It does nothing where a
+        transform needs no work areas: on one process, on the host. (On a
+        device, the transform has a scratch buffer there too.)
+
+        Parameters
+        ----------
+        components : tuple of int, optional
+            Component shape of the fields to transform. Default: scalar.
+        dtype : dtype, optional
+            Their real-space dtype: float64 (default) or float32.
+        sub_pt : str, optional
+            Their sub-point type. Default: "pixel".
+        """
+        on_device = self.real_space_collection.is_on_device
+        # The axis-by-axis variant of the backend does need them
+        if (self.communicator.size == 1 and not on_device
+                and self.backend_name == "PocketFFT"):
+            return
+        real_dtype = np.dtype(dtype)
+        complex_dtype = (np.complex64 if real_dtype == np.float32
+                         else np.complex128)
+        collections = (self.real_space_collection,
+                       self.fourier_space_collection)
+        # A field that exists would be used, and then removed
+        number = 0
+        while any(fc.field_exists(f"fft-prepare-{number}")
+                  for fc in collections):
+            number += 1
+        name = f"fft-prepare-{number}"
+        try:
+            real = self.real_space_field(name, components, real_dtype, sub_pt)
+            fourier = self.fourier_space_field(name, components,
+                                               complex_dtype, sub_pt)
+            real.set_zero()
+            self.fft(real, fourier)
+            self.ifft(fourier, real)
+        finally:
+            if on_device:
+                # The transforms may still run, and an external allocator can
+                # hand out the memory of the fields as soon as it is freed
+                _muGrid.device_synchronize(
+                    self.real_space_collection.device.device_id)
+            real = fourier = None
+            for fc in collections:
+                if fc.field_exists(name):
+                    fc.pop_field(name)
+
     def real_space_field(
         self,
         name: str,
