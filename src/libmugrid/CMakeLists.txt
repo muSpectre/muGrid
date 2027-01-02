@@ -54,7 +54,7 @@ set(MUGRID_SOURCES
         operators/solids/isotropic_stiffness_2d.cc
         operators/solids/isotropic_stiffness_3d.cc
     # io/
-    io/file_io_base.cc
+    io/dataset.cc
     # memory/
     memory/device.cc
     memory/device_alloc.cc
@@ -79,7 +79,7 @@ set(MUGRID_SOURCES
 # Add NetCDF source if available
 if(MUGRID_ENABLE_NETCDF)
     list(APPEND MUGRID_SOURCES io/file_io_netcdf.cc)
-    list(APPEND MUGRID_SOURCES io/type_descriptor_netcdf.cc)
+    list(APPEND MUGRID_SOURCES io/dataset_netcdf.cc)
 endif()
 
 # Add MPI-specific sources

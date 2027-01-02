@@ -49,14 +49,16 @@ set(MUGRID_TEST_SOURCES
     test_units.cc
     test_fft_engine.cc
     test_memory_plan.cc
+    io_test_dataset.cc
 )
 
-# Add NetCDF tests if available
+# Add NetCDF tests if available. The same tests run on several processes in
+# the MPI test suite.
 if(MUGRID_ENABLE_NETCDF)
-    list(APPEND MUGRID_TEST_SOURCES
-        io_test_file_io_base.cc
-        io_test_file_io_netcdf.cc
-    )
+    list(APPEND MUGRID_TEST_SOURCES io_test_file_io_netcdf.cc)
+    set_source_files_properties(io_test_file_io_netcdf.cc PROPERTIES
+        COMPILE_DEFINITIONS
+        "MUGRID_TEST_DATA_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/data\"")
 endif()
 
 # Main test suite executable
@@ -232,7 +234,7 @@ set(MUGRID_MPI_TEST_SOURCES
 
 # Add MPI NetCDF test if both MPI and NetCDF are available
 if(MUGRID_ENABLE_MPI AND MUGRID_ENABLE_NETCDF)
-    list(APPEND MUGRID_MPI_TEST_SOURCES io_mpi_test_file_io_netcdf.cc)
+    list(APPEND MUGRID_MPI_TEST_SOURCES io_test_file_io_netcdf.cc)
 endif()
 
 # MPI test suite executable

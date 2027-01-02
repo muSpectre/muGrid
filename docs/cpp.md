@@ -196,10 +196,15 @@ See [Operators](operators.md) for definitions and usage and
 
 ## File I/O
 
-- `muGrid::FileIOBase` — abstract base for file I/O backends (frames, open
-  modes).
-- `muGrid::FileIONetCDF` — NetCDF reader/writer for field collections and
-  per-frame variables (Unidata NetCDF in serial builds, PnetCDF under MPI).
+- `muGrid::FileIONetCDF` (`io/file_io_netcdf.hh`) — frames of fields and
+  per-frame variables in a NetCDF file; `muGrid::FileFrame` is the handle of
+  one frame. See [File I/O](python.md#file-io) for how fields map to NetCDF
+  dimensions and variables, and for the one staging buffer.
+- `muGrid::dataset` (`io/dataset.hh`) — what a file holds, as plain data
+  (`Schema` of `Dimension`s, `Variable`s and attributes, built from fields by
+  `add_field`), and the `Backend` that stores it: define, put and get blocks,
+  sync, close. `open_netcdf` is the one backend: PnetCDF under MPI, Unidata
+  NetCDF in serial builds. No header of µGrid includes one of an I/O library.
 
 ## Grid utilities
 

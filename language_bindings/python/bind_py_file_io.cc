@@ -34,533 +34,316 @@
  */
 
 #include "bind_py_declarations.hh"
-#include "io/file_io_base.hh"
-#ifdef WITH_NETCDF_IO
-#include "io/file_io_netcdf.hh"
-#endif
 #include "mpi/communicator.hh"
 
 #include <pybind11/pybind11.h>
+#include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 
-#include <pybind11/eigen.h>
-#include <pybind11/numpy.h>
+#ifdef WITH_NETCDF_IO
+#include "collection/field_collection.hh"
+#include "io/file_io_netcdf.hh"
 
 #include <algorithm>
-#include <cstdint>
 #include <cstring>
+#include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
-using muGrid::FileIOBase;
 using muGrid::FileFrame;
-using muGrid::Communicator;
-using muGrid::Index_t;
-using pybind11::literals::operator""_a;
-
-#ifdef WITH_NETCDF_IO
 using muGrid::FileIONetCDF;
-#endif
-
+using muGrid::Index_t;
+using muGrid::dataset::DataType;
+using pybind11::literals::operator""_a;
 namespace py = pybind11;
 
-#ifdef WITH_NETCDF_IO
 namespace {
-  /**
-   * Convert a NetCDF global attribute to the matching Python object, selected
-   * by its stored data type. Shared by the read_global_attribute() and
-   * read_global_attributes() bindings, which otherwise duplicated this switch.
-   */
-  py::object attribute_to_py(const muGrid::NetCDFGlobalAtt & att,
-                             const std::string & att_name) {
-    switch (att.get_data_type()) {
-    case muGrid::MU_NC_CHAR: {
-      const std::vector<char> & char_vec{att.get_typed_value_c()};
-      return py::cast(std::string(char_vec.begin(), char_vec.end()));
-    }
-    case muGrid::MU_NC_INT:
-      return py::cast(att.get_typed_value_i());
-    case muGrid::MU_NC_UINT:
-      return py::cast(att.get_typed_value_ui());
-    case muGrid::MU_NC_INDEX_T:
-      return py::cast(att.get_typed_value_l());
-    case muGrid::MU_NC_REAL:
-      return py::cast(att.get_typed_value_d());
-    default:
+  using FrameVariable = FileIONetCDF::FrameVariable;
+
+  //! Type of a per-frame variable for a numpy dtype
+  DataType data_type_of(const py::dtype & dtype) {
+    static const std::map<std::pair<char, py::ssize_t>, DataType> types{
+        {{'u', 1}, DataType::Uint8},   {{'i', 2}, DataType::Int16},
+        {{'u', 2}, DataType::Uint16},  {{'i', 4}, DataType::Int32},
+        {{'u', 4}, DataType::Uint32},  {{'i', 8}, DataType::Int64},
+        {{'u', 8}, DataType::Uint64},  {{'f', 4}, DataType::Float32},
+        {{'f', 8}, DataType::Float64}};
+    auto location{types.find({dtype.kind(), dtype.itemsize()})};
+    if (location == types.end()) {
       throw muGrid::FileIOError(
-          "Unknown data type of global attribute '" + att_name +
-          "' value in the FileIONetCDF python bindings.");
+          "A per-frame variable cannot have the dtype " +
+          py::cast<std::string>(py::str(py::handle(dtype))) + ".");
     }
+    return location->second;
+  }
+
+  py::dtype dtype_of(DataType type) {
+    return py::dtype(muGrid::dataset::name_of(type));
+  }
+
+  //! A numpy array that views the buffer of a per-frame variable. Its base
+  //! keeps the file object alive.
+  py::array frame_variable_view(FileIONetCDF & file, const std::string & name) {
+    FrameVariable & variable{file.get_frame_variable(name)};
+    return py::array(dtype_of(variable.type),
+                     std::vector<py::ssize_t>(variable.shape.begin(),
+                                              variable.shape.end()),
+                     variable.buffer.data(), py::cast(&file));
   }
 
   /**
-   * Map a numpy dtype to the matching NetCDF external data type, for
-   * per-frame variables.
+   * Store keyword values in the buffers of the per-frame variables they
+   * name and return the names. None marks a value as missing. Every value
+   * is checked before a buffer is touched: the name, the shape, a same-kind
+   * cast to the dtype and, for None, that there is a fill value.
    */
-  nc_type numpy_dtype_to_nc_type(const py::dtype & dt) {
-    const char kind{dt.kind()};
-    const py::ssize_t size{dt.itemsize()};
-    if (kind == 'f' && size == 8) return NC_DOUBLE;
-    if (kind == 'f' && size == 4) return NC_FLOAT;
-    if (kind == 'i' && size == 8) return NC_INT64;
-    if (kind == 'i' && size == 4) return NC_INT;
-    if (kind == 'i' && size == 2) return NC_SHORT;
-    if (kind == 'u' && size == 8) return NC_UINT64;
-    if (kind == 'u' && size == 4) return NC_UINT;
-    if (kind == 'u' && size == 2) return NC_USHORT;
-    throw muGrid::FileIOError(
-        "Unsupported numpy dtype for a per-frame variable (kind '" +
-        std::string(1, kind) + "', itemsize " + std::to_string(size) + ").");
-  }
-
-  /**
-   * Inverse of numpy_dtype_to_nc_type, for the types it produces.
-   */
-  py::dtype nc_type_to_numpy_dtype(const nc_type & type) {
-    switch (type) {
-    case NC_DOUBLE:
-      return py::dtype::of<double>();
-    case NC_FLOAT:
-      return py::dtype::of<float>();
-    case NC_INT64:
-      return py::dtype::of<std::int64_t>();
-    case NC_INT:
-      return py::dtype::of<std::int32_t>();
-    case NC_SHORT:
-      return py::dtype::of<std::int16_t>();
-    case NC_UINT64:
-      return py::dtype::of<std::uint64_t>();
-    case NC_UINT:
-      return py::dtype::of<std::uint32_t>();
-    case NC_USHORT:
-      return py::dtype::of<std::uint16_t>();
-    default:
-      throw muGrid::FileIOError("Unsupported NetCDF data type " +
-                                std::to_string(type) +
-                                " for a per-frame variable.");
-    }
-  }
-
-  /**
-   * A numpy array that views the host buffer of the per-frame variable
-   * `name`. The array's base keeps the FileIONetCDF alive, so the view stays
-   * valid as long as it is used.
-   */
-  py::array frame_variable_view(FileIONetCDF & file_io_object,
-                                const std::string & name) {
-    muGrid::NetCDFVarFrameData & var{file_io_object.get_frame_variable(name)};
-    py::dtype dt{nc_type_to_numpy_dtype(var.get_data_type())};
-    const auto & shape{var.get_component_shape()};
-    std::vector<py::ssize_t> np_shape(shape.begin(), shape.end());
-    std::vector<py::ssize_t> strides(np_shape.size());
-    py::ssize_t stride{dt.itemsize()};
-    for (size_t i{np_shape.size()}; i-- > 0;) {
-      strides[i] = stride;
-      stride *= np_shape[i];
-    }
-    return py::array(dt, np_shape, strides, var.get_buf(),
-                     py::cast(&file_io_object));
-  }
-
-  /**
-   * The fill value of the per-frame variable `name` as a numpy scalar of its
-   * dtype, or None if it has none.
-   */
-  py::object frame_variable_fill_value(FileIONetCDF & file_io_object,
-                                       const std::string & name) {
-    muGrid::NetCDFVarFrameData & var{file_io_object.get_frame_variable(name)};
-    if (!var.has_fill_value()) {
-      return py::none();
-    }
-    py::dtype dt{nc_type_to_numpy_dtype(var.get_data_type())};
-    // copy the one element into a 0-d array, then hand out its scalar
-    py::array fill(dt, std::vector<py::ssize_t>{});
-    std::memcpy(fill.mutable_data(), var.get_fill_value(), dt.itemsize());
-    return fill.attr("__getitem__")(py::tuple());
-  }
-
-  /**
-   * Store keyword values in the buffers of the per-frame variables they name
-   * and return those names. None marks the value as missing: the buffer is
-   * set to the variable's fill value. Every value is checked (name, shape,
-   * and a same-kind cast to the variable's dtype; for None, that there is a
-   * fill value) before any buffer is touched, so a rejected call leaves all
-   * buffers unchanged.
-   */
-  std::vector<std::string> set_frame_values(FileIONetCDF & file_io_object,
+  std::vector<std::string> set_frame_values(FileIONetCDF & file,
                                             const py::kwargs & values) {
     py::module_ np{py::module_::import("numpy")};
     std::vector<std::string> names{};
     std::vector<std::pair<py::array, py::object>> assignments{};
-    std::vector<muGrid::NetCDFVarFrameData *> missing{};
+    std::vector<FrameVariable *> missing{};
     for (const auto & item : values) {
       const std::string name{py::cast<std::string>(item.first)};
-      py::array view{frame_variable_view(file_io_object, name)};
+      py::array view{frame_variable_view(file, name)};
+      names.push_back(name);
       if (item.second.is_none()) {
-        muGrid::NetCDFVarFrameData & var{
-            file_io_object.get_frame_variable(name)};
-        if (!var.has_fill_value()) {
-          throw py::value_error(
-              "The per-frame variable '" + name +
-              "' has no fill value (the file declares no _FillValue for "
-              "it), so it cannot be written as missing (None).");
+        FrameVariable & variable{file.get_frame_variable(name)};
+        if (variable.fill_value.empty()) {
+          throw py::value_error("The per-frame variable '" + name +
+                                "' has no fill value in the file and cannot "
+                                "be written as missing (None).");
         }
-        names.push_back(name);
-        missing.push_back(&var);
+        missing.push_back(&variable);
         continue;
       }
       py::object value{np.attr("asarray")(item.second)};
-      if (!py::cast<bool>(np.attr("can_cast")(value.attr("dtype"),
-                                              view.attr("dtype"),
-                                              "same_kind"))) {
+      if (not py::cast<bool>(np.attr("can_cast")(
+              value.attr("dtype"), view.attr("dtype"), "same_kind"))) {
         throw py::type_error(
             "Cannot store a value of dtype " +
             py::cast<std::string>(py::str(value.attr("dtype"))) +
             " in the per-frame variable '" + name + "' of dtype " +
             py::cast<std::string>(py::str(view.attr("dtype"))) + ".");
       }
-      // raises ValueError if the value does not fit the variable's shape
+      // raises ValueError if the value does not fit the shape
       np.attr("broadcast_to")(value, view.attr("shape"));
-      names.push_back(name);
       assignments.emplace_back(view, value);
     }
     for (auto & [view, value] : assignments) {
       np.attr("copyto")(view, value, "casting"_a = "same_kind");
     }
-    for (auto * var : missing) {
-      var->fill_buffer();
+    for (auto * variable : missing) {
+      variable->fill_buffer();
     }
     return names;
   }
 
-  /**
-   * Write frame `frame`: store the keyword values (see set_frame_values),
-   * then write `field_names` plus the variables given as keywords, or every
-   * registered variable if `field_names` is None.
-   */
-  void write_frame(FileIONetCDF & file_io_object, const Index_t & frame,
-                   const py::object & field_names, const py::kwargs & values) {
-    const std::vector<std::string> value_names{
-        set_frame_values(file_io_object, values)};
-    if (field_names.is_none()) {
-      file_io_object.write(frame);
+  //! Write a frame: the keyword values, with the named fields and variables
+  //! or, without names, with everything registered
+  void write_frame(FileIONetCDF & file, Index_t frame,
+                   const py::object & names, const py::kwargs & values) {
+    const auto value_names{set_frame_values(file, values)};
+    if (names.is_none()) {
+      file.write(frame);
       return;
     }
-    auto names{py::cast<std::vector<std::string>>(field_names)};
+    auto selected{py::cast<std::vector<std::string>>(names)};
     for (const auto & name : value_names) {
-      if (std::find(names.begin(), names.end(), name) == names.end()) {
-        names.push_back(name);
+      if (std::find(selected.begin(), selected.end(), name) ==
+          selected.end()) {
+        selected.push_back(name);
       }
     }
-    file_io_object.write(frame, names);
+    file.write(frame, selected);
   }
 
-  constexpr const char * write_frame_doc{
-      R"(Write a frame. Per-frame variables can be given their value for this
-frame as keyword arguments, e.g. write(iteration=12, objective=0.5); a value is
-stored in the variable's buffer, so it stays there for later frames until it
-is set again. None marks a value as missing: the variable's fill value (its
-_FillValue attribute) is stored, which NetCDF readers report as missing. All keyword values are checked (known per-frame variable, shape,
-same-kind cast to its dtype, so a float is not silently truncated into an
-integer variable) before anything is stored. With `field_names`, only those
-fields/variables are written, plus the ones given as keywords; without it,
-every registered field and variable is written.)"};
+  void read_frame(FileIONetCDF & file, Index_t frame,
+                  const py::object & names) {
+    if (names.is_none()) {
+      file.read(frame);
+    } else {
+      file.read(frame, py::cast<std::vector<std::string>>(names));
+    }
+  }
+
+  constexpr const char * write_doc{
+      R"(Write a frame: the fields and per-frame variables in `field_names`, or
+everything registered. A per-frame variable gets its value for this frame as a
+keyword argument, e.g. write(iteration=12, objective=0.5), and is then written
+too. The value stays for later frames until it is set again. None marks it as
+missing: the fill value of the variable is stored. Nothing is stored before
+all keyword values are checked (name, shape, same-kind cast to the dtype).)"};
+
+  //! A scalar is an attribute with one value
+  FileIONetCDF::AttributeValue attribute_value(const py::object & value) {
+    if (py::isinstance<py::str>(value)) {
+      return py::cast<std::string>(value);
+    }
+    py::object values{py::module_::import("numpy").attr("atleast_1d")(value)};
+    const char kind{py::cast<py::dtype>(values.attr("dtype")).kind()};
+    if (kind == 'f') {
+      return py::cast<std::vector<muGrid::Real>>(values);
+    }
+    if (kind != 'i' and kind != 'u' and kind != 'b') {
+      throw py::type_error("An attribute is a string, or numbers.");
+    }
+    if (py::cast<py::ssize_t>(values.attr("size")) == 0) {
+      // no values, so no smallest and largest one
+      return std::vector<muGrid::Int>{};
+    }
+    // the smallest of the three integer types that holds the values
+    const auto lowest{py::cast<long long>(values.attr("min")())};  // NOLINT
+    const auto highest{py::cast<long long>(values.attr("max")())};  // NOLINT
+    if (lowest >= -2147483648LL and highest <= 2147483647LL) {
+      return py::cast<std::vector<muGrid::Int>>(values);
+    }
+    if (lowest >= 0 and highest <= 4294967295LL) {
+      return py::cast<std::vector<muGrid::Uint>>(values);
+    }
+    return py::cast<std::vector<Index_t>>(values);
+  }
 }  // namespace
-#endif  // WITH_NETCDF_IO
-
-/**
- * "Trampoline" class for handling the pure virtual methods, see
- * [http://pybind11.readthedocs.io/en/stable/advanced/classes.html#overriding-virtual-functions-in-python]
- * for details
- */
-class PyFileIOBase : public FileIOBase {
- public:
-  /* Inherit the constructors */
-  using FileIOBase::FileIOBase;
-
-  // Trampoline for virtual functions
-  void register_field_collection(
-      muGrid::FieldCollection & fc, std::vector<std::string> field_names,
-      std::vector<std::string> state_field_unique_prefixes) override {
-    PYBIND11_OVERLOAD_PURE(void, FileIOBase, register_field_collection, fc,
-                           field_names, state_field_unique_prefixes);
-  }
-
-  void close() override { PYBIND11_OVERLOAD_PURE(void, FileIOBase, close); }
-
-  void read(const Index_t & frame,
-            const std::vector<std::string> & field_names) override {
-    PYBIND11_OVERLOAD_PURE(void, FileIOBase, read, frame, field_names);
-  }
-
-  void read(const Index_t & frame) override {
-    PYBIND11_OVERLOAD_PURE(void, FileIOBase, read, frame);
-  }
-
-  void write(const Index_t & frame,
-             const std::vector<std::string> & field_names) override {
-    PYBIND11_OVERLOAD_PURE(void, FileIOBase, write, frame, field_names);
-  }
-
-  void write(const Index_t & frame) override {
-    PYBIND11_OVERLOAD_PURE(void, FileIOBase, write, frame);
-  }
-
-  void open() override { PYBIND11_OVERLOAD_PURE(void, FileIOBase, open); };
-
-  void register_field_collection_global(
-      muGrid::GlobalFieldCollection & fc_global,
-      const std::vector<std::string> & field_names,
-      const std::vector<std::string> & state_field_unique_prefixes) override {
-    PYBIND11_OVERLOAD_PURE(void, FileIOBase, register_field_collection_global,
-                           fc_global, field_names, state_field_unique_prefixes);
-  }
-
-  void register_field_collection_local(
-      muGrid::LocalFieldCollection & fc_local,
-      const std::vector<std::string> & field_names,
-      const std::vector<std::string> & state_field_unique_prefixes) override {
-    PYBIND11_OVERLOAD_PURE(void, FileIOBase, register_field_collection_local,
-                           fc_local, field_names, state_field_unique_prefixes);
-  }
-};
-
-void add_file_io_base(py::module & mod) {
-  py::class_<FileIOBase, PyFileIOBase> file_io_base(mod, "FileIOBase");
-
-  py::enum_<FileIOBase::OpenMode>(file_io_base, "OpenMode")
-      .value("Read", FileIOBase::OpenMode::Read)
-      .value("Write", FileIOBase::OpenMode::Write)
-      .value("Overwrite", FileIOBase::OpenMode::Overwrite)
-      .value("Append", FileIOBase::OpenMode::Append)
-      .export_values();
-
-  file_io_base
-      .def(py::init<const std::string &, const FileIOBase::OpenMode &,
-                    Communicator>(),
-           "file_name"_a, "open_mode"_a = FileIOBase::OpenMode::Read,
-           "communicator"_a = Communicator())
-      // FileFrame objects hold a reference to their parent FileIOBase, so
-      // everything handing one out pins the file object (keep_alive<0, 1>).
-      .def("__getitem__", &FileIOBase::operator[], "frame_index"_a,
-           py::keep_alive<0, 1>())
-      .def("__len__", &FileIOBase::size)
-      .def(
-          "__iter__",
-          [](FileIOBase & file_io_base) {
-            return py::make_iterator(file_io_base.begin(), file_io_base.end());
-          },
-          py::keep_alive<0, 1>())
-      .def("append_frame", &FileIOBase::append_frame,
-           py::return_value_policy::reference_internal)
-      .def_property_readonly("communicator", &FileIOBase::get_communicator);
-}
-
-void add_file_frame(py::module & mod) {
-  py::class_<FileFrame> file_frame(mod, "FileFrame");
-  // The frame references its parent FileIOBase; keep the parent alive for
-  // the frame's lifetime.
-  file_frame
-      .def(py::init<FileIOBase &, Index_t>(), "parent"_a, "frame"_a,
-           py::keep_alive<1, 2>())
-      .def(
-          "read",
-          [](FileFrame & frame, const std::vector<std::string> & field_names) {
-            return frame.read(field_names);
-          },
-          "field_names"_a)
-      .def("read", [](FileFrame & frame) { return frame.read(); })
-      .def(
-          "write",
-          [](FileFrame & frame, const py::object & field_names,
-             const py::kwargs & values) {
-#ifdef WITH_NETCDF_IO
-            auto * netcdf{dynamic_cast<FileIONetCDF *>(&frame.get_parent())};
-            if (netcdf != nullptr) {
-              write_frame(*netcdf, frame.get_frame(), field_names, values);
-              return;
-            }
-#endif  // WITH_NETCDF_IO
-            if (values.size() > 0) {
-              throw muGrid::FileIOError(
-                  "Keyword values are only supported for per-frame "
-                  "variables of a FileIONetCDF.");
-            }
-            if (field_names.is_none()) {
-              frame.write();
-            } else {
-              frame.write(py::cast<std::vector<std::string>>(field_names));
-            }
-          },
-          "field_names"_a = py::none(),
-#ifdef WITH_NETCDF_IO
-          write_frame_doc
-#else
-          "Write a frame: `field_names`, or every registered field if None."
-#endif  // WITH_NETCDF_IO
-      );
-}
-
-#ifdef WITH_NETCDF_IO
-void add_file_io_netcdf(py::module & mod) {
-  // The NetCDF library backend and its version string, for diagnostics. PnetCDF
-  // is used with MPI, serial Unidata NetCDF otherwise.
-#ifdef WITH_MPI
-  mod.attr("netcdf_backend") = std::string("PnetCDF");
-  mod.attr("netcdf_version") = std::string(ncmpi_inq_libvers());
-#else
-  mod.attr("netcdf_backend") = std::string("NetCDF");
-  mod.attr("netcdf_version") = std::string(nc_inq_libvers());
-#endif
-
-  py::class_<FileIONetCDF, FileIOBase> file_io(mod, "FileIONetCDF");
-  file_io
-      .def(py::init<const std::string &, const FileIOBase::OpenMode &,
-                    Communicator>(),
-           "file_name"_a, "open_mode"_a = FileIOBase::OpenMode::Read,
-           "communicator"_a = Communicator())
-      .def("sync", &FileIONetCDF::sync,
-           "Flush buffered data to disk so a concurrent reader sees the "
-           "frames written so far. Call after append_frame() to checkpoint "
-           "incrementally; the PnetCDF backend already commits collective "
-           "writes, the classic/NetCDF-4 backend may otherwise buffer until "
-           "close().")
-      .def("close", &FileIONetCDF::close)
-      .def_property_readonly(
-          "is_open", &FileIONetCDF::is_open,
-          "Whether the file is open: not after close(), and not after "
-          "muGrid's runtime was torn down (at interpreter exit, or when MPI "
-          "is finalised), which closes the files that are open then.")
-      .def("register_field_collection",
-           &FileIONetCDF::register_field_collection, "field_collection"_a,
-           "field_names"_a =
-               std::vector<std::string>{muGrid::REGISTER_ALL_FIELDS},
-           "state_field_unique_prefixes"_a =
-               std::vector<std::string>{muGrid::REGISTER_ALL_STATE_FIELDS})
-      .def(
-          "register_frame_variable",
-          [](FileIONetCDF & file_io_object, const std::string & name,
-             std::vector<IOSize_t> shape, py::object dtype,
-             py::object fill_value) {
-            // Register the (grid-less) per-frame variable and return a numpy
-            // array that *views* its host buffer, so the caller sets the value
-            // for the current frame by writing into it and then calling
-            // write()/append_frame().
-            py::dtype dt{py::dtype::from_args(dtype)};
-            py::array fill{};
-            const void * fill_ptr{nullptr};
-            if (!fill_value.is_none()) {
-              py::module_ np{py::module_::import("numpy")};
-              py::object value{np.attr("asarray")(fill_value)};
-              if (py::cast<py::ssize_t>(value.attr("size")) != 1 ||
-                  !py::cast<bool>(np.attr("can_cast")(
-                      value.attr("dtype"), dt, "same_kind"))) {
-                throw py::type_error(
-                    "The fill value of the per-frame variable '" + name +
-                    "' must be a single value castable to its dtype " +
-                    py::cast<std::string>(py::str(dt)) + ".");
-              }
-              fill = np.attr("ascontiguousarray")(value, "dtype"_a = dt);
-              fill_ptr = fill.data();
-            }
-            file_io_object.register_frame_variable(
-                name, shape, numpy_dtype_to_nc_type(dt), fill_ptr);
-            return frame_variable_view(file_io_object, name);
-          },
-          "name"_a, "shape"_a, "dtype"_a, "fill_value"_a = py::none(),
-          R"(Register a per-frame, grid-less quantity (a small tensor with one
-value for the whole domain per frame, replicated across MPI ranks) and return a
-numpy array that views its buffer. Call before the first frame is written; set
-the current frame's value by passing it to write() as a keyword argument, e.g.
-append_frame().write(name=value), or by writing into the returned array before
-write(). Args: name (str), shape (sequence of int, the shape of a single
-frame's value; [] for a scalar), dtype (numpy dtype), fill_value (marker of a
-missing value, stored as the variable's _FillValue attribute; default NetCDF's
-default fill value for the dtype; ignored when reading, where the file's
-_FillValue is used). See also write_global_attribute for values that do not
-vary per frame.)")
-      .def("frame_variable_fill_value", &frame_variable_fill_value, "name"_a,
-           R"(Return the fill value (missing-value marker) of the registered
-per-frame variable `name` as a numpy scalar, or None if it has none.)")
-      .def("frame_variable", &frame_variable_view, "name"_a,
-           R"(Return a numpy array that views the buffer of the registered
-per-frame variable `name`: the value the next write() stores, or the one the
-last read() loaded.)")
-      .def(
-          "read",
-          [](FileIONetCDF & file_io_object, const Index_t & frame,
-             const std::vector<std::string> & field_names) {
-            file_io_object.read(frame, field_names);
-          },
-          "frame"_a, "field_names"_a)
-      .def(
-          "read",
-          [](FileIONetCDF & file_io_object, const Index_t & frame) {
-            file_io_object.read(frame);
-          },
-          "frame"_a)
-      .def("write", &write_frame, "frame"_a, "field_names"_a = py::none(),
-           write_frame_doc)
-      .def("write_global_attribute",
-           &FileIONetCDF::write_global_attribute<std::string &>, "att_name"_a,
-           "value"_a)
-      .def("write_global_attribute",
-           &FileIONetCDF::write_global_attribute<std::vector<muGrid::Int> &>,
-           "att_name"_a, "value"_a)
-      .def("write_global_attribute",
-           &FileIONetCDF::write_global_attribute<std::vector<muGrid::Uint> &>,
-           "att_name"_a, "value"_a)
-      .def(
-          "write_global_attribute",
-          &FileIONetCDF::write_global_attribute<std::vector<muGrid::Index_t> &>,
-          "att_name"_a, "value"_a)
-      .def("write_global_attribute",
-           &FileIONetCDF::write_global_attribute<std::vector<muGrid::Real> &>,
-           "att_name"_a, "value"_a)
-      .def("read_global_attribute_names",
-           &FileIONetCDF::read_global_attribute_names)
-      .def(
-          "read_global_attribute",
-          [](FileIONetCDF & file_io_object, std::string & g_att_name) {
-            return attribute_to_py(
-                file_io_object.read_global_attribute(g_att_name), g_att_name);
-          },
-          "att_name"_a)
-      .def("read_global_attributes",
-           [](FileIONetCDF & file_io_object) {
-             auto d = py::dict();
-             for (auto & g_att_name :
-                  file_io_object.read_global_attribute_names()) {
-               d[py::str(g_att_name)] = attribute_to_py(
-                   file_io_object.read_global_attribute(g_att_name),
-                   g_att_name);
-             }
-             return d;
-           })
-      .def("update_global_attribute",
-           &FileIONetCDF::update_global_attribute<std::string &>,
-           "old_att_name"_a, "new_att_name"_a, "value"_a)
-      .def("update_global_attribute",
-           &FileIONetCDF::update_global_attribute<std::vector<muGrid::Int> &>,
-           "old_att_name"_a, "new_att_name"_a, "value"_a)
-      .def("update_global_attribute",
-           &FileIONetCDF::update_global_attribute<std::vector<muGrid::Uint> &>,
-           "old_att_name"_a, "new_att_name"_a, "value"_a)
-      .def("update_global_attribute",
-           &FileIONetCDF::update_global_attribute<
-               std::vector<muGrid::Index_t> &>,
-           "old_att_name"_a, "new_att_name"_a, "value"_a)
-      .def("update_global_attribute",
-           &FileIONetCDF::update_global_attribute<std::vector<muGrid::Real> &>,
-           "old_att_name"_a, "new_att_name"_a, "value"_a);
-}
-#endif
 
 void add_file_io_classes(py::module & mod) {
-  add_file_io_base(mod);
-  add_file_frame(mod);
-#ifdef WITH_NETCDF_IO
-  add_file_io_netcdf(mod);
-#endif
+  // reported by muGrid.build_info()
+  mod.attr("netcdf_backend") = muGrid::dataset::netcdf_library().first;
+  mod.attr("netcdf_version") = muGrid::dataset::netcdf_library().second;
+
+  py::class_<FileFrame>(mod, "FileFrame")
+      .def_property_readonly("index", &FileFrame::get_index)
+      .def("read",
+           [](FileFrame & frame, const py::object & names) {
+             if (names.is_none()) {
+               frame.read();
+             } else {
+               frame.read(py::cast<std::vector<std::string>>(names));
+             }
+           },
+           "field_names"_a = py::none())
+      .def("write",
+           [](FileFrame & frame, const py::object & names,
+              const py::kwargs & values) {
+             write_frame(frame.get_parent(), frame.get_index(), names, values);
+           },
+           "field_names"_a = py::none(), write_doc);
+
+  py::class_<FileIONetCDF> file(mod, "FileIONetCDF");
+  py::enum_<FileIONetCDF::OpenMode>(file, "OpenMode")
+      .value("Read", FileIONetCDF::OpenMode::Read)
+      .value("Write", FileIONetCDF::OpenMode::Write)
+      .value("Overwrite", FileIONetCDF::OpenMode::Overwrite)
+      .value("Append", FileIONetCDF::OpenMode::Append)
+      .export_values();
+
+  file.def(py::init<const std::string &, FileIONetCDF::OpenMode,
+                    muGrid::Communicator>(),
+           "file_name"_a, "open_mode"_a,
+           "communicator"_a = muGrid::Communicator())
+      .def("register_field_collection",
+           [](FileIONetCDF & file, muGrid::FieldCollection & collection,
+              const std::optional<std::vector<std::string>> & field_names,
+              const std::map<std::string, std::vector<std::string>> &
+                  component_names) {
+             file.register_field_collection(
+                 collection, field_names.value_or(collection.list_fields()),
+                 component_names);
+           },
+           "field_collection"_a, "field_names"_a = py::none(),
+           "component_names"_a =
+               std::map<std::string, std::vector<std::string>>{},
+           R"(Register the named fields of a collection, or all of them if
+`field_names` is None; an empty list registers none. A global
+collection must come first. `component_names` maps a field name to the names
+of its component axes, in the place of the automatic ones.)")
+      .def(
+          "register_frame_variable",
+          [](FileIONetCDF & file, const std::string & name,
+             const std::vector<Index_t> & shape, const py::object & type,
+             const py::object & fill_value) {
+            const py::dtype dtype{py::dtype::from_args(type)};
+            py::array fill(dtype, std::vector<py::ssize_t>{});
+            if (not fill_value.is_none()) {
+              // same-kind cast of a single value, as for the values
+              py::module_::import("numpy").attr("copyto")(
+                  fill, fill_value, "casting"_a = "same_kind");
+            }
+            file.register_frame_variable(
+                name, shape, data_type_of(dtype),
+                fill_value.is_none() ? nullptr : fill.data());
+            return frame_variable_view(file, name);
+          },
+          "name"_a, "shape"_a, "dtype"_a, "fill_value"_a = py::none(),
+          R"(Register a quantity without grid that has one value per frame, the
+same on every process. Returns a numpy array that views its buffer: what is
+assigned to it is written with the next frame, and a read sets it.)")
+      .def("frame_variable", &frame_variable_view, "name"_a,
+           "The numpy view of a per-frame variable")
+      .def(
+          "frame_variable_fill_value",
+          [](FileIONetCDF & file, const std::string & name) -> py::object {
+            FrameVariable & variable{file.get_frame_variable(name)};
+            if (variable.fill_value.empty()) {
+              return py::none();
+            }
+            py::array fill(dtype_of(variable.type),
+                           std::vector<py::ssize_t>{});
+            std::memcpy(fill.mutable_data(), variable.fill_value.data(),
+                        variable.fill_value.size());
+            return fill.attr("__getitem__")(py::tuple());
+          },
+          "name"_a,
+          "The value that marks a missing one, or None if there is none")
+      .def("register_coordinate", &FileIONetCDF::register_coordinate, "axis"_a,
+           "values"_a, "units"_a = "",
+           "Positions of the grid points of the whole domain along an axis")
+      .def("append_frame", &FileIONetCDF::append_frame, py::keep_alive<0, 1>())
+      .def("__getitem__", &FileIONetCDF::operator[], "frame_index"_a,
+           py::keep_alive<0, 1>())
+      .def("__len__", &FileIONetCDF::size)
+      .def("read", &read_frame, "frame"_a, "field_names"_a = py::none())
+      .def("write", &write_frame, "frame"_a, "field_names"_a = py::none(),
+           write_doc)
+      .def("sync", &FileIONetCDF::sync,
+           "Have the file on disk reflect what was written")
+      .def("close", &FileIONetCDF::close)
+      .def_property_readonly("is_open", &FileIONetCDF::is_open)
+      .def_property_readonly("communicator", &FileIONetCDF::get_communicator)
+      .def_property_readonly("staging_buffer_size",
+                             &FileIONetCDF::get_staging_buffer_size,
+                             "Size in bytes of the staging buffer")
+      .def(
+          "write_global_attribute",
+          [](FileIONetCDF & file, const std::string & name,
+             const py::object & value) {
+            file.write_global_attribute(name, attribute_value(value));
+          },
+          "att_name"_a, "value"_a)
+      .def(
+          "update_global_attribute",
+          [](FileIONetCDF & file, const std::string & old_name,
+             const std::string & new_name, const py::object & value) {
+            file.update_global_attribute(old_name, new_name,
+                                         attribute_value(value));
+          },
+          "old_att_name"_a, "new_att_name"_a, "value"_a)
+      .def("read_global_attribute", &FileIONetCDF::read_global_attribute,
+           "att_name"_a)
+      .def("read_global_attribute_names",
+           &FileIONetCDF::read_global_attribute_names)
+      .def("read_global_attributes", [](FileIONetCDF & file) {
+        py::dict attributes{};
+        for (auto & name : file.read_global_attribute_names()) {
+          attributes[py::str(name)] = file.read_global_attribute(name);
+        }
+        return attributes;
+      });
 }
+
+#else  // WITH_NETCDF_IO
+
+void add_file_io_classes(pybind11::module &) {}
+
+#endif  // WITH_NETCDF_IO

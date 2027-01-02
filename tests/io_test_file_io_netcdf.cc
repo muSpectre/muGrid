@@ -1,13 +1,13 @@
 /**
  * @file   io_test_file_io_netcdf.cc
  *
- * @author Richard Leute <richard.leute@imtek.uni-freiburg.de>
+ * @author Lars Pastewka <lars.pastewka@imtek.uni-freiburg.de>
  *
- * @date   25 Mai 2020
+ * @date   01 Jan 2027
  *
- * @brief  description
+ * @brief  Tests of FileIONetCDF, on one process and on several
  *
- * Copyright © 2020 Till Junge
+ * Copyright © 2027 Lars Pastewka
  *
  * µGrid is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public License as
@@ -33,1038 +33,626 @@
  *
  */
 
-#include <stdio.h>
-
-
-#include "io_test_file_io.hh"
-
-#include "io/file_io_netcdf.hh"
-#include "io/file_io_base.hh"
-#include "collection/field_collection_global.hh"
-#include "field/field_typed.hh"
-#include "field_access.hh"
-#include "collection/field_collection.hh"
-#include "field/state_field.hh"
-#include "memory/device.hh"
-
 #include "mpi_context.hh"
+
+#include "collection/field_collection_global.hh"
+#include "collection/field_collection_local.hh"
+#include "field/field_typed.hh"
+#include "io/file_io_netcdf.hh"
+
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstring>
+#include <memory>
 
 namespace muGrid {
   TEST_SUITE_BEGIN("file_io_netcdf");
-  namespace file_io_netcdf {
-  TEST_CASE("NetCDFDimClass") {
-    std::string dim_base_name{"test_name"};
-    int dim_size{5};
-    NetCDFDim netcdf_dim(dim_base_name, dim_size);
-  };
-
-  TEST_CASE("NetCDFVariablesClass") {
-    auto & comm{MPIContext::get_context().comm};
-    const Index_t spatial_dimension{twoD};
-    const muGrid::FieldCollection::SubPtMap_t & nb_sub_pts{{"one", 1}};
-
-    const DynGridIndex & nb_domain_grid_pts{3, 3};
-    const DynGridIndex & nb_subdomain_grid_pts{3, 3};
-    const DynGridIndex & subdomain_locations{0, 0};
-    muGrid::GlobalFieldCollection global_fc(nb_domain_grid_pts,
-                                            nb_subdomain_grid_pts,
-                                            subdomain_locations, nb_sub_pts);
-
-    muGrid::LocalFieldCollection local_fc(spatial_dimension, "local_FC",
-                                          nb_sub_pts);
-
-    const std::string & unique_name{"T4_test_field"};
-    global_fc.register_real_field(unique_name,
-                                  muGrid::ipow(spatial_dimension, 4));
-
-    local_fc.register_real_field(unique_name,
-                                 muGrid::ipow(spatial_dimension, 3));
-
-    muGrid::Field & global_field{global_fc.get_field(unique_name)};
-    muGrid::Field & local_field{local_fc.get_field(unique_name)};
-
-    NetCDFDimensions dimensions;
-    std::vector<std::shared_ptr<NetCDFDim>> dim_sp;
-    dimensions.add_field_dims_global(global_field, dim_sp);
-    dimensions.add_field_dims_local(local_field, dim_sp, comm);
-
-    NetCDFVariables variables;
-    variables.add_field_var(global_field, dim_sp);
-    variables.add_field_var(local_field, dim_sp);
-  };
-
-  TEST_CASE_FIXTURE(FileIOFixture, "FileIONetCDFCWrite") {
-    const std::string file_name{"test_file.nc"};
-    auto open_mode_w = muGrid::FileIOBase::OpenMode::Write;
-    remove(file_name.c_str());  // remove test_file if it already exists
-
-    for (auto && id_val : this->t4_field_map.enumerate_indices()) {
-      auto && index{std::get<0>(id_val)};
-      auto && value{std::get<1>(id_val)};
-
-      std::vector<Real> fill_value;
-      for (int i = 0; i < 16; i++) {
-        fill_value.push_back((index * 16 + i) * 2);
-      }
-
-      Eigen::Map<Eigen::Matrix<double, 4, 4>, 0, Eigen::Stride<0, 0>>
-          fill_value_map(fill_value.data());
-      value = fill_value_map;
-    }
-
-    for (auto && id_val : this->t2_field_map.enumerate_indices()) {
-      auto && index{std::get<0>(id_val)};
-      auto && value{std::get<1>(id_val)};
-      Real fill_value[4];
-      for (int i = 0; i < 4; i++) {
-        fill_value[i] = (index * 4 + i) * 2;
-      }
-      Eigen::Map<Eigen::Matrix<double, 2, 2>, 0, Eigen::Stride<0, 0>>
-          fill_value_map(fill_value);
-      value = fill_value_map;
-    }
-
-    int fill_value{9};
-    for (auto && id_val : this->t1_field_map.enumerate_indices()) {
-      auto && value{std::get<1>(id_val)};
-      fill_value++;
-      int fill_value_vec[2];
-      for (int i = 0; i < 2; i++) {
-        fill_value_vec[i] = fill_value * (i + 1);
-      }
-      Eigen::Map<Eigen::Matrix<int, 2, 1>, 0, Eigen::Stride<0, 0>>
-          fill_value_map(fill_value_vec);
-      value = fill_value_map;
-    }
-
-    FileIONetCDF file_io_netcdf_w(file_name, open_mode_w, this->comm);
-
-    file_io_netcdf_w.register_field_collection(this->global_fc);
-    file_io_netcdf_w.register_field_collection(this->local_fc);
-
-    // write n_frames frames
-    int n_frames{2};
-    for (int i = 0; i < n_frames; i++) {
-      for (auto && id_val : this->t4_field_map.enumerate_indices()) {
-        auto && value{std::get<1>(id_val)};
-        value *= (i + 1);
-      }
-      for (auto && id_val : this->t2_field_map.enumerate_indices()) {
-        auto && value{std::get<1>(id_val)};
-        value *= (i + 1);
-      }
-      file_io_netcdf_w.append_frame().write(this->names);
-    }
-
-    // error because you wan to access an frame out of range
-    CHECK_THROWS_AS(file_io_netcdf_w.write(2, names), muGrid::FileIOError);
-    // negative frame number
-    file_io_netcdf_w.write(-1, this->names);
-
-    // call last frame by [] operator
-    file_io_netcdf_w[-1].write(this->names);
-
-    // test no parameter write function of FileFrame
-    file_io_netcdf_w[-1].write();
-
-    file_io_netcdf_w.close();
-  };
-
-  TEST_CASE_FIXTURE(FileIOFixture, "FileIONetCDFRead") {
-    const std::string file_name{"test_file.nc"};
-    auto open_mode_r = muGrid::FileIOBase::OpenMode::Read;
-
-    // test reading of NetCDF file "test_file.nc"
-    FileIONetCDF file_io_netcdf_r(file_name, open_mode_r, this->comm);
-    file_io_netcdf_r.register_field_collection(this->global_fc);
-    file_io_netcdf_r.register_field_collection(this->local_fc);
-
-    // check if the fieds are correct
-    // loop over FileIOBase object
-    int i_frame{0};  // used to compute reference values
-    for (auto & frame : file_io_netcdf_r) {
-      frame.read(this->names);
-      for (auto && id_val : this->t4_field_map.enumerate_indices()) {
-        auto && index{std::get<0>(id_val)};
-        auto && value{std::get<1>(id_val)};
-        for (int i = 0; i < 16; i++) {
-          Real reference{
-              static_cast<Real>((index * 16 + i) * 2 * (i_frame + 1))};
-          CHECK_EQ(value(i), reference);
-        }
-      }
-      i_frame++;
-    }
-
-    int n_frames{2};
-    for (int frame = 0; frame < n_frames; frame++) {
-      file_io_netcdf_r.read(frame, this->names);
-      for (auto && id_val : this->t2_field_map.enumerate_indices()) {
-        auto && index{std::get<0>(id_val)};
-        auto && value{std::get<1>(id_val)};
-        for (int i = 0; i < 4; i++) {
-          Real reference{static_cast<Real>(index * 4 * 2 + 2 * i) *
-                         (frame + 1)};
-          CHECK_EQ(value(i), reference);
-        }
-      }
-      int fill_value{9};
-      for (auto && id_val : this->t1_field_map.enumerate_indices()) {
-        auto && value{std::get<1>(id_val)};
-        fill_value++;
-        for (int i = 0; i < 2; i++) {
-          int reference{fill_value * (i + 1)};
-          CHECK_EQ(value(i), reference);
-        }
-      }
-    }
-    file_io_netcdf_r.close();  // close file
-  };
-
-  TEST_CASE_FIXTURE(FileIOFixture, "FileIONetCDFAppend") {
-    // fields with other values than in previous write
-    for (auto && id_val : this->t4_field_map.enumerate_indices()) {
-      auto && index{std::get<0>(id_val)};
-      auto && value{std::get<1>(id_val)};
-
-      std::vector<Real> fill_value;
-      for (int i = 0; i < 16; i++) {
-        fill_value.push_back(static_cast<Real>(index * 16 + i) / 4);
-      }
-
-      Eigen::Map<Eigen::Matrix<double, 4, 4>, 0, Eigen::Stride<0, 0>>
-          fill_value_map(fill_value.data());
-      value = fill_value_map;
-    }
-
-    for (auto && id_val : this->t2_field_map.enumerate_indices()) {
-      auto && index{std::get<0>(id_val)};
-      auto && value{std::get<1>(id_val)};
-      Real fill_value[4];
-      for (int i = 0; i < 4; i++) {
-        fill_value[i] = static_cast<Real>(index * 4 * 2 + 2 * i) / 2;
-      }
-      Eigen::Map<Eigen::Matrix<double, 2, 2>, 0, Eigen::Stride<0, 0>>
-          fill_value_map(fill_value);
-      value = fill_value_map;
-    }
-
-    int fill_value{100};
-    for (auto && id_val : this->t1_field_map.enumerate_indices()) {
-      auto && value{std::get<1>(id_val)};
-      fill_value++;
-      int fill_value_vec[2];
-      for (int i = 0; i < 2; i++) {
-        fill_value_vec[i] = fill_value * (i + 1);
-      }
-      Eigen::Map<Eigen::Matrix<int, 2, 1>, 0, Eigen::Stride<0, 0>>
-          fill_value_map(fill_value_vec);
-      value = fill_value_map;
-    }
-
-    // test appending of NetCDF file "test_file.nc"
-    const std::string file_name{"test_file.nc"};
-    auto open_mode_a = muGrid::FileIOBase::OpenMode::Append;
-    FileIONetCDF file_io_netcdf_a(file_name, open_mode_a, this->comm);
-    file_io_netcdf_a.register_field_collection(this->global_fc);
-    file_io_netcdf_a.register_field_collection(this->local_fc);
-
-    // does it know about all current frames?
-    Index_t n_frames{2};
-    CHECK_EQ(file_io_netcdf_a.size(), n_frames);
-
-    // test overwrite and append!
-    Index_t frame{0};
-    file_io_netcdf_a.append_frame().write(this->names);  // should append
-    file_io_netcdf_a.write(frame, this->names);          // should overwrite
-
-    // check if the fields are correct
-    std::vector<Index_t> check_frames{
-        frame, n_frames};  // overwritten and appended frame
-    for (int frame : check_frames) {
-      // read in single frame
-      file_io_netcdf_a[frame].read(this->names);
-
-      for (auto && id_val : this->t4_field_map.enumerate_indices()) {
-        auto && index{std::get<0>(id_val)};
-        auto && value{std::get<1>(id_val)};
-        for (int i = 0; i < 16; i++) {
-          Real reference{static_cast<Real>(index * 16 + i) / 4};
-          CHECK_EQ(value(i), reference);
-        }
-      }
-
-      for (auto && id_val : this->t2_field_map.enumerate_indices()) {
-        auto && index{std::get<0>(id_val)};
-        auto && value{std::get<1>(id_val)};
-        for (int i = 0; i < 4; i++) {
-          Real reference{static_cast<Real>(index * 4 * 2 + 2 * i) / 2};
-          CHECK_EQ(value(i), reference);
-        }
-      }
-
-      int fill_value{100};
-      for (auto && id_val : this->t1_field_map.enumerate_indices()) {
-        auto && value{std::get<1>(id_val)};
-        fill_value++;
-        for (int i = 0; i < 2; i++) {
-          int reference{fill_value * (i + 1)};
-          CHECK_EQ(value(i), reference);
-        }
-      }
-    }
-    file_io_netcdf_a.close();  // close file
-  };
-
-  TEST_CASE_FIXTURE(FileIOFixtureIterator, "FileIONetCDFIterator") {
-    // write a file with several frames
-    const std::string file_name{"test_frames.nc"};
-    remove(file_name.c_str());  // remove file if it already exists
-    auto open_mode_w = muGrid::FileIOBase::OpenMode::Write;
-    FileIONetCDF file_io_netcdf_w(file_name, open_mode_w, this->comm);
-
-    file_io_netcdf_w.register_field_collection(this->global_fc);
-
-    for (int i = 0; i < 5; i++) {
-      Real fill_value_t1[2];
-      fill_value_t1[0] = i;
-      fill_value_t1[1] = i;
-      Eigen::Map<Eigen::Matrix<Real, 2, 1>, 0, Eigen::Stride<0, 0>>
-          fill_value_map_t1(fill_value_t1);
-      for (auto && id_val : this->t1_f_map.enumerate_indices()) {
-        auto && value{std::get<1>(id_val)};
-        value = fill_value_map_t1;
-      }
-
-      Real fill_value_t2[4];
-      fill_value_t2[0] = i;
-      fill_value_t2[1] = i;
-      fill_value_t2[2] = i;
-      fill_value_t2[3] = i;
-      Eigen::Map<Eigen::Matrix<Real, 2, 2>, 0, Eigen::Stride<0, 0>>
-          fill_value_map_t2(fill_value_t2);
-      for (auto && id_val : this->t2_f_map.enumerate_indices()) {
-        auto && value{std::get<1>(id_val)};
-        value = fill_value_map_t2;
-      }
-
-      file_io_netcdf_w.append_frame().write(this->names);
-    }
-
-    // iterate over FileIONetCDF object
-    // std::cout << "\nbefore loop" << std::endl;
-    // const FileFrame & frame{*(file_io_netcdf_w.begin())};
-    // frame.read();
-    // frame.write();
-    for (FileFrame frame : file_io_netcdf_w) {
-      frame.read(this->names);
-      // TODO(RLeute): check for equality of read frame!
-    }
-  };
-
-  TEST_CASE_FIXTURE(FileIOFixture, "LocalFCSameNames") {
-    const std::string file_name{"LFC_same_names.nc"};
-    remove(file_name.c_str());  // remove file if it already exists
-    auto open_mode_w = muGrid::FileIOBase::OpenMode::Write;
-    FileIONetCDF file_io_netcdf(file_name, open_mode_w, this->comm);
-
-    file_io_netcdf.register_field_collection(this->global_fc);
-    file_io_netcdf.register_field_collection(this->local_fc);
-
-    // second Local Field Collection wit same name as first one
-    LocalFieldCollection local_fc_2(this->spatial_dimension,
-                                    this->local_fc.get_name(),
-                                    this->nb_sub_pts_local);
-    local_fc_2.register_field<int>(
-        "lfc_2_field", muGrid::ipow(this->spatial_dimension, 1), this->quad);
-    for (size_t index = 2; index < 7; index++) {
-      local_fc_2.add_pixel(index);
-    }
-    local_fc_2.initialise();
-
-    CHECK_THROWS_AS(file_io_netcdf.register_field_collection(local_fc_2),
-                    muGrid::FieldCollectionError);
-  }
-
-  TEST_CASE_FIXTURE(FileIOFixture, "WriteStateFields") {
-    const std::string file_name{"test_statefields.nc"};
-    remove(file_name.c_str());  // remove file if it already exists
-    auto open_mode = muGrid::FileIOBase::OpenMode::Write;
-    FileIONetCDF file_io_netcdf(file_name, open_mode, this->comm);
-
-    // construct a statefield in the global and local field collection
-    const std::string glob_sf_name{"glob_state_field"};
-    const std::string loc_sf_name{"local_state_field"};
-    const Index_t glob_nb_mem{3};
-    const Index_t loc_nb_mem{1};
-    Index_t nb_components{};
-    std::string sub_division{};
-    for (auto & element : this->nb_sub_pts) {
-      nb_components = element.second;
-      sub_division = element.first;
-    }
-    TypedStateField<Real> & glob_state_field{
-        this->global_fc.register_state_field<Real>(
-            glob_sf_name, glob_nb_mem, nb_components, sub_division)};
-
-    TypedStateField<int> & loc_state_field{
-        this->local_fc.register_state_field<int>(loc_sf_name, loc_nb_mem,
-                                                 nb_components, sub_division)};
-
-    for (int i = 1; i <= glob_nb_mem + 1; i++) {
-      // fill values into the global state field
-      TypedField<Real> & current_state_field{glob_state_field.current()};
-      current_state_field.eigen_vec().setConstant(glob_nb_mem + 1 - i);
-      glob_state_field.cycle();
-    }
-    // reorder state field such that its values are increasing in history
-    // (0,1,2,3)
-    glob_state_field.cycle();
-    glob_state_field.cycle();
-    glob_state_field.cycle();
-
-    for (int i = 1; i <= loc_nb_mem + 1; i++) {
-      // fill values into the local state field
-      TypedField<int> & current_state_field{loc_state_field.current()};
-      current_state_field.eigen_vec().setConstant(loc_nb_mem + 1 - i);
-      loc_state_field.cycle();
-    }
-
-    std::vector<std::string> field_names{};
-    std::vector<std::string> state_field_unique_prefixes{glob_sf_name};
-    file_io_netcdf.register_field_collection(this->global_fc, field_names,
-                                             state_field_unique_prefixes);
-    file_io_netcdf.register_field_collection(this->local_fc, field_names);
-
-    // double registration raises error
-    CHECK_THROWS_AS(file_io_netcdf.register_field_collection(this->global_fc),
-                    muGrid::FileIOError);
-
-    // write frame 0
-    file_io_netcdf.append_frame().write();
-
-    // change values of global and local state field + cycle
-    for (int i = 1; i <= glob_nb_mem + 1; i++) {
-      // fill values into the global state field
-      TypedField<Real> & current_state_field{glob_state_field.current()};
-      current_state_field.eigen_vec().setConstant(glob_nb_mem + 5 - i);
-      glob_state_field.cycle();
-    }
-    glob_state_field.cycle();
-    glob_state_field.cycle();
-    glob_state_field.cycle();
-
-    for (int i = 1; i <= loc_nb_mem + 1; i++) {
-      // fill values into the local state field
-      TypedField<int> & current_state_field{loc_state_field.current()};
-      current_state_field.eigen_vec().setConstant(loc_nb_mem + 3 - i);
-      loc_state_field.cycle();
-    }
-
-    loc_state_field.cycle();
-
-    // write frame 2
-    file_io_netcdf.append_frame().write();
-    file_io_netcdf.close();
-  }
-
-  TEST_CASE_FIXTURE(FileIOFixture, "AppendStateFields") {
-    const std::string file_name{"test_statefields.nc"};
-    auto open_mode = muGrid::FileIOBase::OpenMode::Append;
-    FileIONetCDF file_io_netcdf(file_name, open_mode, this->comm);
-
-    // construct a statefield in the global and local field collection
-    const std::string glob_sf_name{"glob_state_field"};
-    const std::string loc_sf_name{"local_state_field"};
-    const Index_t glob_nb_mem{3};
-    const Index_t loc_nb_mem{1};
-    Index_t nb_components{};
-    std::string sub_division{};
-    for (auto & element : this->nb_sub_pts) {
-      nb_components = element.second;
-      sub_division = element.first;
-    }
-    TypedStateField<Real> & glob_state_field{
-        this->global_fc.register_state_field<Real>(
-            glob_sf_name, glob_nb_mem, nb_components, sub_division)};
-
-    TypedStateField<int> & loc_state_field{
-        this->local_fc.register_state_field<int>(loc_sf_name, loc_nb_mem,
-                                                 nb_components, sub_division)};
-
-    std::vector<std::string> field_names{};
-    std::vector<std::string> state_field_unique_prefixes{glob_sf_name};
-    file_io_netcdf.register_field_collection(this->global_fc, field_names,
-                                             state_field_unique_prefixes);
-    file_io_netcdf.register_field_collection(this->local_fc, field_names);
-
-    for (int i = 1; i <= glob_nb_mem + 1; i++) {
-      // fill values into the global state field
-      TypedField<Real> & current_state_field{glob_state_field.current()};
-      current_state_field.eigen_vec().setConstant(glob_nb_mem + 9 - i);
-      glob_state_field.cycle();
-    }
-    glob_state_field.cycle();
-
-    for (int i = 1; i <= loc_nb_mem + 1; i++) {
-      // fill values into the local state field
-      TypedField<int> & current_state_field{loc_state_field.current()};
-      current_state_field.eigen_vec().setConstant(loc_nb_mem + 5 - i);
-      loc_state_field.cycle();
-    }
-    loc_state_field.cycle();
-
-    file_io_netcdf.append_frame().write();  // append frame 2
-    file_io_netcdf.close();
-  }
-
-  TEST_CASE_FIXTURE(FileIOFixture, "ReadStateFields") {
-    const std::string file_name{"test_statefields.nc"};
-    auto open_mode = muGrid::FileIOBase::OpenMode::Read;
-    FileIONetCDF file_io_netcdf(file_name, open_mode, this->comm);
-
-    // construct a statefield in the global and local field collection
-    const std::string glob_sf_name{"glob_state_field"};
-    const std::string loc_sf_name{"local_state_field"};
-    const Index_t glob_nb_mem{3};
-    const Index_t loc_nb_mem{1};
-    Index_t nb_components{};
-    std::string sub_division{};
-    for (auto & element : this->nb_sub_pts) {
-      nb_components = element.second;
-      sub_division = element.first;
-    }
-    TypedStateField<Real> & glob_state_field{
-        this->global_fc.register_state_field<Real>(
-            glob_sf_name, glob_nb_mem, nb_components, sub_division)};
-
-    TypedStateField<int> & loc_state_field{
-        this->local_fc.register_state_field<int>(loc_sf_name, loc_nb_mem,
-                                                 nb_components, sub_division)};
-
-    std::vector<std::string> field_names{};
-    std::vector<std::string> state_field_unique_prefixes{glob_sf_name};
-    file_io_netcdf.register_field_collection(this->global_fc, field_names,
-                                             state_field_unique_prefixes);
-    file_io_netcdf.register_field_collection(this->local_fc, field_names);
-
-    // cycle the global state field to see if it is coorect read in
-    glob_state_field.cycle();
-    glob_state_field.cycle();
-
-    // check reading frame 0
-    std::vector<std::string> read_field_names{glob_sf_name, loc_sf_name};
-    file_io_netcdf.read(0, read_field_names);
-
-    CHECK_EQ(glob_state_field.current().eigen_vec()(0, 0), 0);
-    CHECK_EQ(glob_state_field.old(1).eigen_vec()(0, 0), 1);
-    CHECK_EQ(glob_state_field.old(2).eigen_vec()(0, 0), 2);
-    CHECK_EQ(glob_state_field.old(3).eigen_vec()(0, 0), 3);
-
-    CHECK_EQ(loc_state_field.current().eigen_vec()(0, 0), 1);
-    CHECK_EQ(loc_state_field.old(1).eigen_vec()(0, 0), 0);
-
-    // check reading frame 1
-    file_io_netcdf.read(1);
-    CHECK_EQ(glob_state_field.current().eigen_vec()(0, 0), 4);
-    CHECK_EQ(glob_state_field.old(1).eigen_vec()(0, 0), 5);
-    CHECK_EQ(glob_state_field.old(2).eigen_vec()(0, 0), 6);
-    CHECK_EQ(glob_state_field.old(3).eigen_vec()(0, 0), 7);
-
-    CHECK_EQ(loc_state_field.current().eigen_vec()(0, 0), 2);
-    CHECK_EQ(loc_state_field.old(1).eigen_vec()(0, 0), 3);
-
-    // check reading frame 2
-    file_io_netcdf.read(2);
-    CHECK_EQ(glob_state_field.current().eigen_vec()(0, 0), 10);
-    CHECK_EQ(glob_state_field.old(1).eigen_vec()(0, 0), 11);
-    CHECK_EQ(glob_state_field.old(2).eigen_vec()(0, 0), 8);
-    CHECK_EQ(glob_state_field.old(3).eigen_vec()(0, 0), 9);
-
-    CHECK_EQ(loc_state_field.current().eigen_vec()(0, 0), 4);
-    CHECK_EQ(loc_state_field.old(1).eigen_vec()(0, 0), 5);
-
-    file_io_netcdf.close();
-  }
-
-  TEST_CASE_FIXTURE(FileIOFixture, "GlobalAttributesWriteMode") {
-    // WRITE-MODE
-    const std::string file_name{"test_global_attributes.nc"};
-    remove(file_name.c_str());  // remove file if it already exists
-    auto open_mode_w = muGrid::FileIOBase::OpenMode::Write;
-    FileIONetCDF file_io_netcdf_w(file_name, open_mode_w, this->comm);
-    file_io_netcdf_w.write_global_attribute(this->global_att_1_name,
-                                            this->global_att_1_value);
-
-    // register something else than global attributes, a NetCDF file with only
-    // global attributes is empty.
-    file_io_netcdf_w.register_field_collection(this->global_fc);
-
-    // error for double registration of global attributes
-    CHECK_THROWS_AS(file_io_netcdf_w.write_global_attribute(
-                        this->global_att_1_name, this->global_att_1_value),
-                    muGrid::FileIOError);
-
-    // check registration of global att after field registration
-    file_io_netcdf_w.write_global_attribute(this->global_att_2_name,
-                                            this->global_att_2_value);
-
-    // error registration after write()
-    file_io_netcdf_w.append_frame().write();
-    CHECK_THROWS_AS(file_io_netcdf_w.write_global_attribute(
-                        this->global_att_2_name, this->global_att_2_value),
-                    muGrid::FileIOError);
-
-    // check read_global_att_names()
-    std::vector<std::string> global_att_names_ref{
-        this->global_att_names_default};
-    global_att_names_ref.push_back(global_att_1_name);
-    global_att_names_ref.push_back(global_att_2_name);
-    const std::vector<std::string> global_att_names{
-        file_io_netcdf_w.read_global_attribute_names()};
-    CHECK_EQ(global_att_names.size(), global_att_names_ref.size());
-    for (size_t i{0}; i < global_att_names.size(); i++) {
-      CHECK_EQ(global_att_names[i], global_att_names_ref[i]);
-    }
-    // check read_global_att()
-    CHECK(file_io_netcdf_w.read_global_attribute(this->global_att_1_name)
-              .equal_value(this->global_att_1_value.data()));
-    CHECK(file_io_netcdf_w.read_global_attribute(this->global_att_2_name)
-              .equal_value(this->global_att_2_value.data()));
-
-    file_io_netcdf_w.close();
-  }
-
-  TEST_CASE_FIXTURE(FileIOFixture, "GlobalAttributesReadMode") {
-    // READ-MODE
-    const std::string file_name{"test_global_attributes.nc"};
-    auto open_mode_r = muGrid::FileIOBase::OpenMode::Read;
-    FileIONetCDF file_io_netcdf_r(file_name, open_mode_r, this->comm);
-    std::vector<std::string> global_att_names_ref{
-        this->global_att_names_default};
-    global_att_names_ref.push_back(global_att_1_name);
-    global_att_names_ref.push_back(global_att_2_name);
-    const std::vector<std::string> global_att_names{
-        file_io_netcdf_r.read_global_attribute_names()};
-    CHECK_EQ(global_att_names.size(), global_att_names_ref.size());
-    for (size_t i{0}; i < global_att_names.size(); i++) {
-      CHECK_EQ(global_att_names[i], global_att_names_ref[i]);
-    }
-    for (auto & g_att_name : global_att_names) {
-      file_io_netcdf_r.read_global_attribute(g_att_name);
-    }
-  }
-
-  TEST_CASE_FIXTURE(FileIOFixture, "GlobalAttributesAppendMode") {
-    // APPEND-MODE
-    const std::string file_name{"test_global_attributes.nc"};
-    auto open_mode_a = muGrid::FileIOBase::OpenMode::Append;
-    FileIONetCDF file_io_netcdf_r(file_name, open_mode_a, this->comm);
-    std::vector<std::string> global_att_names_ref{
-        this->global_att_names_default};
-    global_att_names_ref.push_back(global_att_1_name);
-    global_att_names_ref.push_back(global_att_2_name);
-    const std::vector<std::string> global_att_names{
-        file_io_netcdf_r.read_global_attribute_names()};
-    CHECK_EQ(global_att_names.size(), global_att_names_ref.size());
-    for (size_t i{0}; i < global_att_names.size(); i++) {
-      CHECK_EQ(global_att_names[i], global_att_names_ref[i]);
-    }
-    for (auto & g_att_name : global_att_names) {
-      file_io_netcdf_r.read_global_attribute(g_att_name);
-    }
-  }
-
-  // Tests for Phase 1 refactoring improvements
-  TEST_CASE("NetCDFAttVariantStorage") {
-    // Test 1.2: Variant-based attribute storage
-    // Verify that all attribute types are correctly stored and retrieved
-
-    // Test char vector
-    std::vector<char> char_values{'h', 'e', 'l', 'l', 'o'};
-    muGrid::NetCDFAtt att_char("test_char", char_values);
-    CHECK_EQ(att_char.get_data_type(), muGrid::MU_NC_CHAR);
-    CHECK_EQ(att_char.get_nelems(), 5);
-    // Verify individual elements instead of comparing vectors
-    const auto & retrieved_char = att_char.get_typed_value_c();
-    CHECK_EQ(retrieved_char[0], 'h');
-    CHECK_EQ(retrieved_char.size(), size_t(5));
-
-    // Test int vector
-    std::vector<muGrid::Int> int_values{1, 2, 3, 4, 5};
-    muGrid::NetCDFAtt att_int("test_int", int_values);
-    CHECK_EQ(att_int.get_data_type(), muGrid::MU_NC_INT);
-    CHECK_EQ(att_int.get_nelems(), 5);
-    const auto & retrieved_int = att_int.get_typed_value_i();
-    CHECK_EQ(retrieved_int[0], 1);
-    CHECK_EQ(retrieved_int.size(), size_t(5));
-
-    // Test uint vector
-    std::vector<muGrid::Uint> uint_values{10, 20, 30};
-    muGrid::NetCDFAtt att_uint("test_uint", uint_values);
-    CHECK_EQ(att_uint.get_data_type(), muGrid::MU_NC_UINT);
-    CHECK_EQ(att_uint.get_nelems(), 3);
-    const auto & retrieved_uint = att_uint.get_typed_value_ui();
-    CHECK_EQ(retrieved_uint[0], 10u);
-    CHECK_EQ(retrieved_uint.size(), size_t(3));
-
-    // Test Index_t vector
-    std::vector<muGrid::Index_t> index_values{100, 200, 300, 400};
-    muGrid::NetCDFAtt att_index("test_index", index_values);
-    CHECK_EQ(att_index.get_data_type(), muGrid::MU_NC_INDEX_T);
-    CHECK_EQ(att_index.get_nelems(), 4);
-    const auto & retrieved_index = att_index.get_typed_value_l();
-    CHECK_EQ(retrieved_index[0], 100);
-    CHECK_EQ(retrieved_index.size(), size_t(4));
-
-    // Test Real vector
-    std::vector<muGrid::Real> real_values{1.5, 2.5, 3.5};
-    muGrid::NetCDFAtt att_real("test_real", real_values);
-    CHECK_EQ(att_real.get_data_type(), muGrid::MU_NC_REAL);
-    CHECK_EQ(att_real.get_nelems(), 3);
-    const auto & retrieved_real = att_real.get_typed_value_d();
-    CHECK_EQ(retrieved_real[0], 1.5);
-    CHECK_EQ(retrieved_real.size(), size_t(3));
-  }
-
-  TEST_CASE("NetCDFAttVariantDataSize") {
-    // Test that variant-based storage correctly computes data sizes
-    std::vector<char> char_vals{'a', 'b', 'c'};
-    muGrid::NetCDFAtt att_char("test", char_vals);
-    CHECK_EQ(att_char.get_data_size(), 3 * sizeof(char));
-
-    std::vector<muGrid::Real> real_vals{1.0, 2.0};
-    muGrid::NetCDFAtt att_real("test", real_vals);
-    CHECK_EQ(att_real.get_data_size(), 2 * sizeof(muGrid::Real));
-  }
-
-  TEST_CASE("NetCDFAttVariantGetValue") {
-    // Test that get_value() correctly returns void pointer to variant data
-    std::vector<muGrid::Int> int_values{42, 84};
-    muGrid::NetCDFAtt att("test", int_values);
-
-    const void * ptr = att.get_value();
-    const muGrid::Int * int_ptr = static_cast<const muGrid::Int *>(ptr);
-    CHECK_EQ(int_ptr[0], 42);
-    CHECK_EQ(int_ptr[1], 84);
-  }
-
-  TEST_CASE("NetCDFAttVariantGetValueAsString") {
-    // Test that get_value_as_string() works with variant storage
-    // Use a string directly which has a built-in vector serialization
-    std::string test_str{"test_value"};
-    muGrid::NetCDFAtt att("test", test_str);
-    std::string str_value = att.get_value_as_string();
-    // String formatting produces output, just verify non-empty
-    CHECK(!str_value.empty());
-  }
-
-  TEST_CASE("NetCDFAttVariantStringConstructor") {
-    // Test convenience constructor for strings using variant
-    std::string test_string{"hello world"};
-    muGrid::NetCDFAtt att("test", test_string);
-    CHECK_EQ(att.get_data_type(), muGrid::MU_NC_CHAR);
-    CHECK_EQ(att.get_nelems(), test_string.size());
-
-    // String should be stored as char vector
-    const std::vector<char> & char_vals = att.get_typed_value_c();
-    std::string retrieved(char_vals.begin(), char_vals.end());
-    CHECK_EQ(retrieved, test_string);
-  }
-
-  TEST_CASE("NetCDFAttVariantEqualValue") {
-    // Test that equal_value() works correctly with variant storage
-    std::vector<muGrid::Real> real_values{1.5, 2.5, 3.5};
-    muGrid::NetCDFAtt att("test", real_values);
-
-    // Create matching void pointer - must have same size and values
-    std::vector<muGrid::Real> same_values{1.5, 2.5, 3.5};
-    void * ptr = same_values.data();
-    // equal_value should recognize that the content is the same
-    bool is_equal = att.equal_value(ptr);
-    CHECK(is_equal);
-
-    // Create non-matching void pointer - different final value
-    std::vector<muGrid::Real> diff_values{1.5, 2.5, 4.0};
-    void * diff_ptr = diff_values.data();
-    // equal_value should recognize that the content is different
-    bool is_not_equal = att.equal_value(diff_ptr);
-    CHECK(!is_not_equal);
-  }
-
-  TEST_CASE("NetCDFDimensionStartValueComputation") {
-    // Test 1.1: Dimension layout helper methods
-    const muGrid::FieldCollection::SubPtMap_t & nb_sub_pts{{"one", 1}};
-
-    const DynGridIndex & nb_domain_grid_pts{3, 3};
-    const DynGridIndex & nb_subdomain_grid_pts{3, 3};
-    const DynGridIndex & subdomain_locations{0, 0};
-    muGrid::GlobalFieldCollection global_fc(nb_domain_grid_pts,
-                                            nb_subdomain_grid_pts,
-                                            subdomain_locations, nb_sub_pts);
-
-    const std::string & unique_name{"test_field"};
-    global_fc.register_real_field(unique_name, 1);
-
-    muGrid::Field & field{global_fc.get_field(unique_name)};
-
-    NetCDFDimensions dimensions;
-    std::vector<std::shared_ptr<NetCDFDim>> dim_sp;
-    dimensions.add_field_dims_global(field, dim_sp);
-
-    // Create a NetCDFVar to test dimension computation
-    NetCDFVariables variables;
-    NetCDFVarBase & var{variables.add_field_var(field, dim_sp)};
-
-    // Test that get_start_global() successfully computes start values
-    // using the extracted helper methods. Verify it returns non-empty vector
-    auto starts = var.get_start_global(0);
-    CHECK(!starts.empty());
-    // Start indices are an unsigned type, so they are non-negative by
-    // construction; the frame dimension (first entry) is 0 for frame 0.
-    CHECK_EQ(starts[0], 0u);
-  }
-
-  TEST_CASE("NetCDFAttributeTypeDetection") {
-    // Test that attribute types are correctly detected from constructors
-    // This ensures variant assignment is type-safe
-
-    // Implicit type detection
-    std::vector<char> c{'x'};
-    muGrid::NetCDFAtt att_c("c", c);
-    CHECK_EQ(att_c.get_data_type(), muGrid::MU_NC_CHAR);
-
-    std::vector<muGrid::Int> i{42};
-    muGrid::NetCDFAtt att_i("i", i);
-    CHECK_EQ(att_i.get_data_type(), muGrid::MU_NC_INT);
-
-    std::vector<muGrid::Uint> u{99};
-    muGrid::NetCDFAtt att_u("u", u);
-    CHECK_EQ(att_u.get_data_type(), muGrid::MU_NC_UINT);
-
-    std::vector<muGrid::Index_t> l{999};
-    muGrid::NetCDFAtt att_l("l", l);
-    CHECK_EQ(att_l.get_data_type(), muGrid::MU_NC_INDEX_T);
-
-    std::vector<muGrid::Real> d{3.14};
-    muGrid::NetCDFAtt att_d("d", d);
-    CHECK_EQ(att_d.get_data_type(), muGrid::MU_NC_REAL);
-  }
 
   namespace {
-    //! what the layout tests store at pixel (ix, iy), component and
-    //! sub-point: independent of how the field lies in memory
-    Real coordinate_value(Index_t ix, Index_t iy, Index_t component,
-                          Index_t sub_pt) {
-      return static_cast<Real>(ix * 1000 + iy * 100 + component * 10 +
-                               sub_pt) +
-             0.5;
-    }
+    using OpenMode = FileIONetCDF::OpenMode;
+    using DataType = FileIONetCDF::DataType;
 
-    //! fills a field on a 3 x 4 grid by coordinate
-    void fill_by_coordinate(const muGrid::GlobalFieldCollection & fc,
-                            muGrid::TypedField<Real> & field) {
-      for (Index_t iy{0}; iy < 4; ++iy) {
-        for (Index_t ix{0}; ix < 3; ++ix) {
-          const Index_t pixel{fc.get_index(DynGridIndex{ix, iy})};
-          for (Index_t c{0}; c < field.get_nb_components(); ++c) {
-            for (Index_t s{0}; s < field.get_nb_sub_pts(); ++s) {
-              muGrid::testGoodies::entry(field, c, s, pixel) =
-                  coordinate_value(ix, iy, c, s);
+    /**
+     * A grid cut into slabs along the first axis, one per process, with a
+     * layer of ghosts around each. Every entry of a field is a function of
+     * its place in the domain, so that a field read back is checked whatever
+     * the decomposition it was written with.
+     */
+    struct Grid {
+      explicit Grid(std::vector<Index_t> domain,
+                    FieldCollection::SubPtMap_t sub_pts = {{"quad", 2}},
+                    Index_t nb_ghosts = 1)
+          : comm{MPIContext::get_context().comm}, domain{domain},
+            nb_ghosts{nb_ghosts} {
+        const Index_t size{comm.size()}, rank{comm.rank()};
+        shape = domain;
+        location.assign(domain.size(), 0);
+        shape[0] = domain[0] / size + (rank < domain[0] % size);
+        location[0] =
+            rank * (domain[0] / size) + std::min(rank, domain[0] % size);
+        const Dim_t dim{static_cast<Dim_t>(domain.size())};
+        DynGridIndex nb_domain(dim), with_ghosts(dim), start(dim),
+            ghosts(dim);
+        for (Dim_t axis{0}; axis < dim; ++axis) {
+          nb_domain[axis] = domain[axis];
+          with_ghosts[axis] = shape[axis] + 2 * nb_ghosts;
+          start[axis] = location[axis] - nb_ghosts;
+          ghosts[axis] = nb_ghosts;
+        }
+        collection = std::make_unique<GlobalFieldCollection>(
+            nb_domain, with_ghosts, start, sub_pts, ghosts, ghosts);
+      }
+
+      //! Call f(index in the buffer of one entry, index in the domain or -1
+      //! for a ghost) for every pixel of the buffer
+      template <class F>
+      void for_pixels(F && f) const {
+        std::vector<Index_t> padded_shape(3, 1), padded_location(3, 0),
+            padded_domain(3, 1);
+        const auto shift{3 - domain.size()};
+        for (size_t axis{0}; axis < domain.size(); ++axis) {
+          padded_shape[shift + axis] = shape[axis];
+          padded_location[shift + axis] = location[axis];
+          padded_domain[shift + axis] = domain[axis];
+        }
+        Index_t index{0};
+        auto extent{[&](int axis) {
+          return padded_shape[axis] +
+                 (axis >= static_cast<int>(shift) ? 2 * nb_ghosts : 0);
+        }};
+        auto interior{[&](int axis, Index_t i) {
+          const Index_t ghosts{axis >= static_cast<int>(shift) ? nb_ghosts
+                                                                : 0};
+          return i >= ghosts and i < ghosts + padded_shape[axis]
+                     ? i - ghosts + padded_location[axis]
+                     : Index_t{-1};
+        }};
+        for (Index_t i{0}; i < extent(0); ++i) {
+          for (Index_t j{0}; j < extent(1); ++j) {
+            for (Index_t k{0}; k < extent(2); ++k, ++index) {
+              const Index_t x{interior(0, i)}, y{interior(1, j)},
+                  z{interior(2, k)};
+              f(index, x < 0 or y < 0 or z < 0
+                           ? Index_t{-1}
+                           : (x * padded_domain[1] + y) * padded_domain[2] +
+                                 z);
             }
           }
         }
       }
+
+      //! Set every entry without ghosts to its value in `frame`, and every
+      //! ghost to `ghost_value`
+      template <class T>
+      void fill(Field & field, Index_t frame, T ghost_value = -1) const {
+        T * data{dynamic_cast<TypedField<T> &>(field).data()};
+        const Index_t nb_pixels{field.get_nb_buffer_pixels()};
+        const Index_t nb_entries{field.get_nb_components() *
+                                 field.get_nb_sub_pts()};
+        for_pixels([&](Index_t index, Index_t global) {
+          for (Index_t entry{0}; entry < nb_entries; ++entry) {
+            data[entry * nb_pixels + index] =
+                global < 0 ? ghost_value
+                           : static_cast<T>(value(entry, global, frame));
+          }
+        });
+      }
+
+      //! Number of entries that differ from fill(field, frame, ghost_value)
+      template <class T>
+      Index_t nb_wrong(Field & field, Index_t frame, T ghost_value = -1) const {
+        const T * data{dynamic_cast<TypedField<T> &>(field).data()};
+        const Index_t nb_pixels{field.get_nb_buffer_pixels()};
+        const Index_t nb_entries{field.get_nb_components() *
+                                 field.get_nb_sub_pts()};
+        Index_t count{0};
+        for_pixels([&](Index_t index, Index_t global) {
+          for (Index_t entry{0}; entry < nb_entries; ++entry) {
+            count += data[entry * nb_pixels + index] !=
+                     (global < 0 ? ghost_value
+                                 : static_cast<T>(value(entry, global, frame)));
+          }
+        });
+        return comm.sum(count);
+      }
+
+      static Index_t value(Index_t entry, Index_t global, Index_t frame) {
+        return 100000 * frame + 1000 * entry + global;
+      }
+
+      Communicator comm;
+      std::vector<Index_t> domain, shape{}, location{};
+      Index_t nb_ghosts;
+      std::unique_ptr<GlobalFieldCollection> collection{};
+    };
+
+    //! A file name that no other test uses, whatever runs at the same time
+    std::string file_name(const std::string & test) {
+      auto & comm{MPIContext::get_context().comm};
+      // the process id, as the same tests run in two test suites
+      int pid{static_cast<int>(getpid())};
+      pid = comm.bcast(pid, 0);
+      const std::string name{"file_io_" + test + "_" + std::to_string(pid) +
+                             ".nc"};
+      if (comm.rank() == 0) {
+        std::remove(name.c_str());
+      }
+      comm.barrier();
+      return name;
     }
 
-    //! checks a field on a 3 x 4 grid by coordinate
-    void check_by_coordinate(const muGrid::GlobalFieldCollection & fc,
-                             const muGrid::TypedField<Real> & field) {
-      for (Index_t iy{0}; iy < 4; ++iy) {
-        for (Index_t ix{0}; ix < 3; ++ix) {
-          const Index_t pixel{fc.get_index(DynGridIndex{ix, iy})};
-          for (Index_t c{0}; c < field.get_nb_components(); ++c) {
-            for (Index_t s{0}; s < field.get_nb_sub_pts(); ++s) {
-              CHECK_EQ(muGrid::testGoodies::entry(field, c, s, pixel),
-                       coordinate_value(ix, iy, c, s));
-            }
-          }
+    //! Remove the file of a test when the test is through
+    struct Removed {
+      std::string name;
+      ~Removed() {
+        if (MPIContext::get_context().comm.rank() == 0) {
+          std::remove(name.c_str());
         }
       }
+    };
+
+    std::vector<std::string> dimensions_of(const FileIONetCDF & file,
+                                           const std::string & variable) {
+      const auto schema{file.get_schema()};
+      const auto * found{schema.find_variable(variable)};
+      REQUIRE(found != nullptr);
+      return found->dimensions;
     }
   }  // namespace
 
-  // Reading a variable into a field of a different scalar type must
-  // *convert* between the file's external type and the memory type -- the
-  // PnetCDF flexible API does so natively and the serial backend dispatches
-  // to the typed nc_get_varm_* calls to match. The untyped nc_get_varm
-  // performs no conversion, so dispatching to it instead would make reading a
-  // float variable into a double field silently reinterpret the raw bytes.
-  TEST_CASE("DtypeConversionRead") {
-    auto & comm{MPIContext::get_context().comm};
-    const DynGridIndex nb_domain_grid_pts{3, 4};
-    const DynGridIndex nb_subdomain_grid_pts{3, 4};
-    const DynGridIndex subdomain_locations{0, 0};
-    const std::vector<std::string> field_names{"f"};
-
-    // write a float (NC_FLOAT) variable
-    muGrid::GlobalFieldCollection w_fc{nb_domain_grid_pts,
-                                       nb_subdomain_grid_pts,
-                                       subdomain_locations};
-    auto & w_field{dynamic_cast<muGrid::TypedField<float> &>(
-        w_fc.register_field<float>(field_names[0], 1))};
-    auto w_vec{w_field.eigen_vec()};
-    for (Index_t i{0}; i < w_vec.size(); ++i) {
-      w_vec(i) = static_cast<float>(i) + 0.25f;
-    }
-    const std::string file_name{"test_dtype_conversion_io.nc"};
-    {
-      muGrid::FileIONetCDF w(file_name,
-                             muGrid::FileIOBase::OpenMode::Overwrite, comm);
-      w.register_field_collection(w_fc, field_names);
-      w.append_frame().write(field_names);
-    }
-
-    // read it back into a double field: float -> double is exact
-    muGrid::GlobalFieldCollection r_fc{nb_domain_grid_pts,
-                                       nb_subdomain_grid_pts,
-                                       subdomain_locations};
-    auto & r_field{dynamic_cast<muGrid::TypedField<Real> &>(
-        r_fc.register_real_field(field_names[0], 1))};
-    {
-      muGrid::FileIONetCDF r(file_name, muGrid::FileIOBase::OpenMode::Read,
-                             comm);
-      r.register_field_collection(r_fc, field_names);
-      r.read(0, field_names);
-    }
-    auto r_vec{r_field.eigen_vec()};
-    for (Index_t i{0}; i < w_vec.size(); ++i) {
-      CHECK_EQ(r_vec(i), static_cast<Real>(w_vec(i)));
+  /* ---------------------------------------------------------------------- */
+  TEST_CASE("fields_round_trip_without_their_ghosts") {
+    const std::string name{file_name("fields")};
+    const Removed removed{name};
+    for (const std::vector<Index_t> & domain :
+         {std::vector<Index_t>{9, 5}, std::vector<Index_t>{8, 3, 4}}) {
+      const Index_t dim{static_cast<Index_t>(domain.size())};
+      {
+        Grid grid{domain};
+        auto & fc{*grid.collection};
+        auto & strain{fc.register_real_field("strain", Shape_t{dim, dim},
+                                             "quad")};
+        auto & stress{fc.register_real_field("stress", Shape_t{6})};
+        auto & ids{fc.register_int_field("ids", Shape_t{})};
+        auto & single{fc.register_field<Real32>("single", Shape_t{dim})};
+        FileIONetCDF file{name, OpenMode::Overwrite, grid.comm};
+        file.register_field_collection(fc, fc.list_fields(),
+                                       {{"stress", {"voigt"}}});
+        // ghosts take the fields through the staging buffer: the largest
+        // block of this process, once
+        CHECK_EQ(file.get_staging_buffer_size(),
+                 sizeof(Real) * dim * dim * 2 *
+                     fc.get_nb_pixels_without_ghosts());
+        using Names = std::vector<std::string>;
+        const Names axes{dim == 2 ? Names{"x", "y"} : Names{"x", "y", "z"}};
+        auto with_axes{[&axes](Names names) {
+          names.insert(names.end(), axes.begin(), axes.end());
+          return names;
+        }};
+        CHECK_EQ(dimensions_of(file, "strain"),
+                 with_axes({"frame", "i", "j", "quad"}));
+        CHECK_EQ(dimensions_of(file, "stress"), with_axes({"frame", "voigt"}));
+        CHECK_EQ(dimensions_of(file, "ids"), with_axes({"frame"}));
+        for (Index_t frame{0}; frame < 3; ++frame) {
+          grid.fill<Real>(strain, frame);
+          grid.fill<Real>(stress, frame);
+          grid.fill<Int>(ids, frame);
+          grid.fill<Real32>(single, frame);
+          if (frame < 2) {
+            file.append_frame().write();
+          } else {
+            // a selection: "stress" keeps what nothing wrote
+            file.append_frame().write({"strain", "ids"});
+          }
+        }
+        CHECK_EQ(file.size(), 3);
+        // a frame that was written can be written again, and read
+        grid.fill<Int>(ids, 1);
+        file.write(1, {"ids"});
+        grid.fill<Int>(ids, 7, 7);
+        file[-2].read({"ids"});
+        CHECK_EQ(grid.nb_wrong<Int>(ids, 1, 7), 0);
+        CHECK_THROWS_AS(file.write(3), FileIOError);
+        CHECK_THROWS_AS(file.write(0, {"no such field"}), FileIOError);
+      }
+      // read into other fields, whose ghosts must stay as they are
+      Grid grid{domain};
+      auto & fc{*grid.collection};
+      auto & strain{fc.register_real_field("strain", Shape_t{dim, dim},
+                                           "quad")};
+      auto & stress{fc.register_real_field("stress", Shape_t{6})};
+      auto & ids{fc.register_int_field("ids", Shape_t{})};
+      // a float32 variable is read into a double field exactly
+      auto & single{fc.register_real_field("single", Shape_t{dim})};
+      FileIONetCDF file{name, OpenMode::Read, grid.comm};
+      file.register_field_collection(fc);
+      CHECK_EQ(file.size(), 3);
+      for (Index_t frame : {2, 0, 1}) {
+        grid.fill<Real>(strain, 50, -3.);
+        grid.fill<Real>(stress, 50, -3.);
+        grid.fill<Int>(ids, 50, -3);
+        grid.fill<Real>(single, 50, -3.);
+        if (frame == 2) {
+          file.read(frame, {"strain", "ids"});
+        } else {
+          file[frame].read();
+          CHECK_EQ(grid.nb_wrong<Real>(stress, frame, -3.), 0);
+          CHECK_EQ(grid.nb_wrong<Real>(single, frame, -3.), 0);
+        }
+        CHECK_EQ(grid.nb_wrong<Real>(strain, frame, -3.), 0);
+        CHECK_EQ(grid.nb_wrong<Int>(ids, frame, -3), 0);
+      }
+      CHECK_THROWS_AS(file.read(3), FileIOError);
+      CHECK_THROWS_AS(file.write(0), FileIOError);
+      CHECK_THROWS_AS(file.append_frame(), FileIOError);
+      file.close();
+      CHECK_FALSE(file.is_open());
+      CHECK_THROWS_AS(file.read(0), FileIOError);
+      file.close();  // closing twice is fine
     }
   }
 
-  // Registering a field collection whose fixed (grid) dimensions do not
-  // match the file must throw. Regression test: the dimension lookup used to
-  // resolve dimensions by name only, without comparing the stored length, so
-  // reading a 3x4 file into a 4x5 collection silently transferred a corner
-  // hyperslab of the stored variable.
-  TEST_CASE("GridMismatchThrows") {
-    auto & comm{MPIContext::get_context().comm};
-    const DynGridIndex nb_domain_grid_pts{3, 4};
-    const DynGridIndex nb_subdomain_grid_pts{3, 4};
-    const DynGridIndex subdomain_locations{0, 0};
-    const std::vector<std::string> field_names{"f"};
-
-    muGrid::GlobalFieldCollection w_fc{nb_domain_grid_pts,
-                                       nb_subdomain_grid_pts,
-                                       subdomain_locations};
-    w_fc.register_real_field(field_names[0], 1);
-    const std::string file_name{"test_grid_mismatch_io.nc"};
+  /* ---------------------------------------------------------------------- */
+  TEST_CASE("fields_without_ghosts_need_no_staging") {
+    const std::string name{file_name("contiguous")};
+    const Removed removed{name};
+    Grid grid{{8, 3}, {}, 0};
+    auto & density{grid.collection->register_real_field("density", 1)};
     {
-      muGrid::FileIONetCDF w(file_name,
-                             muGrid::FileIOBase::OpenMode::Overwrite, comm);
-      w.register_field_collection(w_fc, field_names);
-      w.append_frame().write(field_names);
+      FileIONetCDF file{name, OpenMode::Write, grid.comm};
+      file.register_field_collection(*grid.collection);
+      CHECK_EQ(file.get_staging_buffer_size(), 0);
+      grid.fill<Real>(density, 4);
+      file.append_frame().write();
+      // Write does not replace a file
+      CHECK_THROWS_AS(FileIONetCDF(name, OpenMode::Write, grid.comm),
+                      FileIOError);
     }
-
-    const DynGridIndex nb_wrong_grid_pts{4, 5};
-    muGrid::GlobalFieldCollection r_fc{nb_wrong_grid_pts, nb_wrong_grid_pts,
-                                       subdomain_locations};
-    r_fc.register_real_field(field_names[0], 1);
-    muGrid::FileIONetCDF r(file_name, muGrid::FileIOBase::OpenMode::Read,
-                           comm);
-    CHECK_THROWS_AS(r.register_field_collection(r_fc, field_names),
-                    muGrid::FileIOError);
+    grid.fill<Real>(density, 0);
+    FileIONetCDF file{name, OpenMode::Read, grid.comm};
+    file.register_field_collection(*grid.collection);
+    file.read(0);
+    CHECK_EQ(grid.nb_wrong<Real>(density, 4), 0);
   }
 
-#if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
-  // Round-trip a device-resident field through NetCDF. On write the device
-  // data is staged through a temporary host mirror; on read it is staged
-  // back to the device. A field with several components on sub-points is
-  // used so that a wrong order of either, or of the pixels, during staging
-  // would be detected. Data is filled and checked by coordinate.
-  TEST_CASE("DeviceFieldRoundTrip") {
-    auto & comm{MPIContext::get_context().comm};
-    const muGrid::FieldCollection::SubPtMap_t nb_sub_pts{{"quad", 2}};
-    const DynGridIndex nb_domain_grid_pts{3, 4};
-    const DynGridIndex nb_subdomain_grid_pts{3, 4};
-    const DynGridIndex subdomain_locations{0, 0};
-    const std::string quad{"quad"};
-    const Index_t nb_components{4};       // T2 tensor in 2d
-    const std::vector<std::string> field_names{"device_field"};
-
-#if defined(MUGRID_ENABLE_CUDA)
-    auto device{muGrid::Device::cuda()};
-#else
-    auto device{muGrid::Device::rocm()};
-#endif
-
-    // A device collection, populated by coordinate through a host field.
-    // Host and device fields have the same layout, so deep_copy is a copy
-    // of the buffer.
-    muGrid::GlobalFieldCollection device_fc{
-        nb_domain_grid_pts,    nb_subdomain_grid_pts,
-        subdomain_locations,   nb_sub_pts,
-        DynGridIndex{},        DynGridIndex{},        device};
-    auto & device_field{device_fc.register_real_field(field_names[0],
-                                                      nb_components, quad)};
+  /* ---------------------------------------------------------------------- */
+  TEST_CASE("what_does_not_fit_the_file_is_refused") {
+    const std::string name{file_name("refused")};
+    const Removed removed{name};
     {
-      muGrid::GlobalFieldCollection src_fc{nb_domain_grid_pts,
-                                           nb_subdomain_grid_pts,
-                                           subdomain_locations, nb_sub_pts};
-      auto & src_field{dynamic_cast<muGrid::TypedField<Real> &>(
-          src_fc.register_real_field(field_names[0], nb_components, quad))};
-      fill_by_coordinate(src_fc, src_field);
-      device_field.deep_copy_from(src_field);
+      Grid grid{{8, 3}};
+      grid.collection->register_real_field("u", Shape_t{2});
+      FileIONetCDF file{name, OpenMode::Overwrite, grid.comm};
+      file.register_field_collection(*grid.collection);
+      // twice
+      CHECK_THROWS_AS(file.register_field_collection(*grid.collection),
+                      FileIOError);
+      CHECK_THROWS_AS(file.register_frame_variable("u", {}, DataType::Int32),
+                      FileIOError);
+      // another grid in the same file
+      Grid other{{8, 4}};
+      other.collection->register_real_field("v", Shape_t{2});
+      CHECK_THROWS_AS(file.register_field_collection(*other.collection),
+                      FileIOError);
+      // names for a field that is not registered
+      CHECK_THROWS_AS(file.register_field_collection(*grid.collection, {"u"},
+                                                     {{"w", {"a"}}}),
+                      FileIOError);
+      file.append_frame().write();
     }
-
-    // write the device field to a NetCDF file
-    const std::string file_name{"test_device_io.nc"};
-    {
-      muGrid::FileIONetCDF file_io_w(
-          file_name, muGrid::FileIOBase::OpenMode::Overwrite, comm);
-      file_io_w.register_field_collection(device_fc, field_names);
-      file_io_w.append_frame().write(field_names);
-    }
-
-    // read it into a host field; values must match the reference by
-    // coordinate
-    muGrid::GlobalFieldCollection check_fc{nb_domain_grid_pts,
-                                           nb_subdomain_grid_pts,
-                                           subdomain_locations, nb_sub_pts};
-    auto & check_field{dynamic_cast<muGrid::TypedField<Real> &>(
-        check_fc.register_real_field(field_names[0], nb_components, quad))};
-    {
-      muGrid::FileIONetCDF file_io_r(
-          file_name, muGrid::FileIOBase::OpenMode::Read, comm);
-      file_io_r.register_field_collection(check_fc, field_names);
-      file_io_r.read(0, field_names);
-    }
-    check_by_coordinate(check_fc, check_field);
-
-    // read it back into a device field, copy to host; must match as well
-    muGrid::GlobalFieldCollection device_fc_r{
-        nb_domain_grid_pts,    nb_subdomain_grid_pts,
-        subdomain_locations,   nb_sub_pts,
-        DynGridIndex{},        DynGridIndex{},        device};
-    auto & device_field_r{device_fc_r.register_real_field(field_names[0],
-                                                          nb_components, quad)};
-    {
-      muGrid::FileIONetCDF file_io_r2(
-          file_name, muGrid::FileIOBase::OpenMode::Read, comm);
-      file_io_r2.register_field_collection(device_fc_r, field_names);
-      file_io_r2.read(0, field_names);
-    }
-    muGrid::GlobalFieldCollection back_fc{nb_domain_grid_pts,
-                                          nb_subdomain_grid_pts,
-                                          subdomain_locations, nb_sub_pts};
-    auto & back_field{dynamic_cast<muGrid::TypedField<Real> &>(
-        back_fc.register_real_field(field_names[0], nb_components, quad))};
-    back_field.deep_copy_from(device_field_r);
-    check_by_coordinate(back_fc, back_field);
+    auto refuses{[&name](std::vector<Index_t> domain, auto register_field) {
+      Grid grid{domain};
+      register_field(*grid.collection);
+      FileIONetCDF file{name, OpenMode::Read, grid.comm};
+      CHECK_THROWS_AS(file.register_field_collection(*grid.collection),
+                      FileIOError);
+    }};
+    // another grid
+    refuses({8, 4}, [](auto & fc) { fc.register_real_field("u", Shape_t{2}); });
+    // another number of components
+    refuses({8, 3}, [](auto & fc) { fc.register_real_field("u", Shape_t{3}); });
+    // a type that does not hold the values of the file
+    refuses({8, 3},
+            [](auto & fc) { fc.template register_field<Real32>("u", Shape_t{2}); });
+    refuses({8, 3}, [](auto & fc) { fc.register_int_field("u", Shape_t{2}); });
+    // a field that the file does not have
+    refuses({8, 3}, [](auto & fc) { fc.register_real_field("w", Shape_t{2}); });
+    // the same entries under other component axes are the same variable
+    Grid grid{{8, 3}};
+    grid.collection->register_real_field("u", Shape_t{2, 1});
+    FileIONetCDF file{name, OpenMode::Read, grid.comm};
+    CHECK_NOTHROW(file.register_field_collection(*grid.collection));
+    CHECK_THROWS_AS(FileIONetCDF("no_such_file.nc", OpenMode::Read, grid.comm),
+                    FileIOError);
   }
-#endif  // MUGRID_ENABLE_CUDA || MUGRID_ENABLE_HIP
 
-  }  // namespace file_io_netcdf
+  /* ---------------------------------------------------------------------- */
+  TEST_CASE("frames_are_appended_to_a_file") {
+    const std::string name{file_name("append")};
+    const Removed removed{name};
+    Grid grid{{8, 3}};
+    auto & u{grid.collection->register_real_field("u", Shape_t{2})};
+    auto & v{grid.collection->register_real_field("v", Shape_t{})};
+    {
+      FileIONetCDF file{name, OpenMode::Overwrite, grid.comm};
+      file.register_field_collection(*grid.collection, {"u"});
+      grid.fill<Real>(u, 0);
+      file.append_frame().write();
+    }
+    {
+      FileIONetCDF file{name, OpenMode::Append, grid.comm};
+      CHECK_EQ(file.size(), 1);
+      // a field that the file has, and one that it gets
+      file.register_field_collection(*grid.collection);
+      grid.fill<Real>(u, 1);
+      grid.fill<Real>(v, 1);
+      file.append_frame().write();
+    }
+    FileIONetCDF file{name, OpenMode::Read, grid.comm};
+    file.register_field_collection(*grid.collection);
+    CHECK_EQ(file.size(), 2);
+    grid.fill<Real>(v, 9);
+    for (Index_t frame : {0, 1}) {
+      grid.fill<Real>(u, 9);
+      file.read(frame, {"u"});
+      CHECK_EQ(grid.nb_wrong<Real>(u, frame), 0);
+    }
+    file.read(1, {"v"});
+    CHECK_EQ(grid.nb_wrong<Real>(v, 1), 0);
+  }
+
+  /* ---------------------------------------------------------------------- */
+  TEST_CASE("local_collections_are_gathered_and_found_again") {
+    const std::string name{file_name("local")};
+    const Removed removed{name};
+    Grid grid{{8, 3, 2}};
+    grid.collection->register_real_field("u", Shape_t{});
+    const Index_t nb_pixels{grid.collection->get_nb_pixels_without_ghosts()};
+    const Index_t first{grid.location[0] * 6};  // of this slab in the domain
+
+    // every third pixel of the domain, in the order given
+    auto make{[&](const std::vector<Index_t> & order, const char * tag) {
+      auto local{std::make_unique<LocalFieldCollection>(
+          3, "inclusion", FieldCollection::SubPtMap_t{{tag, 2}})};
+      for (auto pixel : order) {
+        if ((first + pixel) % 3 == 0) {
+          local->add_pixel(pixel);
+        }
+      }
+      local->initialise();
+      return local;
+    }};
+    auto value{[&](const LocalFieldCollection & local, Index_t point,
+                   Index_t entry, Index_t frame) {
+      return Grid::value(entry, first + local.get_pixel_ids()[point], frame);
+    }};
+    std::vector<Index_t> ascending(nb_pixels), descending(nb_pixels);
+    for (Index_t pixel{0}; pixel < nb_pixels; ++pixel) {
+      ascending[pixel] = pixel;
+      descending[pixel] = nb_pixels - 1 - pixel;
+    }
+    {
+      auto local{make(ascending, "quad")};
+      auto & plastic{dynamic_cast<TypedField<Real> &>(
+          local->register_real_field("plastic", Shape_t{3}, "quad"))};
+      FileIONetCDF file{name, OpenMode::Overwrite, grid.comm};
+      // the grid comes first
+      CHECK_THROWS_AS(file.register_field_collection(*local), FileIOError);
+      file.register_field_collection(*grid.collection);
+      file.register_field_collection(*local);
+      CHECK_EQ(dimensions_of(file, "plastic"),
+               std::vector<std::string>{"frame", "i", "quad", "inclusion"});
+      CHECK_EQ(dimensions_of(file, "inclusion"),
+               std::vector<std::string>{"inclusion"});
+      auto other{make(ascending, "quad")};
+      other->register_real_field("elastic", Shape_t{3});
+      CHECK_THROWS_AS(file.register_field_collection(*other), FileIOError);
+      const Index_t nb_points{local->get_nb_pixels()};
+      for (Index_t frame{0}; frame < 2; ++frame) {
+        for (Index_t entry{0}; entry < 6; ++entry) {
+          for (Index_t point{0}; point < nb_points; ++point) {
+            plastic.data()[entry * nb_points + point] =
+                value(*local, point, entry, frame);
+          }
+        }
+        file.append_frame().write({"plastic"});
+      }
+    }
+    // read in the order of the file, which needs no staging, and in
+    // another order, which does
+    for (bool same_order : {true, false}) {
+      auto local{make(same_order ? ascending : descending, "quad")};
+      auto & plastic{dynamic_cast<TypedField<Real> &>(
+          local->register_real_field("plastic", Shape_t{3}, "quad"))};
+      FileIONetCDF file{name, OpenMode::Read, grid.comm};
+      file.register_field_collection(*grid.collection, {"u"});
+      file.register_field_collection(*local);
+      const Index_t nb_points{local->get_nb_pixels()};
+      CHECK_EQ(file.get_staging_buffer_size(),
+               sizeof(Real) *
+                   std::max(nb_pixels, same_order ? 0 : 6 * nb_points));
+      for (Index_t frame : {1, 0}) {
+        file.read(frame, {"plastic"});
+        Index_t nb_wrong{0};
+        for (Index_t entry{0}; entry < 6; ++entry) {
+          for (Index_t point{0}; point < nb_points; ++point) {
+            nb_wrong += plastic.data()[entry * nb_points + point] !=
+                        value(*local, point, entry, frame);
+          }
+        }
+        CHECK_EQ(grid.comm.sum(nb_wrong), 0);
+      }
+    }
+    // other pixels than the file has
+    auto fewer{std::make_unique<LocalFieldCollection>(3, "inclusion")};
+    fewer->initialise();
+    fewer->register_real_field("plastic", Shape_t{3});
+    FileIONetCDF file{name, OpenMode::Read, grid.comm};
+    file.register_field_collection(*grid.collection, {"u"});
+    CHECK_THROWS_AS(file.register_field_collection(*fewer), FileIOError);
+  }
+
+  /* ---------------------------------------------------------------------- */
+  TEST_CASE("per_frame_variables_coordinates_and_attributes") {
+    const std::string name{file_name("frame_variables")};
+    const Removed removed{name};
+    Grid grid{{8, 3}};
+    grid.collection->register_real_field("u", Shape_t{});
+    auto as{[](auto & variable, auto * type) {
+      return reinterpret_cast<decltype(type)>(variable.buffer.data());
+    }};
+    {
+      FileIONetCDF file{name, OpenMode::Overwrite, grid.comm};
+      // a coordinate needs the grid
+      CHECK_THROWS_AS(file.register_coordinate(0, std::vector<Real>(8)),
+                      FileIOError);
+      file.register_field_collection(*grid.collection);
+      file.register_coordinate(1, {0., 0.5, 1.}, "m");
+      CHECK_THROWS_AS(file.register_coordinate(0, {0., 1.}), FileIOError);
+      auto & step{file.register_frame_variable("step", {}, DataType::Int32)};
+      auto & strain{
+          file.register_frame_variable("strain", {2, 2}, DataType::Float64)};
+      const float nothing{-1};
+      auto & ratio{file.register_frame_variable("ratio", {}, DataType::Float32,
+                                                &nothing)};
+      CHECK_EQ(dimensions_of(file, "strain"),
+               std::vector<std::string>{"frame", "i", "j"});
+      CHECK_EQ(dimensions_of(file, "y"), std::vector<std::string>{"y"});
+      CHECK_THROWS_AS(file.get_frame_variable("u"), FileIOError);
+      // without a fill value there is nothing to mark a missing one with
+      FileIONetCDF::FrameVariable unmarked{
+          DataType::Float64, {}, std::vector<char>(sizeof(Real)), {}};
+      CHECK_THROWS_AS(unmarked.fill_buffer(), FileIOError);
+      // a name that clashes with the dimension of its own axis: refused
+      // without leaving that dimension behind
+      CHECK_THROWS_AS(
+          file.register_frame_variable("c5", {5}, DataType::Float64),
+          FileIOError);
+      CHECK(file.get_schema().find_dimension("c5") == nullptr);
+
+      file.write_global_attribute("title", std::string{"a test"});
+      file.write_global_attribute("counts", std::vector<Int>{1, 2, 3});
+      file.write_global_attribute("scale", std::vector<Real>{0.5});
+      CHECK_THROWS_AS(file.write_global_attribute("scale",
+                                                  std::vector<Real>{1.}),
+                      FileIOError);
+      for (Index_t frame{0}; frame < 3; ++frame) {
+        *as(step, static_cast<int *>(nullptr)) = 10 * frame;
+        for (int i{0}; i < 4; ++i) {
+          as(strain, static_cast<double *>(nullptr))[i] = frame + 0.25 * i;
+        }
+        *as(ratio, static_cast<float *>(nullptr)) = 0.5f * frame;
+        if (frame == 1) {
+          ratio.fill_buffer();  // missing in this frame
+        }
+        file.append_frame().write({"step", "strain", "ratio"});
+      }
+      // attributes can change after data was written, also their length
+      file.update_global_attribute("title", "name",
+                                   std::string{"a considerably longer text"});
+      file.update_global_attribute("scale", "scale",
+                                   std::vector<Real>{2., 4.});
+      CHECK_THROWS_AS(file.update_global_attribute("title", "title",
+                                                   std::vector<Int>{1}),
+                      FileIOError);
+      CHECK_THROWS_AS(file.update_global_attribute("name", "scale",
+                                                   std::vector<Int>{1}),
+                      FileIOError);
+    }
+    FileIONetCDF file{name, OpenMode::Read, grid.comm};
+    CHECK_EQ(std::get<std::string>(file.read_global_attribute("name")),
+             "a considerably longer text");
+    CHECK_EQ(std::get<std::vector<Int>>(file.read_global_attribute("counts")),
+             std::vector<Int>{1, 2, 3});
+    CHECK_EQ(std::get<std::vector<Real>>(file.read_global_attribute("scale")),
+             std::vector<Real>{2., 4.});
+    CHECK_THROWS_AS(file.read_global_attribute("title"), FileIOError);
+    const auto names{file.read_global_attribute_names()};
+    CHECK_EQ(names.front(), "creation_date");
+    CHECK_EQ(names.back(), "scale");
+    CHECK_THROWS_AS(file.write_global_attribute("more", std::string{"no"}),
+                    FileIOError);
+
+    CHECK_THROWS_AS(file.register_frame_variable("strain", {4},
+                                                 DataType::Float64),
+                    FileIOError);
+    CHECK_THROWS_AS(file.register_frame_variable("strain", {2, 2},
+                                                 DataType::Float32),
+                    FileIOError);
+    CHECK_THROWS_AS(file.register_frame_variable("energy", {},
+                                                 DataType::Float64),
+                    FileIOError);
+    // every process gets the value; a wider type is fine
+    auto & step{file.register_frame_variable("step", {}, DataType::Int64)};
+    auto & strain{
+        file.register_frame_variable("strain", {2, 2}, DataType::Float64)};
+    auto & ratio{file.register_frame_variable("ratio", {}, DataType::Float32)};
+    float nothing{};
+    REQUIRE_EQ(ratio.fill_value.size(), sizeof(float));
+    std::memcpy(&nothing, ratio.fill_value.data(), sizeof(float));
+    CHECK_EQ(nothing, -1.f);
+    for (Index_t frame : {2, 1, 0}) {
+      file.read(frame);
+      CHECK_EQ(*as(step, static_cast<long long *>(nullptr)), 10 * frame);
+      CHECK_EQ(as(strain, static_cast<double *>(nullptr))[3], frame + 0.75);
+      CHECK_EQ(*as(ratio, static_cast<float *>(nullptr)),
+               frame == 1 ? -1.f : 0.5f * frame);
+    }
+    const auto schema{file.get_schema()};
+    CHECK_EQ(std::get<std::string>(*dataset::find_attribute(
+                 schema.find_variable("y")->attributes, "units")),
+             "m");
+  }
+
+  /* ---------------------------------------------------------------------- */
+  TEST_CASE("files_of_version_1_7_are_read") {
+    // written on three processes by tests/data/file_format_1.7_generate.py
+    const std::string name{std::string{MUGRID_TEST_DATA_DIR} +
+                           "/file_format_1.7_3ranks.nc"};
+    Grid grid{{6, 4, 5}};
+    if (grid.comm.size() > 6) {
+      return;  // the grid has six slabs
+    }
+    auto & fc{*grid.collection};
+    auto & ids{fc.register_int_field("ids", Shape_t{})};
+    auto & u{dynamic_cast<TypedField<Real> &>(
+        fc.register_real_field("u", Shape_t{3}))};
+    FileIONetCDF file{name, OpenMode::Read, grid.comm};
+    file.register_field_collection(fc);
+    auto & energy{file.register_frame_variable("energy", {2},
+                                               DataType::Float64)};
+    CHECK_EQ(file.size(), 2);
+    CHECK_EQ(std::get<std::string>(file.read_global_attribute("note")),
+             "old format");
+    for (Index_t frame : {1, 0}) {
+      file.read(frame);
+      // ids = index in the domain + frame; u = that + component / 4
+      Index_t nb_wrong{0};
+      const Index_t nb_pixels{u.get_nb_buffer_pixels()};
+      grid.for_pixels([&](Index_t index, Index_t global) {
+        if (global >= 0) {
+          nb_wrong += dynamic_cast<TypedField<Int> &>(ids).data()[index] !=
+                      global + frame;
+          for (Index_t c{0}; c < 3; ++c) {
+            nb_wrong += u.data()[c * nb_pixels + index] !=
+                        global + frame + 0.25 * c;
+          }
+        }
+      });
+      CHECK_EQ(grid.comm.sum(nb_wrong), 0);
+      double value[2];
+      std::memcpy(value, energy.buffer.data(), sizeof(value));
+      CHECK_EQ(value[0], frame + 0.5);
+      CHECK_EQ(value[1], frame + 1.5);
+    }
+    // local collections of such files are not read, and say so
+    LocalFieldCollection local{3, "phase"};
+    local.initialise();
+    local.register_real_field("l", Shape_t{2});
+    CHECK_THROWS_WITH_AS(file.register_field_collection(local),
+                         doctest::Contains("1.7"), FileIOError);
+  }
+
   TEST_SUITE_END();
 }  // namespace muGrid
