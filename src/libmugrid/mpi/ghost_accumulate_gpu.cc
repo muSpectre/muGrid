@@ -85,6 +85,10 @@ namespace muGrid {
             if (scratch.bytes < bytes) {
                 if (scratch.ptr != nullptr) {
                     device_deallocate(scratch.ptr);
+                    // Before allocating: the memory plan may refuse the
+                    // larger one
+                    scratch.ptr = nullptr;
+                    scratch.bytes = 0;
                 }
                 scratch.ptr =
                     device_allocate(bytes, "ghost-accumulate-scratch");

@@ -266,3 +266,86 @@ def test_stiffness_takes_long_rows_in_pieces():
                       else force[::-1].transpose(0, 3, 2, 1))
     assert np.abs(forces[0]).max() > 0.1
     np.testing.assert_allclose(forces[1], forces[0], rtol=1e-11, atol=1e-12)
+
+
+@pytest.fixture
+def cupy():
+    """CuPy, in a process with a GPU of muGrid's own backend"""
+    if not muGrid.has_gpu:
+        pytest.skip("needs a GPU build")
+    module = pytest.importorskip("cupy")
+    try:
+        if not module.is_available():
+            pytest.skip("needs a GPU")
+    except Exception:
+        pytest.skip("needs a GPU")
+    return module
+
+
+@pytest.mark.parametrize("work_area", ["linalg-reduction-scratch",
+                                       "stiffness-average-scratch"])
+def test_a_refused_device_work_area_is_forgotten(cupy, work_area):
+    """A work area that has to grow is freed first. If the larger one was
+    refused, its address was used nevertheless by the next smaller call,
+    which then wrote into whatever had been allocated there since."""
+    def problem(nb_grid_pts):
+        collection = muGrid.GlobalFieldCollection(
+            (nb_grid_pts,) * 3, nb_ghosts_left=(1,) * 3,
+            nb_ghosts_right=(1,) * 3, device=muGrid.Device.gpu())
+        u = collection.real_field("u", (3,))
+        lam, mu = collection.real_field("lam"), collection.real_field("mu")
+        for field in (u, lam, mu):
+            field.sg[...] = 1.0
+        return u, lam, mu
+
+    stiffness = muGrid.IsotropicStiffnessOperator3D([1.0] * 3)
+
+    def run(u, lam, mu):
+        if work_area.startswith("linalg"):
+            return linalg.norm_sq(u)
+        return np.array(stiffness.average_stress(
+            u, lam, mu, [1.0] + [0.0] * 8))
+
+    def sizes():
+        return [entry["bytes"] for entry in memory.plan()
+                if entry["label"] == work_area]
+
+    small = problem(8)
+    expected = run(*small)
+    # a grid whose work area is larger than any an earlier test left
+    nb_grid_pts = 16
+    while True:
+        large = problem(nb_grid_pts)
+        memory.commit()
+        try:
+            run(*large)
+        except MemoryError:
+            break
+        memory.reset()
+        nb_grid_pts *= 2
+        assert nb_grid_pts <= 256
+    assert sizes() == []
+    memory.reset()
+    np.testing.assert_allclose(run(*small), expected)
+    assert len(sizes()) == 1  # a new one, not the address of the old one
+
+
+def test_device_transpose_with_weights_asks_once(cupy):
+    """The weights go to the device in a buffer that is kept: it was a new
+    one in every call, all of which the committed plan refused"""
+    collection = muGrid.GlobalFieldCollection(
+        (6, 6), sub_pts={"quad": 2}, nb_ghosts_left=(1, 1),
+        nb_ghosts_right=(1, 1), device=muGrid.Device.gpu())
+    operator = muGrid.GenericLinearOperator(
+        [0, 0], np.arange(1.0, 17.0).reshape((2, 2, 2, 2)))
+    nodal = collection.real_field("nodal")
+    quad = collection.real_field("quad", (2,), "quad")
+    quad.sg[...] = 1.0
+    operator.transpose(quad, nodal, [0.5, 2.0])
+    memory.commit()
+    for weights in ([0.5, 2.0], [3.0, 1.0]):
+        operator.transpose(quad, nodal, weights)
+        stencil = np.arange(1.0, 17.0).reshape((2, 2, 2, 2))
+        expected = np.einsum("cqij,q->", stencil, weights)
+        np.testing.assert_allclose(nodal.s.get(), expected)
+    assert memory.late_allocations() == []
