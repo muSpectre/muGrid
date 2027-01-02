@@ -78,7 +78,7 @@ jobs:
               ninja-build \
               libnetcdf-dev
           fi
-          python3 -m pip install build pytest numpy NuMPI[test] netCDF4 muTimer
+          python3 -m pip install build pytest numpy NuMPI[test] netCDF4 xarray muTimer
           python3 -m pip list
 
       - name: Compile with CMake
@@ -156,7 +156,7 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install "numpy>=2.1.0" pytest NuMPI[test] muTimer
           if [ "${{ runner.os }}" == "Linux" ]; then
-            python3 -m pip install netCDF4
+            python3 -m pip install netCDF4 xarray
           fi
           if [ "${{ matrix.mpi }}" == "yes" ]; then
             CC=mpicc python3 -m pip install --no-binary mpi4py "mpi4py==4.0.3"

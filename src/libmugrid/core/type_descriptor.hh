@@ -75,7 +75,7 @@ using Complex = std::complex<double>;
  * the runtime name lookup, and the NetCDF/MPI backend mappings in their own
  * translation units) is generated from this X-macro. To add a scalar type, add
  * ONE row here, then ONE row to each backend table that can represent it
- * (MUGRID_NC_TYPES in io/type_descriptor_netcdf.cc, MUGRID_MPI_TYPES in
+ * (data_type_of in io/dataset.cc, MUGRID_MPI_TYPES in
  * mpi/type_descriptor_mpi.cc). Columns: enum tag, C++ type, human-readable name.
  */
 #define MUGRID_SCALAR_TYPES(X)                              \

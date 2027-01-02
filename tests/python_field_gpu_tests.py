@@ -34,11 +34,16 @@ covered by the terms of those libraries' licenses, the licensors of this
 Program grant you additional permission to convey the resulting work.
 """
 
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
 
 import numpy as np
 
 import muGrid
+from muGrid.Parallel import _MPI_LAUNCHER_SIZE_VARS
 
 # Try to import CuPy for GPU tests
 try:
@@ -383,6 +388,73 @@ class CupyAllocatorTests(unittest.TestCase):
         self.assertEqual(pool.used_bytes(), used_before)
 
 
+# Writes a field, and reads into it, while a kernel that sets it still runs
+PENDING_KERNEL_PROGRAM = """
+import cupy as cp
+import numpy as np
+import muGrid
+
+blocks = {}
+
+def malloc(nb_bytes, device):
+    block = cp.cuda.PinnedMemory(max(nb_bytes, 1))
+    blocks[block.ptr] = block
+    return block.ptr
+
+def free(ptr, device):
+    blocks.pop(ptr, None)
+
+allocator = cp.cuda.PythonFunctionAllocator(malloc, free)
+cp.cuda.set_allocator(allocator.malloc)
+muGrid.use_cupy_allocator()
+
+shape = (4, 5)
+fc = muGrid.GlobalFieldCollection(shape, device=muGrid.Device.gpu())
+field = fc.real_field("rho")
+# Allocated here: freeing pinned memory would wait for the kernel
+values = {value: cp.full(shape, float(value)) for value in (1, 2, 3)}
+slow_fill = cp.ElementwiseKernel(
+    "float64 x", "float64 y",
+    "double a = x;"
+    "for (int k = 0; k < 50000000; ++k) a = 0.5 * a + 0.5 * x;"
+    "y = a;", "slow_fill")
+stream = cp.cuda.get_current_stream()
+
+def launch(value):
+    slow_fill(values[value], field.s)
+    assert not stream.done, "the kernel has finished already"
+
+launch(1)  # compiles the kernel
+stream.synchronize()
+
+writer = muGrid.FileIONetCDF("pending.nc", muGrid.OpenMode.Overwrite)
+writer.register_field_collection(fc)
+assert writer.staging_buffer_size == 0, "the field is not accessed in place"
+frame = writer.append_frame()
+launch(2)
+frame.write()
+stream.synchronize()
+writer.close()
+
+host_fc = muGrid.GlobalFieldCollection(shape)
+host_field = host_fc.real_field("rho")
+reader = muGrid.FileIONetCDF("pending.nc", muGrid.OpenMode.Read)
+reader.register_field_collection(host_fc)
+reader.read(0)
+reader.close()
+assert np.all(host_field.s == 2), f"stale data in the file: {host_field.s}"
+
+reader = muGrid.FileIONetCDF("pending.nc", muGrid.OpenMode.Read)
+reader.register_field_collection(fc)
+launch(3)
+reader.read(0)
+stream.synchronize()
+reader.close()
+assert np.all(field.s.get() == 2), f"the kernel overwrote the read: {field.s}"
+print("done")
+"""
+
+
 @unittest.skipUnless(
     GPU_AVAILABLE and HAS_CUPY and muGrid.has_netcdf,
     "GPU backend, CuPy or NetCDF not available",
@@ -430,6 +502,104 @@ class DeviceFieldNetCDFTests(unittest.TestCase):
         cp.cuda.set_allocator(cp.cuda.MemoryPool(cp.cuda.malloc_managed).malloc)
         muGrid.use_cupy_allocator()
         self._round_trip("python_device_field_managed.nc")
+
+    def test_staging_buffer_without_ghosts(self):
+        # Nothing to leave out: one copy of the field, not two
+        fname = f"{os.getpid()}_python_device_field_staging.nc"
+        fc = muGrid.GlobalFieldCollection([4, 5], device=muGrid.Device.gpu())
+        field = fc.real_field("rho", (3,))
+        if muGrid.Device.gpu().is_host_accessible:
+            self.skipTest("the field is written in place")
+        writer = muGrid.FileIONetCDF(fname, muGrid.OpenMode.Overwrite)
+        writer.register_field_collection(fc)
+        self.assertEqual(writer.staging_buffer_size, 3 * 4 * 5 * 8)
+        writer.close()
+        os.remove(fname)
+
+    def test_ghosts_and_reordered_pixels(self):
+        """The whole buffer of the field is copied to the host, and the block
+        of the file is packed from it or unpacked into it there"""
+        comm = (muGrid.Communicator.world() if muGrid.has_mpi
+                else muGrid.Communicator())
+        gpu = muGrid.Device.gpu()
+        fname = f"python_device_field_packed_np{comm.size}.nc"
+        nb_grid_pts = (8, 5, 4)
+        decomposition = muGrid.CartesianDecomposition(
+            comm, nb_grid_pts, [comm.size, 1, 1], [1] * 3, [1] * 3,
+            device=gpu, nb_sub_pts={"quad": 2})
+        field = decomposition.real_field("f", (3,), "quad")
+        icoords = decomposition.icoords
+        pixels = np.ravel_multi_index(
+            icoords.get() if hasattr(icoords, "get") else np.asarray(icoords),
+            nb_grid_pts)
+
+        def values(where, frame):
+            return np.stack([[where + 1000.0 * (2 * c + q) + 1e5 * frame
+                              for q in range(2)] for c in range(3)])
+
+        def make_local(step):
+            local = muGrid.LocalFieldCollection(3, "part", {"quad": 2},
+                                                device=gpu)
+            chosen = np.flatnonzero(pixels.reshape(-1) % 3 == 0)[::step]
+            for pixel in chosen:
+                local.add_pixel(int(pixel))
+            local.initialise()
+            return (local, local.real_field("l", (3,), "quad"),
+                    pixels.reshape(-1)[chosen])
+
+        local, local_field, where = make_local(1)
+        writer = muGrid.FileIONetCDF(fname, "overwrite", comm)
+        writer.register_field_collection(decomposition)
+        if not gpu.is_host_accessible:
+            # the field with its ghosts, and the block of the file
+            self.assertEqual(
+                writer.staging_buffer_size,
+                8 * 3 * 2 * (np.prod(field.sg.shape[2:]) + pixels.size))
+        writer.register_field_collection(local)
+        for frame in range(2):
+            field.sg[...] = -1.0
+            field.s[...] = cp.asarray(values(pixels, frame))
+            local_field.s[...] = cp.asarray(values(where, frame))
+            writer.append_frame().write()
+        writer.close()
+
+        for step in (1, -1):
+            local, local_field, where = make_local(step)
+            reader = muGrid.FileIONetCDF(fname, "read", comm)
+            reader.register_field_collection(decomposition)
+            reader.register_field_collection(local)
+            for frame in (1, 0):
+                field.sg[...] = -7.0
+                local_field.s[...] = -7.0
+                reader.read(frame)
+                np.testing.assert_array_equal(cp.asnumpy(field.s),
+                                              values(pixels, frame))
+                # the ghosts are as they were
+                self.assertEqual(int((field.sg == -7.0).sum()),
+                                 field.sg.size - field.s.size)
+                np.testing.assert_array_equal(cp.asnumpy(local_field.s),
+                                              values(where, frame))
+            reader.close()
+        comm.barrier()
+        if comm.rank == 0:
+            os.remove(fname)
+
+    @unittest.skipIf(
+        any(var in os.environ for var in _MPI_LAUNCHER_SIZE_VARS),
+        "a child process would join the MPI launcher's job",
+    )
+    def test_in_place_access_waits_for_kernels(self):
+        """A field that the host can access is written and read in place, which
+        must wait for the kernels that still use it. Pinned host memory stands
+        in for unified memory. This needs its own process, since the answer to
+        MUGRID_UNIFIED_MEMORY is cached per device."""
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [sys.executable, "-c", PENDING_KERNEL_PROGRAM],
+                capture_output=True, text=True, timeout=120, cwd=directory,
+                env=dict(os.environ, MUGRID_UNIFIED_MEMORY="1"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1:], ["done"])
 
 
 if __name__ == "__main__":

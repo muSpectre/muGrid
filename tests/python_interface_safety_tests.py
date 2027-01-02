@@ -157,5 +157,5 @@ def test_netcdf_read_refuses_a_different_stored_type(tmp_path):
     narrow = muGrid.GlobalFieldCollection((4, 4))
     narrow.real_field("u", dtype=np.float32)
     reader = muGrid.FileIONetCDF(fname, muGrid.OpenMode.Read, comm)
-    with pytest.raises(Exception, match="stored as NC_DOUBLE"):
+    with pytest.raises(Exception, match="stored as float64"):
         reader.register_field_collection(narrow)
