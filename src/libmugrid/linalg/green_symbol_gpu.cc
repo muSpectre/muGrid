@@ -69,6 +69,9 @@
 
 #include "linalg/green_symbol.hh"
 
+#include "kokkos/kokkos_fourier.hh"
+#include "kokkos/kokkos_linalg.hh"
+
 #include "core/exception.hh"
 #include "memory/gpu_runtime.hh"
 
@@ -592,6 +595,13 @@ namespace muGrid {
                                const Index_t * nb_fourier_grid_pts,
                                Real normalisation, Index_t nb_modes) {
             if (nb_modes == 0) {
+                return;
+            }
+            if (kokkos::linalg::enabled()) {
+                kokkos::linalg::green_symbol<DefaultDeviceSpace, Dim>(field, stride_component,
+                                             stride_mode, stencil, q,
+                                             nb_fourier_grid_pts,
+                                             normalisation, nb_modes);
                 return;
             }
             Stencil<Dim, Real> S;

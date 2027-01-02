@@ -49,6 +49,9 @@
 
 #include "linalg/block_thomas.hh"
 
+#include "kokkos/kokkos_fourier.hh"
+#include "kokkos/kokkos_linalg.hh"
+
 #include "core/exception.hh"
 #include "memory/gpu_runtime.hh"
 
@@ -334,6 +337,12 @@ namespace muGrid {
                     "nb_exc must fit in an int");
             }
             if (nz == 0 || nb_modes == 0) {
+                return;
+            }
+            if (kokkos::linalg::enabled()) {
+                kokkos::linalg::block_thomas<DefaultDeviceSpace, Dim>(rhs, head, exc, exc_index, A0,
+                                             A2, y, out, nz, nb_modes,
+                                             nb_head, nb_exc);
                 return;
             }
             const int threads{launch_threads()};

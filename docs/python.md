@@ -290,17 +290,19 @@ started and stopped:
 - With the OpenMP backend, an MPI that was started by somebody else needs at
   least the thread level `funneled`.
 
-The operations of a conjugate-gradients iteration are the first family of
-kernels that Kokkos can take over: `axpy`, `scal`, `axpby`, `copy`, `vecdot`,
-`norm_sq`, `axpy_norm_sq` and `pipelined_cg_dots` of `muGrid.linalg`, for real
-fields of either precision, on global and local collections. They are one
-source for the host and the GPU. `muGrid.linalg` and the solvers use them
-after `muGrid.kokkos.set_linalg_enabled(True)`, or when the environment
-variable `MUGRID_LINALG_BACKEND` is `kokkos` at the first call; the native
-kernels are the default and stay for complex fields and all other operations.
-Results agree with the native kernels: the updates entry by entry, the sums to
-rounding. With the OpenMP backend these operations run on all threads
-(`OMP_NUM_THREADS`), which the native host kernels do not.
+The linear algebra is the first family of kernels that Kokkos can take over:
+all operations of `muGrid.linalg`, for the same fields as the native kernels
+(real and complex, either precision, global and local collections), and the
+per-mode kernels of the spectral preconditioners (the block-Thomas sweep, the
+inverse symbol evaluated per mode, and on a GPU the products with a block per
+mode and the cyclic reduction). They are one source for the host and the GPU.
+`muGrid.linalg`, the solvers and the preconditioners use them after
+`muGrid.kokkos.set_linalg_enabled(True)`, or when the environment variable
+`MUGRID_LINALG_BACKEND` is `kokkos` at the first call; the native kernels are
+the default. Results agree with the native kernels: the updates entry by entry
+up to the rounding of a fused product, the sums to rounding. With the OpenMP
+backend these operations run on all threads (`OMP_NUM_THREADS`), which the
+native host kernels do not.
 
 The kernels of the operators are the second family: the Laplacian, the generic
 stencil (`GenericLinearOperator`), the variable stencil, the nodal moments,
@@ -311,8 +313,7 @@ and plane ranges), each written once for the host and the GPU. The operators use
 `MUGRID_KERNEL_BACKEND=kokkos` switches these and the linear algebra above.
 The native kernels are the default. Native only are the other kernels of the
 stiffness operator (macroscopic right-hand side, stress average, diagonal,
-sensitivity), the ghost exchange and the linear algebra outside a
-conjugate-gradients iteration. `muGrid.kokkos.nb_kernel_launches()`
+sensitivity) and the ghost exchange. `muGrid.kokkos.nb_kernel_launches()`
 counts the operator kernels that went through Kokkos.
 
 In a build with `-DMUGRID_ENABLE_CUDA=ON` or `-DMUGRID_ENABLE_HIP=ON` Kokkos
