@@ -467,6 +467,38 @@ def test_fem_divergence_on_long_lines(dim, element, length, increment, dtype,
     assert_same(run(transpose), expected, dtype)
 
 
+@pytest.mark.parametrize("corner", [0, 1])
+def test_fem_divergence_of_large_values(corner, device, dtype):
+    """What a cell gives to two nodes together can overflow where neither of
+    their parts does. It does overflow in the native kernel of the host."""
+    op = muGrid.FEMGradientOperator(3, [1.0, 4.0, 3.2],
+                                    muGrid.FEMElement.q1, dtype)
+    fc = collection(GRIDS[3], device, op.nb_quad_pts)
+    nodal = make_field(fc, "nodal", dtype, (1,))
+    gradient = make_field(fc, "gradient", dtype, (1, 3), "quad")
+    large = 0.9 * np.finfo(dtype).max
+    values = np.zeros(gradient.sg.shape, dtype)
+    points = values.reshape(3, op.nb_quad_pts, *values.shape[-3:])
+    # the first and the last point are at opposite ends of the cell
+    points[0, -corner, 2, 3, 3] = 1
+    expected = reference.stencil_transpose(
+        np.array(op.coefficients)[:, :, 0], op.offset, points[np.newaxis],
+        op.quadrature_weights)
+    assign(gradient, values * dtype(large))
+
+    before = muGrid.kokkos.kernels_enabled()
+    muGrid.kokkos.set_kernels_enabled(True)
+    try:
+        op.transpose(gradient, nodal)
+    finally:
+        muGrid.kokkos.set_kernels_enabled(before)
+    result = by_component(nodal, 3)[reference.inner(3)]
+    assert np.isfinite(result).all()
+    assert 0.8 < np.abs(expected).max() < 1
+    np.testing.assert_allclose(result / dtype(large), expected, rtol=1e-5,
+                               atol=1e-12)
+
+
 STIFFNESS_ELEMENTS = [(2, "p1"), (2, "q1"), (3, "p1"), (3, "q1")]
 # A device works on tiles of 4 x 8 x 8 nodes in 3D: less than one, whole ones
 # and a rest along each axis

@@ -1,6 +1,6 @@
 # The one GPU architecture to compile Kokkos for, from the variable CMake has
-# for it: CMAKE_CUDA_ARCHITECTURES or CMAKE_HIP_ARCHITECTURES. Nothing is done
-# if an option Kokkos_ARCH_... names one, or if the variable holds no single
+# for it: CMAKE_CUDA_ARCHITECTURES or CMAKE_HIP_ARCHITECTURES. Several there are
+# an error, whatever else is set. Nothing more is done if an option Kokkos_ARCH_... names one, or if the variable holds no single
 # number ("native", empty): Kokkos then looks for a GPU.
 
 set(_mugrid_architectures "")
@@ -28,19 +28,21 @@ list(REMOVE_DUPLICATES _mugrid_architectures)
 # What was asked for, to compare with what Kokkos settles on
 set(MUGRID_KOKKOS_ASKED_ARCHITECTURES ${_mugrid_architectures})
 
-foreach(_mugrid_name IN LISTS _mugrid_known)
-    if(Kokkos_ARCH_${_mugrid_name})
-        set(_mugrid_architectures "")
-    endif()
-endforeach()
-
 list(LENGTH _mugrid_architectures _mugrid_number)
 if(_mugrid_number GREATER 1)
     message(FATAL_ERROR
             "Kokkos is compiled for one GPU architecture, and with it muGrid's "
             "device code, but several are asked for: ${_mugrid_architectures}. "
             "Name one of them")
-elseif(_mugrid_number EQUAL 1)
+endif()
+
+foreach(_mugrid_name IN LISTS _mugrid_known)
+    if(Kokkos_ARCH_${_mugrid_name})
+        set(_mugrid_number 0)
+    endif()
+endforeach()
+
+if(_mugrid_number EQUAL 1)
     foreach(_mugrid_name IN LISTS _mugrid_known)
         if(_mugrid_name MATCHES "^[A-Z_]*${_mugrid_architectures}$")
             set(Kokkos_ARCH_${_mugrid_name} ON)

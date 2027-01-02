@@ -1114,38 +1114,45 @@ namespace muGrid {
                     static constexpr Index_t PIECE{64};
 
                     FemDivergence<T, E> node;
-                    //! Of a pair of corners 2k and 2k + 1: the sum of their
-                    //! weights across the line, or the weight of the second
-                    //! one along it
+                    //! Of a pair of corners 2k and 2k + 1: the larger of
+                    //! their weights across the line, or the weight of the
+                    //! second one along it
                     T weight[E::NbNodes / 2][NB_QUAD][DIM];
-                    //! The parts of both corners across the line, by layer
+                    //! What the corners get of the product with the larger
+                    //! weight across the line, by layer: one of them all of
+                    //! it. (With shares of the sum of both weights, the
+                    //! product could overflow where those of the corners do
+                    //! not.)
                     T to_lower[2], to_upper[2];
 
                     explicit HostFemDivergence(
                         const FemDivergence<T, E> & node)
                         : node{node}, weight{}, to_lower{}, to_upper{} {
                         if constexpr (has_layers<E>()) {
-                            for (Index_t k{0}; k < E::NbNodes / 2; ++k) {
-                                for (Index_t q{0}; q < NB_QUAD; ++q) {
-                                    for (Index_t d{0}; d < DIM; ++d) {
-                                        const Real lower{
-                                            d == DIM - 1
-                                                ? Real(0)
-                                                : E::B[q][d][2 * k]};
-                                        weight[k][q][d] =
-                                            node.coeff[q][d] *
-                                            static_cast<T>(
-                                                lower +
-                                                E::B[q][d][2 * k + 1]);
-                                    }
-                                }
-                            }
+                            Real larger[2];
                             for (Index_t layer{0}; layer < 2; ++layer) {
                                 const Real share{
                                     layer_share<E>(layer * NB_LAYER)};
-                                to_lower[layer] = static_cast<T>(share);
-                                to_upper[layer] =
-                                    static_cast<T>(Real(1) - share);
+                                larger[layer] =
+                                    std::max(share, Real(1) - share);
+                                to_lower[layer] =
+                                    static_cast<T>(share / larger[layer]);
+                                to_upper[layer] = static_cast<T>(
+                                    (Real(1) - share) / larger[layer]);
+                            }
+                            for (Index_t k{0}; k < E::NbNodes / 2; ++k) {
+                                for (Index_t q{0}; q < NB_QUAD; ++q) {
+                                    for (Index_t d{0}; d < DIM; ++d) {
+                                        Real factor{E::B[q][d][2 * k + 1]};
+                                        if (d < DIM - 1) {
+                                            factor += E::B[q][d][2 * k];
+                                            factor *= larger[q / NB_LAYER];
+                                        }
+                                        weight[k][q][d] =
+                                            node.coeff[q][d] *
+                                            static_cast<T>(factor);
+                                    }
+                                }
                             }
                         }
                     }
