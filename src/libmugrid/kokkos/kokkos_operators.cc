@@ -174,7 +174,7 @@ namespace muGrid {
                     if constexpr (Kokkos::SpaceAccessibility<
                                       Execution,
                                       Kokkos::HostSpace>::accessible) {
-                        Kokkos::parallel_for(
+                        launch_for(
                             name,
                             Kokkos::RangePolicy<Execution,
                                                 Kokkos::IndexType<Index_t>>(
@@ -182,7 +182,7 @@ namespace muGrid {
                             WholeLine<Body>{body, x_lo, x_hi});
                     } else {
                         using Bounds = Kokkos::Array<Index_t, 2>;
-                        Kokkos::parallel_for(
+                        launch_for(
                             name,
                             Kokkos::MDRangePolicy<
                                 Execution,
@@ -194,7 +194,7 @@ namespace muGrid {
                                 Bounds{BLOCK_LINES, BLOCK_ENTRIES}),
                             LineEntry<Body>{body});
                     }
-                    execution.fence(name);
+                    fence(execution, name);
                 }
 
                 //! Calls `body(line, x, x + 1, sum)` for one entry
@@ -234,7 +234,7 @@ namespace muGrid {
                     if constexpr (Kokkos::SpaceAccessibility<
                                       Execution,
                                       Kokkos::HostSpace>::accessible) {
-                        Kokkos::parallel_reduce(
+                        launch_reduce(
                             name,
                             Kokkos::RangePolicy<Execution,
                                                 Kokkos::IndexType<Index_t>>(
@@ -242,7 +242,7 @@ namespace muGrid {
                             WholeLineSum<Body>{body, nb_x}, result);
                     } else {
                         using Bounds = Kokkos::Array<Index_t, 2>;
-                        Kokkos::parallel_reduce(
+                        launch_reduce(
                             name,
                             Kokkos::MDRangePolicy<
                                 Execution,
@@ -1110,8 +1110,8 @@ namespace muGrid {
                 struct HostFemDivergence {
                     static constexpr Index_t DIM{E::SpatialDim};
                     static constexpr Index_t NB_QUAD{E::NbQuad};
-                    [[maybe_unused]] static constexpr Index_t NB_LAYER{NB_QUAD / 2};
-                    [[maybe_unused]] static constexpr Index_t PIECE{64};
+                    static constexpr Index_t NB_LAYER{NB_QUAD / 2};
+                    static constexpr Index_t PIECE{64};
 
                     FemDivergence<T, E> node;
                     //! Of a pair of corners 2k and 2k + 1: the sum of their
@@ -1716,8 +1716,8 @@ namespace muGrid {
                         0, Kokkos::PerTeam(
                                3 * Tile::Scratch::shmem_size(
                                        Tile::NB_STAGED)));
-                    Kokkos::parallel_for(name, policy, tile);
-                    execution.fence(name);
+                    launch_for(name, policy, tile);
+                    fence(execution, name);
                 }
 
                 template <typename T, int Dim, int Piece, typename Execution>

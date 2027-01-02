@@ -1122,11 +1122,11 @@ namespace muGrid {
                     const Box box{box_of("axpy", x)};
                     const Pieces pieces{pieces_of<Execution>(box.size())};
                     on_device_of(x, [&]() {
-                        Kokkos::parallel_for(
+                        launch_for(
                             "muGrid::axpy", Flat<Execution>(0, pieces.count()),
                             Axpy<value_t<T>, MemorySpace>{value_t<T>(alpha), view_of(x, box),
                                                  view_of(y, box), pieces});
-                        Execution().fence("muGrid::axpy");
+                        fence(Execution(), "muGrid::axpy");
                     });
                 }
 
@@ -1136,11 +1136,11 @@ namespace muGrid {
                     const Box box{box_of("scal", x)};
                     const Pieces pieces{pieces_of<Execution>(box.size())};
                     on_device_of(x, [&]() {
-                        Kokkos::parallel_for(
+                        launch_for(
                             "muGrid::scal", Flat<Execution>(0, pieces.count()),
                             Scal<value_t<T>, MemorySpace>{value_t<T>(alpha), view_of(x, box),
                                                  pieces});
-                        Execution().fence("muGrid::scal");
+                        fence(Execution(), "muGrid::scal");
                     });
                 }
 
@@ -1153,12 +1153,12 @@ namespace muGrid {
                     const Box box{box_of("axpby", x)};
                     const Pieces pieces{pieces_of<Execution>(box.size())};
                     on_device_of(x, [&]() {
-                        Kokkos::parallel_for(
+                        launch_for(
                             "muGrid::axpby", Flat<Execution>(0, pieces.count()),
                             Axpby<value_t<T>, MemorySpace>{value_t<T>(alpha), value_t<T>(beta),
                                                   view_of(x, box),
                                                   view_of(y, box), pieces});
-                        Execution().fence("muGrid::axpby");
+                        fence(Execution(), "muGrid::axpby");
                     });
                 }
 
@@ -1170,11 +1170,11 @@ namespace muGrid {
                     const Box box{box_of("copy", src)};
                     const Pieces pieces{pieces_of<Execution>(box.size())};
                     on_device_of(src, [&]() {
-                        Kokkos::parallel_for(
+                        launch_for(
                             "muGrid::copy", Flat<Execution>(0, pieces.count()),
                             Copy<value_t<T>, MemorySpace>{view_of(src, box),
                                                  view_of(dst, box), pieces});
-                        Execution().fence("muGrid::copy");
+                        fence(Execution(), "muGrid::copy");
                     });
                 }
 
@@ -1191,17 +1191,17 @@ namespace muGrid {
                     using Execution = typename Spaces<MemorySpace>::execution;
                     if constexpr (is_device_space_v<MemorySpace>) {
                         const Pixels pixels{pixels_of(box)};
-                        Kokkos::parallel_reduce(
+                        launch_reduce(
                             name, Flat<Execution>(0, pixels.count()),
                             pixelwise(pixels), result);
                     } else if (box.has_ghosts) {
                         const LinePieces lines{lines_of<Execution>(box)};
-                        Kokkos::parallel_reduce(
+                        launch_reduce(
                             name, Flat<Execution>(0, lines.count()),
                             piecewise(lines), result);
                     } else {
                         const Pieces pieces{pieces_of<Execution>(box.size())};
-                        Kokkos::parallel_reduce(
+                        launch_reduce(
                             name, Flat<Execution>(0, pieces.count()),
                             piecewise(pieces), result);
                     }
@@ -1276,7 +1276,7 @@ namespace muGrid {
                     return on_device_of(x, [&]() {
                         Real result{0};
                         if constexpr (is_device_space_v<MemorySpace>) {
-                            Kokkos::parallel_reduce(
+                            launch_reduce(
                                 "muGrid::axpy_norm_sq",
                                 Flat<Execution>(0, box.has_ghosts
                                                        ? box.nb_pixels
@@ -1293,7 +1293,7 @@ namespace muGrid {
                             // Two passes: the update reaches the ghosts and
                             // the sum does not, and the two loops vectorise
                             // while the fused one does not.
-                            Kokkos::parallel_for(
+                            launch_for(
                                 "muGrid::axpy",
                                 Flat<Execution>(0, pieces.count()),
                                 Axpy<value_t<T>, MemorySpace>{value_t<T>(alpha), view_of(x, box),
@@ -1319,7 +1319,7 @@ namespace muGrid {
                         Three sums{};
                         if constexpr (is_device_space_v<MemorySpace>) {
                             const Pixels pixels{pixels_of(box)};
-                            Kokkos::parallel_reduce(
+                            launch_reduce(
                                 "muGrid::pipelined_cg_dots",
                                 Flat<Execution>(0, pixels.count()),
                                 PixelThreeDots<T, MemorySpace>{
@@ -1328,7 +1328,7 @@ namespace muGrid {
                                 sums);
                         } else {
                             const LinePieces lines{lines_of<Execution>(box)};
-                            Kokkos::parallel_reduce(
+                            launch_reduce(
                                 "muGrid::pipelined_cg_dots",
                                 Flat<Execution>(0, lines.count()),
                                 ThreeDots<T, MemorySpace>{
@@ -1351,10 +1351,10 @@ namespace muGrid {
                     using Execution = typename Spaces<MemorySpace>::execution;
                     const Pieces pieces{pieces_of<Execution>(size)};
                     on_device_of(field, [&]() {
-                        Kokkos::parallel_for(
+                        launch_for(
                             name, Flat<Execution>(0, pieces.count()),
                             Each<Op, MemorySpace>{op, pieces});
-                        Execution().fence(name);
+                        fence(Execution(), name);
                     });
                 }
 

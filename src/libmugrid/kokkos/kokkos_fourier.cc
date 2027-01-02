@@ -143,13 +143,13 @@ namespace muGrid {
                          const Functor & functor) {
                     using Execution = typename Spaces<MemorySpace>::execution;
                     const Use<MemorySpace> use{};
-                    Kokkos::parallel_for(
+                    launch_for(
                         name,
                         Kokkos::RangePolicy<Execution,
                                             Kokkos::IndexType<Index_t>,
                                             Traits...>(0, n),
                         functor);
-                    Execution().fence(name);
+                    fence(Execution(), name);
                 }
 
                 //! Keeps arrays that a loop indexes in registers on a device
@@ -1116,8 +1116,8 @@ namespace muGrid {
                     0, Kokkos::PerTeam(kernel.scratch_size() +
                                        (Kernel::MIXED ? kernel.nb_per_team
                                                       : 0)));
-                Kokkos::parallel_for(name, policy, kernel);
-                typename Kernel::Execution().fence(name);
+                launch_for(name, policy, kernel);
+                fence(typename Kernel::Execution(), name);
             }
 
             /* ------------------------------------------------------------ */

@@ -148,6 +148,62 @@ namespace muGrid {
     #endif
             }
 
+            /*
+             * Starting a kernel. Kokkos takes the names of kernels and
+             * fences as `std::string`, which for most of them means an
+             * allocation from the heap with every call. Only profiling
+             * tools read them, so they are passed on if one is loaded.
+             */
+            template <typename Execution>
+            void fence(const Execution & execution, const char * name) {
+                // short enough not to be allocated
+                execution.fence(Kokkos::Tools::profileLibraryLoaded()
+                                    ? name
+                                    : "muGrid");
+            }
+
+            //! Does not wait for the kernel to end, see `fence`
+            template <typename Policy, typename Functor>
+            void launch_for(const char * name, const Policy & policy,
+                            const Functor & functor) {
+                if (Kokkos::Tools::profileLibraryLoaded()) {
+                    Kokkos::parallel_for(name, policy, functor);
+                } else {
+                    Kokkos::parallel_for(policy, functor);
+                }
+            }
+
+            //! `Functor`, a reduction, that leaves its result at an
+            //! address; how to start and to join sums stays as it is
+            template <typename Functor, typename Result>
+            struct StoringReduction : Functor {
+                using value_type = Result;
+                Result * result;
+                KOKKOS_INLINE_FUNCTION void final(Result & sum) const {
+                    *this->result = sum;
+                }
+            };
+
+            //! Returns when `result` is there
+            template <typename Policy, typename Functor, typename Result>
+            void launch_reduce(const char * name, const Policy & policy,
+                               const Functor & functor, Result & result) {
+                if (Kokkos::Tools::profileLibraryLoaded()) {
+                    Kokkos::parallel_reduce(name, policy, functor, result);
+                } else if constexpr (Kokkos::SpaceAccessibility<
+                                         typename Policy::execution_space,
+                                         Kokkos::HostSpace>::accessible) {
+                    // Kokkos ends a reduction that returns something with
+                    // a fence of a long name. Host kernels have ended when
+                    // they return.
+                    Kokkos::parallel_reduce(
+                        policy,
+                        StoringReduction<Functor, Result>{functor, &result});
+                } else {
+                    Kokkos::parallel_reduce(policy, functor, result);
+                }
+            }
+
             //! The device a field's kernel must run on; -1 for a host field
             template <typename T, typename MemorySpace>
             int device_of(const TypedFieldBase<T, MemorySpace> & field) {
