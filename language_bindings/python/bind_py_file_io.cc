@@ -189,6 +189,10 @@ all keyword values are checked (name, shape, same-kind cast to the dtype).)"};
     if (kind != 'i' and kind != 'u' and kind != 'b') {
       throw py::type_error("An attribute is a string, or numbers.");
     }
+    if (py::cast<py::ssize_t>(values.attr("size")) == 0) {
+      // no values, so no smallest and largest one
+      return std::vector<muGrid::Int>{};
+    }
     // the smallest of the three integer types that holds the values
     const auto lowest{py::cast<long long>(values.attr("min")())};  // NOLINT
     const auto highest{py::cast<long long>(values.attr("max")())};  // NOLINT

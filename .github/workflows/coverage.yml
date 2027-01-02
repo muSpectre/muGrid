@@ -209,21 +209,24 @@ jobs:
             cmake \
             ninja-build \
             openmpi-bin \
-            libopenmpi-dev
+            libopenmpi-dev \
+            libpnetcdf-dev \
+            libnetcdf-dev
 
       - name: Install Python dependencies
         run: |
           python3 -m venv venv
           source venv/bin/activate
           python3 -m pip install --upgrade pip
-          python3 -m pip install numpy pytest pytest-cov gcovr \
+          python3 -m pip install numpy pytest pytest-cov gcovr netCDF4 \
             "NuMPI[test]" "cupy-cuda12x[ctk]" nvidia-nvjitlink-cu12 muTimer
           CC=mpicc python3 -m pip install -v --no-binary mpi4py "mpi4py==4.0.3"
 
       # MPI is enabled so the multi-rank ctest runs (which oversubscribe the
       # single GPU) exercise the device communication paths: staged halo
       # exchange and the staged FFT transposes, via the host-bounce fallback
-      # (stock OpenMPI is not GPU-aware).
+      # (stock OpenMPI is not GPU-aware). This is the only GPU job with NetCDF:
+      # it runs the file I/O of device fields.
       - name: Configure (coverage-instrumented, CUDA + MPI, Debug)
         run: |
           source venv/bin/activate
@@ -232,7 +235,7 @@ jobs:
             -DMUGRID_ENABLE_COVERAGE=ON \
             -DMUGRID_ENABLE_CUDA=ON \
             -DMUGRID_ENABLE_MPI=ON \
-            -DMUGRID_ENABLE_NETCDF=OFF \
+            -DMUGRID_ENABLE_NETCDF=ON \
             -DMUGRID_ENABLE_PYTHON=ON \
             -DMUGRID_ENABLE_TESTS=ON \
             -DMUGRID_ENABLE_EXAMPLES=OFF \

@@ -369,12 +369,30 @@ namespace muGrid {
           name, {points.offset}, {nb_local}, std::move(data),
           DataType::Int64});
     } else {
-      if (not dataset::find_attribute(index->attributes, "compress")) {
+      const auto * compress{
+          dataset::find_attribute(index->attributes, "compress")};
+      if (compress == nullptr) {
         throw FileIOError(
             "'" + name + "' names a variable that is not the index of a "
             "local collection (it has no attribute 'compress'). Files of "
             "µGrid 1.7 and older are read for the fields of global "
             "collections and per-frame variables, not for local ones.");
+      }
+      // The index numbers the pixels of the grid that the attribute names.
+      // On another grid the same numbers are other pixels.
+      std::vector<Index_t> stored_grid{};
+      if (const auto * names{std::get_if<std::string>(compress)}) {
+        std::istringstream stream{*names};
+        for (std::string axis{}; stream >> axis;) {
+          const auto * dimension{this->schema.find_dimension(axis)};
+          stored_grid.push_back(dimension == nullptr ? 0 : dimension->size);
+        }
+      }
+      if (stored_grid != this->domain_shape) {
+        throw FileIOError("The file holds the local collection '" + name +
+                          "' on a grid of " + to_string(stored_grid) +
+                          " pixels and not of " +
+                          to_string(this->domain_shape) + ".");
       }
       // The file has the collection. Every process looks for its points
       // where it would have written them; only if one does not find them
@@ -449,6 +467,12 @@ namespace muGrid {
                            dataset::data_type_of(field.get_type_descriptor()),
                            {}, {}, field.get_nb_components() *
                                        field.get_nb_sub_pts()};
+    if (variable.nb_entries <= 0) {
+      // NetCDF takes a dimension of length zero for the unlimited one
+      throw FileIOError("The field '" + name + "' has no entries per pixel, "
+                        "which the file format cannot store. Do not register "
+                        "it.");
+    }
     // where the pixels of this process are in the file
     std::vector<std::string> point_dimensions{};
     std::vector<Index_t> point_shape{};
@@ -549,6 +573,13 @@ namespace muGrid {
     this->require_open();
     if (this->fields.count(name) or this->frame_variables.count(name)) {
       throw FileIOError("'" + name + "' is registered already.");
+    }
+    if (std::any_of(shape.begin(), shape.end(),
+                    [](Index_t length) { return length <= 0; })) {
+      // NetCDF takes a dimension of length zero for the unlimited one
+      throw FileIOError("The per-frame variable '" + name + "' has shape " +
+                        to_string(shape) + ". Every axis needs a length of "
+                        "at least one.");
     }
     FrameVariable variable{
         type, shape, std::vector<char>(product(shape) * dataset::size_of(type)),
