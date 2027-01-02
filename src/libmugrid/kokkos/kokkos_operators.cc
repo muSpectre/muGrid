@@ -39,6 +39,7 @@
 #include "kokkos/kokkos_detail.hh"
 #include "kokkos/kokkos_linalg.hh"
 #include "kokkos/kokkos_runtime.hh"
+#include "operators/convolution_kernels_cpu.hh"
 #include "operators/nodal_moments.hh"
 
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
@@ -588,28 +589,39 @@ namespace muGrid {
                     const Index_t * quad_pt_indices;
                     const Real * weights;
                     Index_t nnz;
+                    Index_t piece;  //!< entries of a line swept at a time
                     //! line: y + ny * z
                     KOKKOS_INLINE_FUNCTION void
                     operator()(const Index_t line, const Index_t x0,
                                const Index_t x1) const {
                         const Index_t y{line % ny};
                         const Index_t z{line / ny};
-                        for (Index_t x{x0}; x < x1; ++x) {
-                            const Index_t from_offset{
-                                from_base + z * from_stride[2] +
-                                y * from_stride[1] + x * from_stride[0]};
-                            const Index_t to_offset{
-                                to_base + z * to_stride[2] +
-                                y * to_stride[1] + x * to_stride[0]};
+                        const Index_t from_line{from_base +
+                                                z * from_stride[2] +
+                                                y * from_stride[1]};
+                        const Index_t to_line{to_base + z * to_stride[2] +
+                                              y * to_stride[1]};
+                        // Pieces of a line that stay in cache, and all
+                        // coefficients on each: the loop over x is what the
+                        // compiler vectorises. A device has one x per call.
+                        for (Index_t xs{x0}; xs < x1; xs += piece) {
+                            const Index_t xe{x1 - xs < piece ? x1
+                                                             : xs + piece};
                             for (Index_t i{0}; i < nnz; ++i) {
                                 const T w{weights != nullptr
                                               ? static_cast<T>(
                                                     weights[quad_pt_indices[i]])
                                               : T{1}};
-                                to[to_offset + to_indices[i]] +=
-                                    alpha * w *
-                                    from[from_offset + from_indices[i]] *
-                                    static_cast<T>(op_values[i]);
+                                const T scaled{alpha * w *
+                                               static_cast<T>(op_values[i])};
+                                const T * KOKKOS_RESTRICT in{
+                                    from + from_line + from_indices[i]};
+                                T * KOKKOS_RESTRICT out{to + to_line +
+                                                        to_indices[i]};
+                                for (Index_t x{xs}; x < xe; ++x) {
+                                    out[x * to_stride[0]] +=
+                                        scaled * in[x * from_stride[0]];
+                                }
                             }
                         }
                     }
@@ -641,6 +653,12 @@ namespace muGrid {
                     body.quad_pt_indices = quad_pt_indices;
                     body.weights = weights;
                     body.nnz = nnz;
+                    GridTraversalParams line{};
+                    line.nx = nx;
+                    line.nodal_stride_x = from_stride[0];
+                    line.quad_stride_x = to_stride[0];
+                    body.piece = cpu::row_block_size(
+                        line, static_cast<Index_t>(sizeof(T)));
                     run_on(device, [&](const auto & execution) {
                         for_lines(execution, "muGrid::convolution", ny * nz,
                                   0, nx, body);

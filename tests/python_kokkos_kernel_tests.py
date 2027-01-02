@@ -236,16 +236,10 @@ def test_fem_gradient(dim, element, nb_components, increment, device, dtype,
     kind = getattr(muGrid.FEMElement, element, None)
     if kind is None:
         pytest.skip(f"no element {element}")
-    try:
-        op = muGrid.FEMGradientOperator(dim, list(SPACING[:dim]), kind)
-        fc = collection(GRIDS[dim], device, op.nb_quad_pts)
-        nodal = make_field(fc, "nodal", dtype, (nb_components,))
-        gradient = make_field(fc, "gradient", dtype, (nb_components, dim),
-                              "quad")
-        if dtype == np.float32:
-            op.apply(nodal, gradient)
-    except (TypeError, RuntimeError) as error:
-        pytest.skip(f"not offered for this scalar type: {error}")
+    op = muGrid.FEMGradientOperator(dim, list(SPACING[:dim]), kind, dtype)
+    fc = collection(GRIDS[dim], device, op.nb_quad_pts)
+    nodal = make_field(fc, "nodal", dtype, (nb_components,))
+    gradient = make_field(fc, "gradient", dtype, (nb_components, dim), "quad")
     fill(nodal, 13)
     fill(gradient, 14)
 
@@ -293,6 +287,48 @@ def test_generic_operator(dim, nb_quad, nb_out, device, dtype, both):
 
     assert_same(*both(apply), dtype)
     fill(quad, 19)
+    assert_same(*both(transpose), dtype)
+
+
+def test_generic_operator_scales_the_coefficient_first(device):
+    """The weight times the coefficient is 1: the product with the field is as
+    large as the field, though the weight times the field is not finite"""
+    op = muGrid.GenericLinearOperator([0, 0], np.full((1, 1, 1, 1, 1), 1e-200))
+    fc = collection(GRIDS[2], device)
+    x = make_field(fc, "x", np.float64)
+    y = make_field(fc, "y", np.float64)
+    before = muGrid.kokkos.kernels_enabled()
+    muGrid.kokkos.set_kernels_enabled(True)
+    try:
+        x.sg[...], y.sg[...] = 1e200, 0.0
+        op.transpose(x, y, [1e200])
+        interior = y.s.get() if hasattr(y.s, "get") else y.s
+        np.testing.assert_allclose(interior, 1e200, rtol=1e-12)
+    finally:
+        muGrid.kokkos.set_kernels_enabled(before)
+
+
+@pytest.mark.parametrize("dim", [2, 3])
+def test_generic_operator_on_long_lines(dim, dtype, both):
+    """The host sweeps a long line in blocks"""
+    rng = np.random.default_rng(30)
+    op = muGrid.GenericLinearOperator(
+        [-1] * dim, rng.standard_normal((1, 1, 1, *[3] * dim)))
+    fc = collection((3, 9001) if dim == 2 else (3, 2, 9001), "cpu")
+    x = make_field(fc, "x", dtype)
+    y = make_field(fc, "y", dtype)
+    fill(x, 31)
+
+    def apply():
+        op.apply(x, y)
+        return content(y)
+
+    def transpose():
+        fill(y, 32)
+        op.transpose(x, y)
+        return content(y)
+
+    assert_same(*both(apply), dtype)
     assert_same(*both(transpose), dtype)
 
 
