@@ -35,6 +35,9 @@
 
 #include "linalg/block_matvec.hh"
 
+#include "kokkos/kokkos_fourier.hh"
+#include "kokkos/kokkos_linalg.hh"
+
 #include "core/exception.hh"
 #include "memory/gpu_runtime.hh"
 
@@ -172,6 +175,11 @@ namespace muGrid {
             if (nb_modes == 0) {
                 return;
             }
+            if (kokkos::linalg::enabled()) {
+                kokkos::linalg::block_matvec_hermitian<DefaultDeviceSpace>(
+                    n, diag, upper, field, component_stride, nb_modes);
+                return;
+            }
             using DC = DevCplx<T>;
             const auto * u{reinterpret_cast<const DC *>(upper)};
             auto * f{reinterpret_cast<DC *>(field)};
@@ -203,6 +211,11 @@ namespace muGrid {
                        Index_t nb_modes) {
             check(n, component_stride, nb_modes, "block_matvec::dense_gpu");
             if (nb_modes == 0) {
+                return;
+            }
+            if (kokkos::linalg::enabled()) {
+                kokkos::linalg::block_matvec_dense<DefaultDeviceSpace>(
+                    n, blocks, field, component_stride, nb_modes);
                 return;
             }
             using DC = DevCplx<T>;

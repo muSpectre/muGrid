@@ -95,6 +95,65 @@ namespace muGrid {
 #ifdef MUGRID_WITH_KOKKOS
                 using namespace detail;
 
+                /*
+                 * Entry i of what these loops write depends on entry i of
+                 * what they read only, so they may be vectorised even when
+                 * an output is one of the inputs.
+                 */
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__) ||               \
+    defined(__NVCOMPILER)
+#define MUGRID_INDEPENDENT_ENTRIES
+#elif defined(__clang__)
+#define MUGRID_INDEPENDENT_ENTRIES                                             \
+    _Pragma("clang loop vectorize(enable) interleave(enable)")
+#elif defined(__GNUC__)
+#define MUGRID_INDEPENDENT_ENTRIES _Pragma("GCC ivdep")
+#else
+#define MUGRID_INDEPENDENT_ENTRIES
+#endif
+
+                /**
+                 * What a kernel computes with for entries of type T, and
+                 * what it adds them up in. `std::complex` has no operators
+                 * for device code; `Kokkos::complex` has the same layout.
+                 */
+                template <typename T>
+                struct Scalar {
+                    using value = T;
+                    using sum = Real;
+                    //! conj(a) b, in double
+                    KOKKOS_INLINE_FUNCTION static sum product(const T a,
+                                                              const T b) {
+                        return static_cast<Real>(a) * static_cast<Real>(b);
+                    }
+                    //! |a|^2, in double
+                    KOKKOS_INLINE_FUNCTION static Real square(const T a) {
+                        return product(a, a);
+                    }
+                };
+
+                template <typename T>
+                struct Scalar<Kokkos::complex<T>> {
+                    using value = Kokkos::complex<T>;
+                    using sum = Kokkos::complex<Real>;
+                    KOKKOS_INLINE_FUNCTION static sum product(const value a,
+                                                              const value b) {
+                        const Real ar{a.real()}, ai{a.imag()};
+                        const Real br{b.real()}, bi{b.imag()};
+                        return sum{ar * br + ai * bi, ar * bi - ai * br};
+                    }
+                    KOKKOS_INLINE_FUNCTION static Real square(const value a) {
+                        const Real re{a.real()}, im{a.imag()};
+                        return re * re + im * im;
+                    }
+                };
+
+                template <typename T>
+                struct Scalar<std::complex<T>> : Scalar<Kokkos::complex<T>> {};
+
+                template <typename T>
+                using value_t = typename Scalar<T>::value;
+
                 //! The fields of an operation must be the same kind of thing
                 void check_alike(const char * name, const Field & a,
                                  const Field & b) {
@@ -351,33 +410,87 @@ namespace muGrid {
                  * reordering a sum behind the compiler's back.
                  */
 
-                //! a . b over the entries that `Ranges` lists, in double
+                //! a . b over `n` contiguous real entries, in double
+                template <typename T>
+                KOKKOS_INLINE_FUNCTION Real dot_run(const T * a, const T * b,
+                                                    const Index_t n) {
+                    Index_t i{0};
+                    Real s0{0}, s1{0}, s2{0}, s3{0};
+                    for (; i + 4 <= n; i += 4) {
+                        s0 += Scalar<T>::product(a[i], b[i]);
+                        s1 += Scalar<T>::product(a[i + 1], b[i + 1]);
+                        s2 += Scalar<T>::product(a[i + 2], b[i + 2]);
+                        s3 += Scalar<T>::product(a[i + 3], b[i + 3]);
+                    }
+                    for (; i < n; ++i) {
+                        s0 += Scalar<T>::product(a[i], b[i]);
+                    }
+                    return (s0 + s1) + (s2 + s3);
+                }
+
+                //! conj(a) . b over `n` contiguous complex entries
+                template <typename T>
+                KOKKOS_INLINE_FUNCTION Kokkos::complex<Real>
+                dot_run(const Kokkos::complex<T> * a,
+                        const Kokkos::complex<T> * b, const Index_t n) {
+                    // the real part is the product of the real and
+                    // imaginary parts as if they were entries
+                    const T * ra{reinterpret_cast<const T *>(a)};
+                    const T * rb{reinterpret_cast<const T *>(b)};
+                    Index_t i{0};
+                    Real im0{0}, im1{0}, im2{0}, im3{0};
+                    for (; i + 2 <= n; i += 2) {
+                        const Index_t j{2 * i};
+                        im0 += Scalar<T>::product(ra[j], rb[j + 1]);
+                        im1 += Scalar<T>::product(ra[j + 1], rb[j]);
+                        im2 += Scalar<T>::product(ra[j + 2], rb[j + 3]);
+                        im3 += Scalar<T>::product(ra[j + 3], rb[j + 2]);
+                    }
+                    for (; i < n; ++i) {
+                        im0 += Scalar<T>::product(ra[2 * i], rb[2 * i + 1]);
+                        im1 += Scalar<T>::product(ra[2 * i + 1], rb[2 * i]);
+                    }
+                    return Kokkos::complex<Real>{dot_run(ra, rb, 2 * n),
+                                                 (im0 + im2) - (im1 + im3)};
+                }
+
+                //! |x|^2 over `n` contiguous entries
+                template <typename T>
+                KOKKOS_INLINE_FUNCTION Real square_run(const T * x,
+                                                       const Index_t n) {
+                    return dot_run(x, x, n);
+                }
+                template <typename T>
+                KOKKOS_INLINE_FUNCTION Real
+                square_run(const Kokkos::complex<T> * x, const Index_t n) {
+                    const T * parts{reinterpret_cast<const T *>(x)};
+                    return dot_run(parts, parts, 2 * n);
+                }
+
+                //! conj(a) . b over the entries that `Ranges` lists
                 template <typename T, typename MemorySpace, typename Ranges>
                 struct Dot {
                     Unmanaged<const T, MemorySpace> a, b;
                     Ranges pieces;
                     KOKKOS_INLINE_FUNCTION void
-                    operator()(const Index_t piece, Real & sum) const {
-                        const T * pa{a.data()};
-                        const T * pb{b.data()};
+                    operator()(const Index_t piece,
+                               typename Scalar<T>::sum & sum) const {
                         Index_t i{}, end{};
                         pieces.range(piece, i, end);
-                        Real s0{0}, s1{0}, s2{0}, s3{0};
-                        for (; i + 4 <= end; i += 4) {
-                            s0 += static_cast<Real>(pa[i]) *
-                                  static_cast<Real>(pb[i]);
-                            s1 += static_cast<Real>(pa[i + 1]) *
-                                  static_cast<Real>(pb[i + 1]);
-                            s2 += static_cast<Real>(pa[i + 2]) *
-                                  static_cast<Real>(pb[i + 2]);
-                            s3 += static_cast<Real>(pa[i + 3]) *
-                                  static_cast<Real>(pb[i + 3]);
-                        }
-                        for (; i < end; ++i) {
-                            s0 += static_cast<Real>(pa[i]) *
-                                  static_cast<Real>(pb[i]);
-                        }
-                        sum += (s0 + s1) + (s2 + s3);
+                        sum += dot_run(a.data() + i, b.data() + i, end - i);
+                    }
+                };
+
+                //! |x|^2 over the entries that `Ranges` lists
+                template <typename T, typename MemorySpace, typename Ranges>
+                struct NormSq {
+                    Unmanaged<const T, MemorySpace> x;
+                    Ranges pieces;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t piece, Real & sum) const {
+                        Index_t i{}, end{};
+                        pieces.range(piece, i, end);
+                        sum += square_run(x.data() + i, end - i);
                     }
                 };
 
@@ -406,17 +519,18 @@ namespace muGrid {
                     }
                 };
 
-                //! a . b without ghosts on a device, in double
+                //! conj(a) . b without ghosts on a device, in double
                 template <typename T, typename MemorySpace>
                 struct PixelDot {
                     Unmanaged<const T, MemorySpace> a, b;
                     Pixels pixels;
                     KOKKOS_INLINE_FUNCTION void
-                    operator()(const Index_t pixel, Real & sum) const {
+                    operator()(const Index_t pixel,
+                               typename Scalar<T>::sum & sum) const {
                         Index_t i{pixels.offset(pixel)};
                         for (Index_t dof{0}; dof < pixels.nb_dof; ++dof) {
-                            sum += static_cast<Real>(a.data()[i]) *
-                                   static_cast<Real>(b.data()[i]);
+                            sum += Scalar<T>::product(a.data()[i],
+                                                      b.data()[i]);
                             i += pixels.nb_pixels;
                         }
                     }
@@ -431,8 +545,7 @@ namespace muGrid {
                     operator()(const Index_t pixel, Real & sum) const {
                         Index_t i{pixels.offset(pixel)};
                         for (Index_t dof{0}; dof < pixels.nb_dof; ++dof) {
-                            const Real value{static_cast<Real>(x.data()[i])};
-                            sum += value * value;
+                            sum += Scalar<T>::square(x.data()[i]);
                             i += pixels.nb_pixels;
                         }
                     }
@@ -471,8 +584,7 @@ namespace muGrid {
                         for (Index_t dof{0}; dof < nb_dof; ++dof) {
                             const T value{y.data()[i] + alpha * x.data()[i]};
                             y.data()[i] = value;
-                            own += static_cast<Real>(value) *
-                                   static_cast<Real>(value);
+                            own += Scalar<T>::square(value);
                             i += nb_pixels;
                         }
                         if (counts(pixel)) {
@@ -540,6 +652,381 @@ namespace muGrid {
                     }
                 };
 
+                /* ------- operations outside of conjugate gradients ------ */
+
+                /**
+                 * Calls `op(i)` for the entries, or pixels, of `pieces`:
+                 * an operation that treats each by itself.
+                 */
+                template <typename Op, typename MemorySpace>
+                struct Each {
+                    Op op;
+                    Pieces pieces;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t piece) const {
+                        const Op entry{op};
+                        const Index_t begin{
+                            pieces.template begin<MemorySpace>(piece)};
+                        const Index_t end{
+                            pieces.template end<MemorySpace>(piece)};
+                        MUGRID_INDEPENDENT_ENTRIES
+                        for (Index_t i = begin; i < end; ++i) {
+                            entry(i);
+                        }
+                    }
+                };
+
+                //! x *= alpha with a factor per entry
+                template <typename T, typename Factor>
+                struct ScalEntry {
+                    const Factor * alpha;
+                    T * x;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t i) const { x[i] *= alpha[i]; }
+                };
+
+                /**
+                 * out = a x b. The three components of a vector are
+                 * `stride` entries apart.
+                 */
+                template <typename T>
+                struct Cross {
+                    const T * a;
+                    const T * b;
+                    T * out;
+                    Index_t stride;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t i) const {
+                        const Index_t j{i + stride}, k{i + 2 * stride};
+                        const T a0{a[i]}, a1{a[j]}, a2{a[k]};
+                        const T b0{b[i]}, b1{b[j]}, b2{b[k]};
+                        out[i] = a1 * b2 - a2 * b1;
+                        out[j] = a2 * b0 - a0 * b2;
+                        out[k] = a0 * b1 - a1 * b0;
+                    }
+                };
+
+                //! out -= k (invk . N), formed in double
+                template <typename T>
+                struct LerayProject {
+                    const T * k;
+                    const T * invk;
+                    const Kokkos::complex<T> * N;
+                    Kokkos::complex<T> * out;
+                    Index_t stride;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t pixel) const {
+                        Real re{0}, im{0};
+                        for (int c{0}; c < 3; ++c) {
+                            const Index_t i{pixel + c * stride};
+                            const Real factor{static_cast<Real>(invk[i])};
+                            const Kokkos::complex<T> value{N[i]};
+                            re += factor * static_cast<Real>(value.real());
+                            im += factor * static_cast<Real>(value.imag());
+                        }
+                        for (int c{0}; c < 3; ++c) {
+                            const Index_t i{pixel + c * stride};
+                            const Real factor{static_cast<Real>(k[i])};
+                            const Kokkos::complex<T> value{out[i]};
+                            out[i] = Kokkos::complex<T>{
+                                static_cast<T>(
+                                    static_cast<Real>(value.real()) -
+                                    factor * re),
+                                static_cast<T>(
+                                    static_cast<Real>(value.imag()) -
+                                    factor * im)};
+                        }
+                    }
+                };
+
+                //! A bound: the same for all entries, or a field of them
+                template <typename T>
+                struct SameBound {
+                    T value;
+                    KOKKOS_INLINE_FUNCTION T operator[](const Index_t) const {
+                        return value;
+                    }
+                };
+
+                //! out = min(max(x + alpha d, lower), upper)
+                template <typename T, typename Bound>
+                struct AxpyClip {
+                    T alpha;
+                    const T * d;
+                    const T * x;
+                    Bound lower, upper;
+                    T * out;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t i) const {
+                        const T low{lower[i]}, high{upper[i]};
+                        const T value{x[i] + alpha * d[i]};
+                        const T raised{value < low ? low : value};
+                        out[i] = raised > high ? high : raised;
+                    }
+                };
+
+                /**
+                 * out = v, and 0 where x is on a bound and the gradient
+                 * pushes it outwards. The conditions are combined without
+                 * branches, which lets the host vectorise the loop.
+                 */
+                template <typename T, typename Bound>
+                struct MaskBoundActive {
+                    const T * gradient;
+                    const T * x;
+                    Bound lower, upper;
+                    T tolerance;
+                    const T * v;
+                    T * out;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t i) const {
+                        const T x_i{x[i]}, g_i{gradient[i]}, v_i{v[i]};
+                        const int on_lower{x_i <= lower[i] + tolerance};
+                        const int on_upper{x_i >= upper[i] - tolerance};
+                        const int down{g_i >= T(0)};
+                        const int up{g_i <= T(0)};
+                        const int active{(on_lower & down) | (on_upper & up)};
+                        out[i] = active ? T(0) : v_i;
+                    }
+                };
+
+                //! y += alpha mask x
+                template <typename T>
+                struct MaskedAxpy {
+                    T alpha;
+                    const T * mask;
+                    const T * x;
+                    T * y;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t i) const {
+                        y[i] += alpha * mask[i] * x[i];
+                    }
+                };
+
+                //! d = mask = 0 where x is free, on a bound and d points out
+                template <typename T, typename Bound, typename MemorySpace>
+                struct BlockOutward {
+                    const T * x;
+                    Bound lower, upper;
+                    T tolerance;
+                    T * d;
+                    T * mask;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t i) const {
+                        const T x_i{x[i]}, d_i{d[i]}, m_i{mask[i]};
+                        const int is_free{m_i != T(0)};
+                        const int on_lower{x_i <= lower[i] + tolerance};
+                        const int on_upper{x_i >= upper[i] - tolerance};
+                        const int down{d_i < T(0)};
+                        const int up{d_i > T(0)};
+                        const int blocked{
+                            is_free & ((on_lower & down) | (on_upper & up))};
+                        if constexpr (is_device_space_v<MemorySpace>) {
+                            // few are: what does not change is not written
+                            if (blocked) {
+                                d[i] = mask[i] = T(0);
+                            }
+                        } else {
+                            d[i] = blocked ? T(0) : d_i;
+                            mask[i] = blocked ? T(0) : m_i;
+                        }
+                    }
+                };
+
+                //! The larger of the two, and NaN if either is: a plain
+                //! comparison would drop a NaN `value`
+                KOKKOS_INLINE_FUNCTION Real max_or_nan(const Real largest,
+                                                       const Real value) {
+                    return (value > largest || value != value) ? value
+                                                               : largest;
+                }
+
+                /**
+                 * max |x| on the host, in 64 bytes of independent lanes
+                 * that stay apart until the end: with ghosts a piece is one
+                 * line of the grid, too short to put lanes together after
+                 * each. A maximum over vector registers keeps or drops a
+                 * NaN depending on where it is; the sum of the magnitudes
+                 * is NaN exactly if one of them is.
+                 */
+                template <typename T>
+                struct MaxLanes {
+                    static constexpr int NB{64 / sizeof(T)};
+                    T largest[NB], sum[NB];
+                    KOKKOS_INLINE_FUNCTION MaxLanes() {
+                        for (int lane{0}; lane < NB; ++lane) {
+                            largest[lane] = sum[lane] = 0;
+                        }
+                    }
+                    //! Take the magnitudes of `n` entries in turn
+                    void add(const T * x, const Index_t n) {
+                        // Eigen, as the compiler does not find vector
+                        // instructions for a maximum
+                        using Lanes = Eigen::Array<T, NB, 1>;
+                        Lanes so_far{Eigen::Map<const Lanes>(largest)};
+                        Lanes total{Eigen::Map<const Lanes>(sum)};
+                        Index_t i{0};
+                        for (; i + NB <= n; i += NB) {
+                            const Eigen::Map<const Lanes> values(x + i);
+                            so_far = so_far.max(values.abs());
+                            total += values.abs();
+                        }
+                        Eigen::Map<Lanes>{largest} = so_far;
+                        Eigen::Map<Lanes>{sum} = total;
+                        for (int lane{0}; i < n; ++i, ++lane) {
+                            const T magnitude{std::abs(x[i])};
+                            largest[lane] = magnitude > largest[lane]
+                                                ? magnitude
+                                                : largest[lane];
+                            sum[lane] += magnitude;
+                        }
+                    }
+                    KOKKOS_INLINE_FUNCTION MaxLanes &
+                    operator+=(const MaxLanes & other) {
+                        for (int lane = 0; lane < NB; ++lane) {
+                            largest[lane] =
+                                other.largest[lane] > largest[lane]
+                                    ? other.largest[lane]
+                                    : largest[lane];
+                            sum[lane] += other.sum[lane];
+                        }
+                        return *this;
+                    }
+                    Real result() const {
+                        Real result{0};
+                        for (int lane{0}; lane < NB; ++lane) {
+                            result = max_or_nan(result,
+                                                sum[lane] != sum[lane]
+                                                    ? sum[lane]
+                                                    : largest[lane]);
+                        }
+                        return result;
+                    }
+                };
+
+                template <typename T, typename Ranges>
+                struct MaxAbs {
+                    using value_type = MaxLanes<T>;
+                    const T * x;
+                    Ranges pieces;
+                    void operator()(const Index_t piece,
+                                    MaxLanes<T> & lanes) const {
+                        Index_t i{}, end{};
+                        pieces.range(piece, i, end);
+                        lanes.add(x + i, end - i);
+                    }
+                };
+
+                //! max |x| on a device
+                template <typename T>
+                struct PixelMaxAbs {
+                    using value_type = Real;
+                    const T * x;
+                    Pixels pixels;
+                    KOKKOS_INLINE_FUNCTION void init(Real & largest) const {
+                        largest = 0;
+                    }
+                    KOKKOS_INLINE_FUNCTION void join(Real & largest,
+                                                     const Real & other) const {
+                        largest = max_or_nan(largest, other);
+                    }
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t pixel, Real & result) const {
+                        Index_t i{pixels.offset(pixel)};
+                        for (Index_t dof{0}; dof < pixels.nb_dof; ++dof) {
+                            result = max_or_nan(result, Kokkos::fabs(x[i]));
+                            i += pixels.nb_pixels;
+                        }
+                    }
+                };
+
+                //! The sums of `masked_pair_dots`
+                struct Four {
+                    Real msy, mss, myy, sq;
+                    KOKKOS_INLINE_FUNCTION Four()
+                        : msy{0}, mss{0}, myy{0}, sq{0} {}
+                    KOKKOS_INLINE_FUNCTION Four &
+                    operator+=(const Four & other) {
+                        msy += other.msy;
+                        mss += other.mss;
+                        myy += other.myy;
+                        sq += other.sq;
+                        return *this;
+                    }
+                    //! Add what one entry contributes
+                    KOKKOS_INLINE_FUNCTION void
+                    add(const Real m, const Real s, const Real y,
+                        const Real q) {
+                        const Real masked_s{m * s};
+                        msy += masked_s * y;
+                        mss += masked_s * s;
+                        myy += m * y * y;
+                        sq += s * q;
+                    }
+                };
+
+                template <typename T, typename Ranges>
+                struct MaskedPairDots {
+                    using value_type = Four;
+                    const T * mask;
+                    const T * s;
+                    const T * y;
+                    const T * q;
+                    Ranges pieces;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t piece, Four & sum) const {
+                        Index_t i{}, end{};
+                        pieces.range(piece, i, end);
+                        // independent partial sums, as for the products
+                        constexpr int LANES{8};
+                        Real msy[LANES] = {}, mss[LANES] = {};
+                        Real myy[LANES] = {}, sq[LANES] = {};
+                        for (; i + LANES <= end; i += LANES) {
+                            for (int lane = 0; lane < LANES; ++lane) {
+                                const Real m_i{
+                                    static_cast<Real>(mask[i + lane])};
+                                const Real s_i{static_cast<Real>(s[i + lane])};
+                                const Real y_i{static_cast<Real>(y[i + lane])};
+                                const Real q_i{static_cast<Real>(q[i + lane])};
+                                const Real masked_s{m_i * s_i};
+                                msy[lane] += masked_s * y_i;
+                                mss[lane] += masked_s * s_i;
+                                myy[lane] += m_i * y_i * y_i;
+                                sq[lane] += s_i * q_i;
+                            }
+                        }
+                        Four own{};
+                        for (; i < end; ++i) {
+                            own.add(mask[i], s[i], y[i], q[i]);
+                        }
+                        for (int lane{0}; lane < LANES; ++lane) {
+                            own.msy += msy[lane];
+                            own.mss += mss[lane];
+                            own.myy += myy[lane];
+                            own.sq += sq[lane];
+                        }
+                        sum += own;
+                    }
+                };
+
+                template <typename T>
+                struct PixelMaskedPairDots {
+                    using value_type = Four;
+                    const T * mask;
+                    const T * s;
+                    const T * y;
+                    const T * q;
+                    Pixels pixels;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t pixel, Four & sum) const {
+                        Index_t i{pixels.offset(pixel)};
+                        for (Index_t dof{0}; dof < pixels.nb_dof; ++dof) {
+                            sum.add(mask[i], s[i], y[i], q[i]);
+                            i += pixels.nb_pixels;
+                        }
+                    }
+                };
+
                 /**
                  * Run `body` with Kokkos up on the device of `field`, and
                  * that device selected for what muGrid does itself.
@@ -600,21 +1087,33 @@ namespace muGrid {
                                   false};
                 }
 
+                //! The entries of a field as the kernels take them
                 template <typename T, typename MemorySpace>
-                Unmanaged<const T, MemorySpace>
+                const value_t<T> *
+                data_of(const TypedFieldBase<T, MemorySpace> & field) {
+                    return reinterpret_cast<const value_t<T> *>(
+                        field.view().data());
+                }
+                template <typename T, typename MemorySpace>
+                value_t<T> * data_of(TypedFieldBase<T, MemorySpace> & field) {
+                    return reinterpret_cast<value_t<T> *>(field.view().data());
+                }
+
+                template <typename T, typename MemorySpace>
+                Unmanaged<const value_t<T>, MemorySpace>
                 view_of(const TypedFieldBase<T, MemorySpace> & field,
                         const Box & box) {
-                    return Unmanaged<const T, MemorySpace>(
-                        field.view().data(),
+                    return Unmanaged<const value_t<T>, MemorySpace>(
+                        data_of(field),
                         static_cast<std::size_t>(box.size()));
                 }
 
                 template <typename T, typename MemorySpace>
-                Unmanaged<T, MemorySpace>
+                Unmanaged<value_t<T>, MemorySpace>
                 view_of(TypedFieldBase<T, MemorySpace> & field,
                         const Box & box) {
-                    return Unmanaged<T, MemorySpace>(
-                        field.view().data(),
+                    return Unmanaged<value_t<T>, MemorySpace>(
+                        data_of(field),
                         static_cast<std::size_t>(box.size()));
                 }
 
@@ -630,7 +1129,7 @@ namespace muGrid {
                     on_device_of(x, [&]() {
                         Kokkos::parallel_for(
                             "muGrid::axpy", Flat<Execution>(0, pieces.count()),
-                            Axpy<T, MemorySpace>{alpha, view_of(x, box),
+                            Axpy<value_t<T>, MemorySpace>{value_t<T>(alpha), view_of(x, box),
                                                  view_of(y, box), pieces});
                         Execution().fence("muGrid::axpy");
                     });
@@ -644,7 +1143,7 @@ namespace muGrid {
                     on_device_of(x, [&]() {
                         Kokkos::parallel_for(
                             "muGrid::scal", Flat<Execution>(0, pieces.count()),
-                            Scal<T, MemorySpace>{alpha, view_of(x, box),
+                            Scal<value_t<T>, MemorySpace>{value_t<T>(alpha), view_of(x, box),
                                                  pieces});
                         Execution().fence("muGrid::scal");
                     });
@@ -661,7 +1160,7 @@ namespace muGrid {
                     on_device_of(x, [&]() {
                         Kokkos::parallel_for(
                             "muGrid::axpby", Flat<Execution>(0, pieces.count()),
-                            Axpby<T, MemorySpace>{alpha, beta,
+                            Axpby<value_t<T>, MemorySpace>{value_t<T>(alpha), value_t<T>(beta),
                                                   view_of(x, box),
                                                   view_of(y, box), pieces});
                         Execution().fence("muGrid::axpby");
@@ -678,74 +1177,100 @@ namespace muGrid {
                     on_device_of(src, [&]() {
                         Kokkos::parallel_for(
                             "muGrid::copy", Flat<Execution>(0, pieces.count()),
-                            Copy<T, MemorySpace>{view_of(src, box),
+                            Copy<value_t<T>, MemorySpace>{view_of(src, box),
                                                  view_of(dst, box), pieces});
                         Execution().fence("muGrid::copy");
                     });
                 }
 
-                //! a . b without ghosts; Kokkos is up
-                template <typename T, typename MemorySpace>
-                Real dot(const TypedFieldBase<T, MemorySpace> & a,
-                         const TypedFieldBase<T, MemorySpace> & b,
-                         const Box & box) {
+                /**
+                 * Sum over the pixels of `box` without ghosts; Kokkos is up.
+                 * `pixelwise(pixels)` is the functor for a device and
+                 * `piecewise(pieces)` the one for the host.
+                 */
+                template <typename MemorySpace, typename Sum,
+                          typename Pixelwise, typename Piecewise>
+                void reduce(const char * name, const Box & box,
+                            const Pixelwise & pixelwise,
+                            const Piecewise & piecewise, Sum & result) {
                     using Execution = typename Spaces<MemorySpace>::execution;
-                    const Pieces pieces{pieces_of<Execution>(box.size())};
-                    Real result{0};
                     if constexpr (is_device_space_v<MemorySpace>) {
                         const Pixels pixels{pixels_of(box)};
-                        const Flat<Execution> policy(0, pixels.count());
-                        if (&a == &b) {
-                            Kokkos::parallel_reduce(
-                                "muGrid::norm_sq", policy,
-                                PixelNormSq<T, MemorySpace>{view_of(a, box),
-                                                            pixels},
-                                result);
-                        } else {
-                            Kokkos::parallel_reduce(
-                                "muGrid::vecdot", policy,
-                                PixelDot<T, MemorySpace>{view_of(a, box),
-                                                         view_of(b, box),
-                                                         pixels},
-                                result);
-                        }
+                        Kokkos::parallel_reduce(
+                            name, Flat<Execution>(0, pixels.count()),
+                            pixelwise(pixels), result);
                     } else if (box.has_ghosts) {
                         const LinePieces lines{lines_of<Execution>(box)};
                         Kokkos::parallel_reduce(
-                            "muGrid::vecdot",
-                            Flat<Execution>(0, lines.count()),
-                            Dot<T, MemorySpace, LinePieces>{
-                                view_of(a, box), view_of(b, box), lines},
-                            result);
+                            name, Flat<Execution>(0, lines.count()),
+                            piecewise(lines), result);
                     } else {
+                        const Pieces pieces{pieces_of<Execution>(box.size())};
                         Kokkos::parallel_reduce(
-                            "muGrid::vecdot",
-                            Flat<Execution>(0, pieces.count()),
-                            Dot<T, MemorySpace, Pieces>{
-                                view_of(a, box), view_of(b, box), pieces},
-                            result);
+                            name, Flat<Execution>(0, pieces.count()),
+                            piecewise(pieces), result);
                     }
+                }
+
+                //! |x|^2 without ghosts; Kokkos is up
+                template <typename T, typename MemorySpace>
+                Real square(const TypedFieldBase<T, MemorySpace> & x,
+                            const Box & box) {
+                    using V = value_t<T>;
+                    const auto view{view_of(x, box)};
+                    Real result{0};
+                    reduce<MemorySpace>(
+                        "muGrid::norm_sq", box,
+                        [&](const Pixels & pixels) {
+                            return PixelNormSq<V, MemorySpace>{view, pixels};
+                        },
+                        [&](const auto & pieces) {
+                            return NormSq<V, MemorySpace,
+                                          std::decay_t<decltype(pieces)>>{
+                                view, pieces};
+                        },
+                        result);
                     return result;
                 }
 
                 template <typename T, typename MemorySpace>
-                Real vecdot_impl(const TypedFieldBase<T, MemorySpace> & a,
-                                 const TypedFieldBase<T, MemorySpace> & b) {
+                reduction_result_t<T>
+                vecdot_impl(const TypedFieldBase<T, MemorySpace> & a,
+                            const TypedFieldBase<T, MemorySpace> & b) {
+                    using V = value_t<T>;
                     check_alike("vecdot", a, b);
                     const Box box{box_of("vecdot", a)};
-                    return on_device_of(a,
-                                        [&]() { return dot(a, b, box); });
+                    return on_device_of(a, [&]() -> reduction_result_t<T> {
+                        if (&a == &b) {
+                            return square(a, box);
+                        }
+                        const auto va{view_of(a, box)}, vb{view_of(b, box)};
+                        typename Scalar<T>::sum result{0};
+                        reduce<MemorySpace>(
+                            "muGrid::vecdot", box,
+                            [&](const Pixels & pixels) {
+                                return PixelDot<V, MemorySpace>{va, vb,
+                                                                pixels};
+                            },
+                            [&](const auto & pieces) {
+                                return Dot<V, MemorySpace,
+                                           std::decay_t<decltype(pieces)>>{
+                                    va, vb, pieces};
+                            },
+                            result);
+                        return result;
+                    });
                 }
 
                 template <typename T, typename MemorySpace>
-                Real norm_sq_impl(const TypedFieldBase<T, MemorySpace> & x) {
+                reduction_result_t<T>
+                norm_sq_impl(const TypedFieldBase<T, MemorySpace> & x) {
                     const Box box{box_of("norm_sq", x)};
-                    return on_device_of(x,
-                                        [&]() { return dot(x, x, box); });
+                    return on_device_of(x, [&]() { return square(x, box); });
                 }
 
                 template <typename T, typename MemorySpace>
-                Real
+                reduction_result_t<T>
                 axpy_norm_sq_impl(T alpha,
                                   const TypedFieldBase<T, MemorySpace> & x,
                                   TypedFieldBase<T, MemorySpace> & y) {
@@ -761,8 +1286,8 @@ namespace muGrid {
                                 Flat<Execution>(0, box.has_ghosts
                                                        ? box.nb_pixels
                                                        : box.size()),
-                                PixelAxpyNormSq<T, MemorySpace>{
-                                    alpha, view_of(x, box), view_of(y, box),
+                                PixelAxpyNormSq<value_t<T>, MemorySpace>{
+                                    value_t<T>(alpha), view_of(x, box), view_of(y, box),
                                     box.n[0], box.n[1], box.nb_pixels,
                                     box.has_ghosts ? box.nb_dof : Index_t{1},
                                     box.lo[0], box.lo[1],
@@ -776,11 +1301,11 @@ namespace muGrid {
                             Kokkos::parallel_for(
                                 "muGrid::axpy",
                                 Flat<Execution>(0, pieces.count()),
-                                Axpy<T, MemorySpace>{alpha, view_of(x, box),
+                                Axpy<value_t<T>, MemorySpace>{value_t<T>(alpha), view_of(x, box),
                                                      view_of(y, box),
                                                      pieces});
                             const auto & updated{y};
-                            result = dot(updated, updated, box);
+                            result = square(updated, box);
                         }
                         return result;
                     });
@@ -821,6 +1346,214 @@ namespace muGrid {
                     });
                 }
 
+                /* ------- operations outside of conjugate gradients ------ */
+
+                //! Run `op` for `size` entries or pixels of `field`'s space
+                template <typename T, typename MemorySpace, typename Op>
+                void for_each(const char * name,
+                              const TypedFieldBase<T, MemorySpace> & field,
+                              const Index_t size, const Op & op) {
+                    using Execution = typename Spaces<MemorySpace>::execution;
+                    const Pieces pieces{pieces_of<Execution>(size)};
+                    on_device_of(field, [&]() {
+                        Kokkos::parallel_for(
+                            name, Flat<Execution>(0, pieces.count()),
+                            Each<Op, MemorySpace>{op, pieces});
+                        Execution().fence(name);
+                    });
+                }
+
+                template <typename T, typename MemorySpace>
+                void scal_field_impl(
+                    const TypedFieldBase<real_of_t<T>, MemorySpace> & alpha,
+                    TypedFieldBase<T, MemorySpace> & x) {
+                    using Op = ScalEntry<value_t<T>, real_of_t<T>>;
+                    const Box box{box_of("scal", x)};
+                    const auto * factors{data_of(alpha)};
+                    auto * values{data_of(x)};
+                    if (alpha.get_nb_components() == x.get_nb_components()) {
+                        for_each("muGrid::scal_field", x, box.size(),
+                                 Op{factors, values});
+                        return;
+                    }
+                    // the same factors for the block of each component
+                    const Index_t block{box.nb_pixels * x.get_nb_sub_pts()};
+                    for (Index_t c{0}; c < x.get_nb_components(); ++c) {
+                        for_each("muGrid::scal_field", x, block,
+                                 Op{factors, values + c * block});
+                    }
+                }
+
+                template <typename T, typename MemorySpace>
+                void cross_impl(const TypedFieldBase<T, MemorySpace> & a,
+                                const TypedFieldBase<T, MemorySpace> & b,
+                                TypedFieldBase<T, MemorySpace> & out) {
+                    const Box box{box_of("cross", a)};
+                    const Index_t block{box.nb_pixels * a.get_nb_sub_pts()};
+                    for_each("muGrid::cross", a, block,
+                             Cross<value_t<T>>{data_of(a), data_of(b),
+                                               data_of(out), block});
+                }
+
+                template <typename T, typename MemorySpace>
+                void leray_project_impl(
+                    const TypedFieldBase<T, MemorySpace> & k,
+                    const TypedFieldBase<T, MemorySpace> & invk,
+                    const TypedFieldBase<std::complex<T>, MemorySpace> & N,
+                    TypedFieldBase<std::complex<T>, MemorySpace> & out) {
+                    const Box box{box_of("leray_project", out)};
+                    const Index_t block{box.nb_pixels * out.get_nb_sub_pts()};
+                    for_each("muGrid::leray_project", out, block,
+                             LerayProject<T>{data_of(k), data_of(invk),
+                                             data_of(N), data_of(out), block});
+                }
+
+                //! The bounds of an operation as its functor takes them
+                template <typename T>
+                SameBound<T> bound_of(const char *, const Field &,
+                                      const T value) {
+                    return SameBound<T>{value};
+                }
+                template <typename T, typename MemorySpace>
+                const T *
+                bound_of(const char * name, const Field & like,
+                         const TypedFieldBase<T, MemorySpace> & field) {
+                    check_alike(name, like, field);
+                    return data_of(field);
+                }
+
+                template <typename T, typename MemorySpace, typename Bound>
+                void axpy_clip_impl(T alpha,
+                                    const TypedFieldBase<T, MemorySpace> & d,
+                                    const TypedFieldBase<T, MemorySpace> & x,
+                                    const Bound & lower, const Bound & upper,
+                                    TypedFieldBase<T, MemorySpace> & out) {
+                    check_alike("axpy_clip", x, d);
+                    check_alike("axpy_clip", x, out);
+                    const Box box{box_of("axpy_clip", x)};
+                    const auto low{bound_of("axpy_clip", x, lower)};
+                    const auto high{bound_of("axpy_clip", x, upper)};
+                    for_each("muGrid::axpy_clip", x, box.size(),
+                             AxpyClip<T, std::remove_const_t<decltype(low)>>{
+                                 alpha, data_of(d), data_of(x), low, high,
+                                 data_of(out)});
+                }
+
+                template <typename T, typename MemorySpace, typename Bound>
+                void mask_bound_active_impl(
+                    const TypedFieldBase<T, MemorySpace> & gradient,
+                    const TypedFieldBase<T, MemorySpace> & x,
+                    const Bound & lower, const Bound & upper,
+                    const TypedFieldBase<T, MemorySpace> & v,
+                    TypedFieldBase<T, MemorySpace> & out) {
+                    constexpr auto name{"mask_bound_active"};
+                    check_alike(name, x, gradient);
+                    check_alike(name, x, v);
+                    check_alike(name, x, out);
+                    const Box box{box_of(name, x)};
+                    const auto low{bound_of(name, x, lower)};
+                    const auto high{bound_of(name, x, upper)};
+                    for_each(
+                        "muGrid::mask_bound_active", x, box.size(),
+                        MaskBoundActive<T,
+                                        std::remove_const_t<decltype(low)>>{
+                            data_of(gradient), data_of(x), low, high,
+                            static_cast<T>(muGrid::linalg::BOUND_TOLERANCE),
+                            data_of(v), data_of(out)});
+                }
+
+                template <typename T, typename MemorySpace>
+                void
+                masked_axpy_impl(T alpha,
+                                 const TypedFieldBase<T, MemorySpace> & mask,
+                                 const TypedFieldBase<T, MemorySpace> & x,
+                                 TypedFieldBase<T, MemorySpace> & y) {
+                    check_alike("masked_axpy", y, mask);
+                    check_alike("masked_axpy", y, x);
+                    const Box box{box_of("masked_axpy", y)};
+                    for_each("muGrid::masked_axpy", y, box.size(),
+                             MaskedAxpy<T>{alpha, data_of(mask), data_of(x),
+                                           data_of(y)});
+                }
+
+                template <typename T, typename MemorySpace, typename Bound>
+                void
+                block_outward_impl(const TypedFieldBase<T, MemorySpace> & x,
+                                   const Bound & lower, const Bound & upper,
+                                   TypedFieldBase<T, MemorySpace> & d,
+                                   TypedFieldBase<T, MemorySpace> & mask) {
+                    check_alike("block_outward", x, d);
+                    check_alike("block_outward", x, mask);
+                    const Box box{box_of("block_outward", x)};
+                    const auto low{bound_of("block_outward", x, lower)};
+                    const auto high{bound_of("block_outward", x, upper)};
+                    for_each(
+                        "muGrid::block_outward", x, box.size(),
+                        BlockOutward<T, std::remove_const_t<decltype(low)>,
+                                     MemorySpace>{
+                            data_of(x), low, high,
+                            static_cast<T>(muGrid::linalg::BOUND_TOLERANCE),
+                            data_of(d), data_of(mask)});
+                }
+
+                template <typename T, typename MemorySpace>
+                Real norm_inf_impl(const TypedFieldBase<T, MemorySpace> & x) {
+                    const Box box{box_of("norm_inf", x)};
+                    return on_device_of(x, [&]() {
+                        const T * values{data_of(x)};
+                        std::conditional_t<is_device_space_v<MemorySpace>,
+                                           Real, MaxLanes<T>>
+                            result{};
+                        reduce<MemorySpace>(
+                            "muGrid::norm_inf", box,
+                            [&](const Pixels & pixels) {
+                                return PixelMaxAbs<T>{values, pixels};
+                            },
+                            [&](const auto & pieces) {
+                                return MaxAbs<T,
+                                              std::decay_t<decltype(pieces)>>{
+                                    values, pieces};
+                            },
+                            result);
+                        if constexpr (is_device_space_v<MemorySpace>) {
+                            return result;
+                        } else {
+                            return result.result();
+                        }
+                    });
+                }
+
+                template <typename T, typename MemorySpace>
+                std::array<Real, 4> masked_pair_dots_impl(
+                    const TypedFieldBase<T, MemorySpace> & mask,
+                    const TypedFieldBase<T, MemorySpace> & s,
+                    const TypedFieldBase<T, MemorySpace> & y,
+                    const TypedFieldBase<T, MemorySpace> & q) {
+                    for (const auto * other : {&s, &y, &q}) {
+                        check_alike("masked_pair_dots", mask, *other);
+                    }
+                    const Box box{box_of("masked_pair_dots", mask)};
+                    return on_device_of(mask, [&]() {
+                        Four sums{};
+                        reduce<MemorySpace>(
+                            "muGrid::masked_pair_dots", box,
+                            [&](const Pixels & pixels) {
+                                return PixelMaskedPairDots<T>{
+                                    data_of(mask), data_of(s), data_of(y),
+                                    data_of(q), pixels};
+                            },
+                            [&](const auto & pieces) {
+                                return MaskedPairDots<
+                                    T, std::decay_t<decltype(pieces)>>{
+                                    data_of(mask), data_of(s), data_of(y),
+                                    data_of(q), pieces};
+                            },
+                            sums);
+                        return std::array<Real, 4>{sums.msy, sums.mss,
+                                                   sums.myy, sums.sq};
+                    });
+                }
+
 #else  // MUGRID_WITH_KOKKOS
 
                 //! Throws: muGrid was built without Kokkos
@@ -833,22 +1566,46 @@ namespace muGrid {
                 template <typename... Args>
                 void copy_impl(Args &&...) { ensure_initialized(); }
                 template <typename... Args>
+                void scal_field_impl(Args &&...) { ensure_initialized(); }
+                template <typename... Args>
+                void cross_impl(Args &&...) { ensure_initialized(); }
+                template <typename... Args>
+                void leray_project_impl(Args &&...) { ensure_initialized(); }
+                template <typename... Args>
+                void axpy_clip_impl(Args &&...) { ensure_initialized(); }
+                template <typename... Args>
+                void mask_bound_active_impl(Args &&...) { ensure_initialized(); }
+                template <typename... Args>
+                void masked_axpy_impl(Args &&...) { ensure_initialized(); }
+                template <typename... Args>
+                void block_outward_impl(Args &&...) { ensure_initialized(); }
+                template <typename... Args>
                 Real vecdot_impl(Args &&...) {
                     ensure_initialized();
-                    return 0;
+                    return {};
                 }
                 template <typename... Args>
                 Real norm_sq_impl(Args &&...) {
                     ensure_initialized();
-                    return 0;
+                    return {};
                 }
                 template <typename... Args>
                 Real axpy_norm_sq_impl(Args &&...) {
                     ensure_initialized();
-                    return 0;
+                    return {};
+                }
+                template <typename... Args>
+                Real norm_inf_impl(Args &&...) {
+                    ensure_initialized();
+                    return {};
                 }
                 template <typename... Args>
                 std::array<Real, 3> pipelined_cg_dots_impl(Args &&...) {
+                    ensure_initialized();
+                    return {};
+                }
+                template <typename... Args>
+                std::array<Real, 4> masked_pair_dots_impl(Args &&...) {
                     ensure_initialized();
                     return {};
                 }
@@ -857,44 +1614,121 @@ namespace muGrid {
             }  // namespace
 
             /* ------------------------------------------------------------ */
-#define MUGRID_KOKKOS_LINALG(T, SPACE)                                         \
+#define MUGRID_KOKKOS_LINALG_ALL(T, SPACE)                                     \
     void axpy(T alpha, const TypedFieldBase<T, SPACE> & x,                     \
-              TypedFieldBase<T, SPACE> & y) {                                  \
+        TypedFieldBase<T, SPACE> & y) {                                        \
         axpy_impl(alpha, x, y);                                                \
     }                                                                          \
-    void scal(T alpha, TypedFieldBase<T, SPACE> & x) { scal_impl(alpha, x); }  \
+    void scal(T alpha, TypedFieldBase<T, SPACE> & x) {                         \
+        scal_impl(alpha, x);                                                   \
+    }                                                                          \
     void axpby(T alpha, const TypedFieldBase<T, SPACE> & x, T beta,            \
-               TypedFieldBase<T, SPACE> & y) {                                 \
+        TypedFieldBase<T, SPACE> & y) {                                        \
         axpby_impl(alpha, x, beta, y);                                         \
     }                                                                          \
     void copy(const TypedFieldBase<T, SPACE> & src,                            \
-              TypedFieldBase<T, SPACE> & dst) {                                \
+        TypedFieldBase<T, SPACE> & dst) {                                      \
         copy_impl(src, dst);                                                   \
     }                                                                          \
-    Real vecdot(const TypedFieldBase<T, SPACE> & a,                            \
-                const TypedFieldBase<T, SPACE> & b) {                          \
+    reduction_result_t<T> vecdot(const TypedFieldBase<T, SPACE> & a,           \
+        const TypedFieldBase<T, SPACE> & b) {                                  \
         return vecdot_impl(a, b);                                              \
     }                                                                          \
-    Real norm_sq(const TypedFieldBase<T, SPACE> & x) {                         \
+    reduction_result_t<T> norm_sq(const TypedFieldBase<T, SPACE> & x) {        \
         return norm_sq_impl(x);                                                \
     }                                                                          \
-    Real axpy_norm_sq(T alpha, const TypedFieldBase<T, SPACE> & x,             \
-                      TypedFieldBase<T, SPACE> & y) {                          \
+    reduction_result_t<T> axpy_norm_sq(T alpha,                                \
+        const TypedFieldBase<T, SPACE> & x, TypedFieldBase<T, SPACE> & y) {    \
         return axpy_norm_sq_impl(alpha, x, y);                                 \
     }                                                                          \
+    void scal_field(const TypedFieldBase<real_of_t<T>, SPACE> & alpha,         \
+        TypedFieldBase<T, SPACE> & x) {                                        \
+        scal_field_impl(alpha, x);                                             \
+    }                                                                          \
+    void cross(const TypedFieldBase<T, SPACE> & a,                             \
+        const TypedFieldBase<T, SPACE> & b,                                    \
+        TypedFieldBase<T, SPACE> & out) {                                      \
+        cross_impl(a, b, out);                                                 \
+    }
+#define MUGRID_KOKKOS_LINALG_REAL(T, SPACE)                                    \
     std::array<Real, 3> pipelined_cg_dots(                                     \
         const TypedFieldBase<T, SPACE> & r,                                    \
         const TypedFieldBase<T, SPACE> & u,                                    \
         const TypedFieldBase<T, SPACE> & w) {                                  \
         return pipelined_cg_dots_impl(r, u, w);                                \
+    }                                                                          \
+    void leray_project(const TypedFieldBase<T, SPACE> & k,                     \
+        const TypedFieldBase<T, SPACE> & invk,                                 \
+        const TypedFieldBase<std::complex<T>, SPACE> & N,                      \
+        TypedFieldBase<std::complex<T>, SPACE> & out) {                        \
+        leray_project_impl(k, invk, N, out);                                   \
+    }                                                                          \
+    Real norm_inf(const TypedFieldBase<T, SPACE> & x) {                        \
+        return norm_inf_impl(x);                                               \
+    }                                                                          \
+    void axpy_clip(T alpha, const TypedFieldBase<T, SPACE> & d,                \
+        const TypedFieldBase<T, SPACE> & x, T lower, T upper,                  \
+        TypedFieldBase<T, SPACE> & out) {                                      \
+        axpy_clip_impl(alpha, d, x, lower, upper, out);                        \
+    }                                                                          \
+    void axpy_clip(T alpha, const TypedFieldBase<T, SPACE> & d,                \
+        const TypedFieldBase<T, SPACE> & x,                                    \
+        const TypedFieldBase<T, SPACE> & lower,                                \
+        const TypedFieldBase<T, SPACE> & upper,                                \
+        TypedFieldBase<T, SPACE> & out) {                                      \
+        axpy_clip_impl(alpha, d, x, lower, upper, out);                        \
+    }                                                                          \
+    void mask_bound_active(const TypedFieldBase<T, SPACE> & gradient,          \
+        const TypedFieldBase<T, SPACE> & x, T lower, T upper,                  \
+        const TypedFieldBase<T, SPACE> & v,                                    \
+        TypedFieldBase<T, SPACE> & out) {                                      \
+        mask_bound_active_impl(gradient, x, lower, upper, v, out);             \
+    }                                                                          \
+    void mask_bound_active(const TypedFieldBase<T, SPACE> & gradient,          \
+        const TypedFieldBase<T, SPACE> & x,                                    \
+        const TypedFieldBase<T, SPACE> & lower,                                \
+        const TypedFieldBase<T, SPACE> & upper,                                \
+        const TypedFieldBase<T, SPACE> & v,                                    \
+        TypedFieldBase<T, SPACE> & out) {                                      \
+        mask_bound_active_impl(gradient, x, lower, upper, v, out);             \
+    }                                                                          \
+    void masked_axpy(T alpha, const TypedFieldBase<T, SPACE> & mask,           \
+        const TypedFieldBase<T, SPACE> & x, TypedFieldBase<T, SPACE> & y) {    \
+        masked_axpy_impl(alpha, mask, x, y);                                   \
+    }                                                                          \
+    std::array<Real, 4> masked_pair_dots(                                      \
+        const TypedFieldBase<T, SPACE> & mask,                                 \
+        const TypedFieldBase<T, SPACE> & s,                                    \
+        const TypedFieldBase<T, SPACE> & y,                                    \
+        const TypedFieldBase<T, SPACE> & q) {                                  \
+        return masked_pair_dots_impl(mask, s, y, q);                           \
+    }                                                                          \
+    void block_outward(const TypedFieldBase<T, SPACE> & x, T lower, T upper,   \
+        TypedFieldBase<T, SPACE> & d, TypedFieldBase<T, SPACE> & mask) {       \
+        block_outward_impl(x, lower, upper, d, mask);                          \
+    }                                                                          \
+    void block_outward(const TypedFieldBase<T, SPACE> & x,                     \
+        const TypedFieldBase<T, SPACE> & lower,                                \
+        const TypedFieldBase<T, SPACE> & upper,                                \
+        TypedFieldBase<T, SPACE> & d, TypedFieldBase<T, SPACE> & mask) {       \
+        block_outward_impl(x, lower, upper, d, mask);                          \
     }
-            MUGRID_KOKKOS_LINALG(Real, HostSpace)
-            MUGRID_KOKKOS_LINALG(Real32, HostSpace)
+            MUGRID_KOKKOS_LINALG_ALL(Real, HostSpace)
+            MUGRID_KOKKOS_LINALG_ALL(Real32, HostSpace)
+            MUGRID_KOKKOS_LINALG_ALL(Complex, HostSpace)
+            MUGRID_KOKKOS_LINALG_ALL(Complex32, HostSpace)
+            MUGRID_KOKKOS_LINALG_REAL(Real, HostSpace)
+            MUGRID_KOKKOS_LINALG_REAL(Real32, HostSpace)
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
-            MUGRID_KOKKOS_LINALG(Real, DefaultDeviceSpace)
-            MUGRID_KOKKOS_LINALG(Real32, DefaultDeviceSpace)
+            MUGRID_KOKKOS_LINALG_ALL(Real, DefaultDeviceSpace)
+            MUGRID_KOKKOS_LINALG_ALL(Real32, DefaultDeviceSpace)
+            MUGRID_KOKKOS_LINALG_ALL(Complex, DefaultDeviceSpace)
+            MUGRID_KOKKOS_LINALG_ALL(Complex32, DefaultDeviceSpace)
+            MUGRID_KOKKOS_LINALG_REAL(Real, DefaultDeviceSpace)
+            MUGRID_KOKKOS_LINALG_REAL(Real32, DefaultDeviceSpace)
 #endif
-#undef MUGRID_KOKKOS_LINALG
+#undef MUGRID_KOKKOS_LINALG_ALL
+#undef MUGRID_KOKKOS_LINALG_REAL
 
         }  // namespace linalg
     }  // namespace kokkos

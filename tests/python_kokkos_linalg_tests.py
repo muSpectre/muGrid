@@ -214,16 +214,223 @@ def test_single_precision_sums_in_double(kernels):
     assert np.isfinite(linalg.vecdot(x, x))
 
 
-def test_complex_fields_keep_the_native_kernels(kernels):
-    fc = muGrid.GlobalFieldCollection((4, 4))
-    a = fc.complex_field("a")
-    b = fc.complex_field("b")
-    a.s[...] = 1 + 2j
-    b.s[...] = 3 - 1j
+#: single and double precision, real and complex
+DTYPES = [np.float64, np.float32, np.complex128, np.complex64]
+
+
+def real_dtype(dtype):
+    return np.zeros(0, dtype).real.dtype.type
+
+
+def random_values(rng, shape, dtype):
+    values = rng.standard_normal(shape)
+    if np.issubdtype(dtype, np.complexfloating):
+        values = values + 1j * rng.standard_normal(shape)
+    return values.astype(dtype)
+
+
+def make_collection(layout, device):
+    """A decomposed grid, or a collection of material points"""
+    if layout == "local":
+        points = muGrid.LocalFieldCollection(
+            2, "points", {"quad": 2},
+            **({} if create_device(device) is None else
+               {"device": create_device(device)}))
+        for pixel in (11, 3, 7, 0, 5, 20, 21):
+            points.add_pixel(pixel)
+        points.initialise()
+        return points, 2
+    nb_grid_pts, nb_ghosts, _, nb_sub_pts = LAYOUTS[layout]
+    dim = len(nb_grid_pts)
+    return muGrid.CartesianDecomposition(
+        comm, [nb_grid_pts[0] * comm.size] + list(nb_grid_pts[1:]),
+        [comm.size] + [1] * (dim - 1), (nb_ghosts,) * dim,
+        (nb_ghosts,) * dim, nb_sub_pts={"quad": nb_sub_pts},
+        **({} if create_device(device) is None else
+           {"device": create_device(device)})), nb_sub_pts
+
+
+def make_field(collection, name, components, dtype, rng):
+    make = (collection.complex_field
+            if np.issubdtype(dtype, np.complexfloating)
+            else collection.real_field)
+    field = make(name, components, "quad", dtype=dtype)
+    fill(field, random_values(rng, field.sg.shape, dtype))
+    return field
+
+
+EVERYWHERE = list(LAYOUTS) + ["local"]
+
+
+@pytest.mark.parametrize("device", get_test_devices())
+@pytest.mark.parametrize("dtype", [np.complex128, np.complex64])
+@pytest.mark.parametrize("layout", EVERYWHERE)
+@pytest.mark.parametrize("operation", [
+    "axpy", "scal", "axpby", "copy", "vecdot", "norm_sq", "axpy_norm_sq"])
+def test_complex_fields(kernels, operation, layout, dtype, device):
+    """With complex factors, and the first field of a product conjugated"""
+    skip_if_gpu_unavailable(device)
+    operations = {
+        "axpy": lambda x, y: linalg.axpy(0.75 - 0.5j, x, y),
+        "scal": lambda x, y: linalg.scal(-1.5 + 2j, x),
+        "axpby": lambda x, y: linalg.axpby(0.75j, x, -0.25 + 1j, y),
+        "copy": lambda x, y: linalg.copy(x, y),
+        "vecdot": lambda x, y: linalg.vecdot(x, y),
+        "norm_sq": lambda x, y: linalg.norm_sq(x),
+        "axpy_norm_sq": lambda x, y: linalg.axpy_norm_sq(0.75 + 1j, x, y),
+    }
+    collection, _ = make_collection(layout, device)
+    rng = np.random.default_rng(5 + comm.rank)
+    x = make_field(collection, "x", (3,), dtype, rng)
+    y = make_field(collection, "y", (3,), dtype, rng)
+    results, buffers = both(kernels, [x, y], operations[operation])
+    compare(operation, results, buffers, dtype)
+    if operation == "vecdot":
+        fill(y, buffers[1][1])
+        fill(x, buffers[1][0])
+        expected = np.vdot(to_numpy(x.s).astype(complex),
+                           to_numpy(y.s).astype(complex))
+        np.testing.assert_allclose(results[1], expected, rtol=1e-12,
+                                   atol=1e-12)
+
+
+@pytest.mark.parametrize("device", get_test_devices())
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("layout", EVERYWHERE)
+@pytest.mark.parametrize("nb_factors", [1, 3])
+def test_scal_by_a_field(kernels, nb_factors, layout, dtype, device):
+    """A factor per pixel and component, or one for all components"""
+    skip_if_gpu_unavailable(device)
+    collection, _ = make_collection(layout, device)
+    rng = np.random.default_rng(6 + comm.rank)
+    alpha = make_field(collection, "alpha", (nb_factors,), real_dtype(dtype),
+                       rng)
+    x = make_field(collection, "x", (3,), dtype, rng)
+    start = to_numpy(x.sg)
+    results, buffers = both(kernels, [alpha, x], linalg.scal)
+    compare("scal", results, buffers, dtype)
+    np.testing.assert_allclose(buffers[1][1], start * buffers[1][0],
+                               rtol=8 * np.finfo(dtype).eps)
+
+
+@pytest.mark.parametrize("device", get_test_devices())
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("layout", EVERYWHERE)
+def test_cross(kernels, layout, dtype, device):
+    skip_if_gpu_unavailable(device)
+    collection, _ = make_collection(layout, device)
+    rng = np.random.default_rng(7 + comm.rank)
+    fields = [make_field(collection, name, (3,), dtype, rng)
+              for name in ("a", "b", "out")]
+    results, buffers = both(kernels, fields, linalg.cross)
+    compare("cross", results, buffers, dtype)
+    a, b, out = buffers[1]
+    np.testing.assert_allclose(
+        out, np.cross(a, b, axis=0), rtol=0,
+        atol=8 * np.finfo(dtype).eps * np.abs(out).max())
     kernels("kokkos")
-    linalg.axpy(2j, a, b)
-    np.testing.assert_array_equal(b.s, 3 - 1j + 2j * (1 + 2j))
-    assert linalg.norm_sq(a) == 5 * 16
+    with pytest.raises(RuntimeError, match="distinct from both inputs"):
+        linalg.cross(fields[0], fields[1], fields[1])
+
+
+@pytest.mark.parametrize("device", get_test_devices())
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("layout", EVERYWHERE)
+def test_leray_project(kernels, layout, dtype, device):
+    skip_if_gpu_unavailable(device)
+    collection, _ = make_collection(layout, device)
+    rng = np.random.default_rng(8 + comm.rank)
+    cplx = np.complex128 if dtype == np.float64 else np.complex64
+    fields = [make_field(collection, "k", (3,), dtype, rng),
+              make_field(collection, "invk", (3,), dtype, rng),
+              make_field(collection, "N", (3,), cplx, rng),
+              make_field(collection, "out", (3,), cplx, rng)]
+    start = to_numpy(fields[3].sg)
+    results, buffers = both(kernels, fields, linalg.leray_project)
+    compare("leray_project", results, buffers, dtype)
+    k, invk, nonlinear, out = buffers[1]
+    expected = start - k * np.sum(invk.astype(float) * nonlinear, axis=0)
+    np.testing.assert_allclose(
+        out, expected, rtol=0, atol=8 * np.finfo(dtype).eps
+        * np.abs(expected).max())
+
+
+BOUNDS = {
+    "axpy_clip": lambda lower, upper, a, b, c, d:
+        linalg.axpy_clip(0.75, a, b, lower, upper, c),
+    "mask_bound_active": lambda lower, upper, a, b, c, d:
+        linalg.mask_bound_active(a, b, lower, upper, c, d),
+    "block_outward": lambda lower, upper, a, b, c, d:
+        linalg.block_outward(a, lower, upper, b, c),
+}
+
+
+@pytest.mark.parametrize("device", get_test_devices())
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("layout", EVERYWHERE)
+@pytest.mark.parametrize("bounds", ["numbers", "fields"])
+@pytest.mark.parametrize("operation", list(BOUNDS))
+def test_bounds(kernels, operation, bounds, layout, dtype, device):
+    """The entries are multiples of a half: many are on a bound, and zero"""
+    skip_if_gpu_unavailable(device)
+    collection, _ = make_collection(layout, device)
+    rng = np.random.default_rng(9 + comm.rank)
+    fields = [make_field(collection, name, (3,), dtype, rng)
+              for name in ("lower", "upper", "a", "b", "c", "d")]
+    for field in fields:
+        fill(field, (np.round(4 * to_numpy(field.sg)) / 4).astype(dtype))
+    low, high = -0.5, 0.75
+    if bounds == "fields":
+        low, high = fields[:2]
+        fill(low, -np.abs(to_numpy(low.sg)))
+        fill(high, np.abs(to_numpy(high.sg)))
+    results, buffers = both(
+        kernels, fields, lambda lower, upper, *others:
+        BOUNDS[operation](low, high, *others))
+    for native, kokkos in zip(*buffers):
+        np.testing.assert_array_equal(kokkos, native)
+
+
+@pytest.mark.parametrize("device", get_test_devices())
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("layout", EVERYWHERE)
+@pytest.mark.parametrize("operation", ["masked_axpy", "masked_pair_dots",
+                                       "norm_inf"])
+def test_masked_operations_and_the_maximum(kernels, operation, layout, dtype,
+                                           device):
+    skip_if_gpu_unavailable(device)
+    collection, _ = make_collection(layout, device)
+    rng = np.random.default_rng(10 + comm.rank)
+    fields = [make_field(collection, name, (3,), dtype, rng)
+              for name in ("mask", "s", "y", "q")]
+    fill(fields[0], (to_numpy(fields[0].sg) > 0).astype(dtype))
+    results, buffers = both(kernels, fields, {
+        "masked_axpy": lambda m, s, y, q: linalg.masked_axpy(0.75, m, s, y),
+        "masked_pair_dots": linalg.masked_pair_dots,
+        "norm_inf": lambda m, s, y, q: linalg.norm_inf(s)}[operation])
+    compare(operation, results, buffers, dtype)
+    if operation == "norm_inf":
+        assert results[1] == results[0] == np.abs(to_numpy(fields[1].s)).max()
+
+
+@pytest.mark.parametrize("device", get_test_devices())
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("layout", ["line", "volume_ghosts"])
+def test_the_maximum_keeps_a_nan_and_ignores_ghosts(kernels, layout, dtype,
+                                                     device):
+    skip_if_gpu_unavailable(device)
+    collection, _ = make_collection(layout, device)
+    x = make_field(collection, "x", (), dtype, np.random.default_rng(11))
+    kernels("kokkos")
+    x.sg[...] = np.nan
+    x.s[...] = -2
+    assert linalg.norm_inf(x) == 2
+    # wherever it is: in a vector register or in what is left over
+    pixels = np.ndindex(*x.s.shape)
+    for index in list(pixels)[::7] + [(-1,) * len(x.s.shape)]:
+        x.s[...] = -2
+        x.s[index] = np.nan
+        assert np.isnan(linalg.norm_inf(x))
 
 
 def test_fields_that_do_not_fit_are_refused(kernels):
@@ -260,6 +467,8 @@ def test_a_process_without_pixels_contributes_nothing(kernels, name):
     assert linalg.norm_sq(x) == 0.0
     assert linalg.vecdot(x, x) == 0.0
     assert list(linalg.pipelined_cg_dots(x, x, x)) == [0.0] * 3
+    assert linalg.norm_inf(x) == 0.0
+    assert list(linalg.masked_pair_dots(x, x, x, x)) == [0.0] * 4
 
 
 @pytest.mark.parametrize("name", ["native", "kokkos"])

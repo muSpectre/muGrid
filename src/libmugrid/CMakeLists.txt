@@ -28,6 +28,7 @@ set(MUGRID_SOURCES
     kokkos/kokkos_runtime.cc
     kokkos/kokkos_kernels.cc
     kokkos/kokkos_linalg.cc
+    kokkos/kokkos_fourier.cc
     kokkos/kokkos_operators.cc
     core/units.cc
     core/type_descriptor.cc
@@ -213,7 +214,8 @@ if(MUGRID_ENABLE_KOKKOS)
     target_link_libraries(muGrid PUBLIC Kokkos::kokkos)
     set_source_files_properties(
         kokkos/kokkos_runtime.cc kokkos/kokkos_kernels.cc
-            kokkos/kokkos_linalg.cc kokkos/kokkos_operators.cc
+            kokkos/kokkos_linalg.cc kokkos/kokkos_fourier.cc
+            kokkos/kokkos_operators.cc
         PROPERTIES COMPILE_OPTIONS
         "-fvisibility=hidden;-fvisibility-inlines-hidden")
     if(MUGRID_KOKKOS_DEVICE_LANGUAGE)
@@ -223,7 +225,8 @@ if(MUGRID_ENABLE_KOKKOS)
         # the target, hence for muGrid's own device sources too.
         set_source_files_properties(
             kokkos/kokkos_runtime.cc kokkos/kokkos_kernels.cc
-            kokkos/kokkos_linalg.cc kokkos/kokkos_operators.cc
+            kokkos/kokkos_linalg.cc kokkos/kokkos_fourier.cc
+            kokkos/kokkos_operators.cc
             PROPERTIES LANGUAGE ${MUGRID_KOKKOS_DEVICE_LANGUAGE})
         set_property(
             TARGET muGrid

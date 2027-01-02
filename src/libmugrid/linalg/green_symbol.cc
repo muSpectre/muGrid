@@ -34,6 +34,9 @@
 
 #include "green_symbol.hh"
 
+#include "kokkos/kokkos_fourier.hh"
+#include "kokkos/kokkos_linalg.hh"
+
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -179,6 +182,13 @@ namespace muGrid {
                            const Real * const * q,
                            const Index_t * nb_fourier_grid_pts,
                            Real normalisation, Index_t nb_modes) {
+            if (kokkos::linalg::enabled()) {
+                kokkos::linalg::green_symbol<HostSpace, Dim>(field, stride_component,
+                                             stride_mode, stencil, q,
+                                             nb_fourier_grid_pts,
+                                             normalisation, nb_modes);
+                return;
+            }
             // The symbol is built and inverted in double whatever the field
             // precision; see the header for why single precision is not
             // enough. Only the load and store of the mode touch T.
