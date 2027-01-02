@@ -37,7 +37,13 @@
 
 #include "collection/field_collection_global.hh"
 #include "core/coordinates.hh"
+#include "field/field_typed.hh"
+#include "linalg/linalg.hh"
 #include "memory/memory_plan.hh"
+#include "mpi/cartesian_decomposition.hh"
+#include "operators/fem_gradient.hh"
+#include "operators/laplace.hh"
+#include "operators/solids/isotropic_stiffness.hh"
 
 #include <sstream>
 
@@ -147,6 +153,75 @@ namespace muGrid {
       collection.register_real_field("late", 1);
     }
     CHECK(collection.field_exists("late"));
+  }
+
+  /*
+   * What the kernels take from the heap is measured here and not from
+   * Python, where each call through a binding costs allocations of its own
+   * that depend on the version of pybind11.
+   */
+  TEST_CASE("kernels_take_nothing_from_the_heap") {
+    if (memory::get_nb_heap_allocations() < 0) {
+      MESSAGE("muGrid was built without MUGRID_COUNT_HEAP_ALLOCATIONS");
+      return;
+    }
+    const FreshPlan fresh{};
+    const Communicator comm{};
+    CartesianDecomposition decomposition{comm,
+                                         DynGridIndex{6, 5, 300},
+                                         DynGridIndex{1, 1, 1},
+                                         DynGridIndex{1, 1, 1},
+                                         DynGridIndex{1, 1, 1},
+                                         {{"quad", 8}}};
+    auto & collection{decomposition.get_collection()};
+    auto real{[&collection](const std::string & name, const Shape_t & shape,
+                            const std::string & tag = PixelTag)
+                  -> TypedField<Real> & {
+      auto & field{dynamic_cast<TypedField<Real> &>(
+          collection.register_real_field(name, shape, tag))};
+      for (Index_t i{0}; i < field.get_nb_buffer_entries(); ++i) {
+        field.data()[i] = 1. + 0.001 * static_cast<Real>(i % 977);
+      }
+      return field;
+    }};
+    auto & x{real("x", {})};
+    auto & y{real("y", {})};
+    auto & z{real("z", {})};
+    auto & u{real("u", {3})};
+    auto & f{real("f", {3})};
+    auto & gradient_field{real("gradient", {3}, "quad")};
+    auto & lambda{real("lambda", {})};
+    auto & mu{real("mu", {})};
+    const LaplaceOperator<3> laplace{-1.0};
+    const FEMGradientOperatorQ1_3D gradient{{1., 1., 1.}};
+    const IsotropicStiffnessOperator3D stiffness{{1., 1., 1.}};
+
+    memory::commit();
+    // twice: neither the first call nor a later one may allocate
+    for (int call{0}; call < 2; ++call) {
+      auto allocations{[](auto && operation) {
+        const auto before{memory::get_nb_heap_allocations()};
+        operation();
+        return memory::get_nb_heap_allocations() - before;
+      }};
+      CHECK_EQ(allocations([&]() { linalg::axpy(0.5, x, y); }), 0);
+      CHECK_EQ(allocations([&]() { linalg::scal(0.999, x); }), 0);
+      CHECK_EQ(allocations([&]() { linalg::axpby(0.5, x, 0.5, y); }), 0);
+      CHECK_EQ(allocations([&]() { linalg::copy(x, z); }), 0);
+      CHECK_EQ(allocations([&]() { linalg::vecdot(u, f); }), 0);
+      CHECK_EQ(allocations([&]() { linalg::norm_sq(u); }), 0);
+      CHECK_EQ(allocations([&]() { linalg::axpy_norm_sq(0.1, x, y); }), 0);
+      CHECK_EQ(allocations([&]() { linalg::pipelined_cg_dots(x, y, z); }), 0);
+      CHECK_EQ(allocations([&]() { decomposition.communicate_ghosts(u); }),
+               0);
+      CHECK_EQ(allocations([&]() { laplace.apply(x, y); }), 0);
+      CHECK_EQ(allocations([&]() { gradient.apply(x, gradient_field); }), 0);
+      CHECK_EQ(allocations([&]() { gradient.transpose(gradient_field, x); }),
+               0);
+      // rows of 300 nodes: more than the kernel accumulates at once
+      CHECK_EQ(allocations([&]() { stiffness.apply(u, lambda, mu, f); }), 0);
+    }
+    CHECK(memory::get_late_allocations().empty());
   }
 
   TEST_SUITE_END();
