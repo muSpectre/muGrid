@@ -863,7 +863,9 @@ class GreenJacobiPreconditioner(Preconditioner):
             )
 
     def prepare(self, like):
-        self._green.prepare(like)
+        # like `apply`, which is all that the inner one has to have
+        if hasattr(self._green, "prepare"):
+            self._green.prepare(like)
 
     def apply(self, r, z):
         r"""Compute ``z = J^{1/2} G ( J^{1/2} r )``.

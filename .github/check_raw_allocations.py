@@ -36,6 +36,11 @@ ALLOWED = {
         "caller-provided with the exchange buffers (stage 6 of the redesign)",
 }
 
+#: A type in a new expression, such as `const std::array<T, 3> *` or
+#: `decltype(value)`
+ALLOCATED_TYPE = (r"(?:\bdecltype\s*\((?:[^()]|\([^()]*\))*\)"
+                  r"|[\w:<>,*\s])+")
+
 PATTERNS = {
     "malloc": re.compile(
         r"(?<![\w.>])(?:std::)?(?:malloc|calloc|realloc|aligned_alloc|"
@@ -44,7 +49,13 @@ PATTERNS = {
         r"\b(?:cudaMalloc\w*|hipMalloc\w*|cudaHostAlloc|hipHostMalloc|"
         r"GPU_MALLOC)\s*\("),
     "array new": re.compile(
-        r"\bnew(?:\s*\(\s*std::nothrow\s*\)\s*|\s+)[\w:<>,*\s]+\["),
+        # `new T[n]`, also aligned or nothrow; with any other argument it
+        # constructs in memory that is there already
+        r"\bnew\b(?:\s*\((?:[^()]|\([^()]*\))*\b(?:nothrow|align_val_t)\b"
+        r"(?:[^()]|\([^()]*\))*\))?"
+        rf"\s*(?:{ALLOCATED_TYPE}\["
+        # `new (T[n])`, but not `new (memory[i]) T`
+        rf"|\({ALLOCATED_TYPE}\[[^\]]*\]\s*\)(?!\s*[\w:]))"),
 }
 
 #: Comments and literals. They are matched together, as the marker of one

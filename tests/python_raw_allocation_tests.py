@@ -36,6 +36,14 @@ def test_the_sources_allocate_only_where_the_plan_sees_it():
     ("auto ** rows = new double*[n];", "array new"),
     ("auto ** rows = new const Real * [n];", "array new"),
     ("auto * values = new(std::nothrow) Real[n];", "array new"),
+    ("auto * values = new (double[8]);", "array new"),
+    ("auto ** rows = new (double*[n]);", "array new"),
+    ("auto * values = new (std::align_val_t{64}) double[8];", "array new"),
+    ("auto * values = new (std::align_val_t(64), std::nothrow) Real[n];",
+     "array new"),
+    ("auto * values = new decltype(value)[n];", "array new"),
+    ("auto * values = new std::remove_cv_t<decltype(f(x))>[n];",
+     "array new"),
     # markers of comments and strings that are none
     ('const char * url = "https://example.org"; auto * p = malloc(8);',
      "malloc"),
@@ -75,6 +83,10 @@ def test_a_raw_allocation_is_found(tmp_path, line, kind):
     "auto * one = new Real{values[0]};",
     "auto * one = new Real(values[0]);",
     "auto * one = new Real;\n    values[0] = 1;",
+    # constructs in memory that is there already
+    "new (slots[i]) Field{name};",
+    "new (buffer) Real[n];",
+    "auto * one = new decltype(value)(values[0]);",
 ])
 def test_what_is_no_raw_allocation_passes(tmp_path, line):
     source = tmp_path / "src" / "libmugrid" / "operators"

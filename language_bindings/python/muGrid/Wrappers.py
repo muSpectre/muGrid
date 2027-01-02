@@ -1312,13 +1312,19 @@ class FFTEngine:
         real_dtype = np.dtype(dtype)
         complex_dtype = (np.complex64 if real_dtype == np.float32
                          else np.complex128)
-        shape = "x".join(str(n) for n in components) or "scalar"
-        name = f"fft-prepare-{real_dtype.name}-{shape}-{sub_pt}"
-        real = self.real_space_field(name, components, real_dtype, sub_pt)
-        fourier = self.fourier_space_field(name, components, complex_dtype,
-                                           sub_pt)
-        real.set_zero()
+        collections = (self.real_space_collection,
+                       self.fourier_space_collection)
+        # A field that exists would be used, and then removed
+        number = 0
+        while any(fc.field_exists(f"fft-prepare-{number}")
+                  for fc in collections):
+            number += 1
+        name = f"fft-prepare-{number}"
         try:
+            real = self.real_space_field(name, components, real_dtype, sub_pt)
+            fourier = self.fourier_space_field(name, components,
+                                               complex_dtype, sub_pt)
+            real.set_zero()
             self.fft(real, fourier)
             self.ifft(fourier, real)
         finally:
@@ -1327,9 +1333,10 @@ class FFTEngine:
                 # hand out the memory of the fields as soon as it is freed
                 _muGrid.device_synchronize(
                     self.real_space_collection.device.device_id)
-            del real, fourier
-            self.real_space_collection.pop_field(name)
-            self.fourier_space_collection.pop_field(name)
+            real = fourier = None
+            for fc in collections:
+                if fc.field_exists(name):
+                    fc.pop_field(name)
 
     def real_space_field(
         self,

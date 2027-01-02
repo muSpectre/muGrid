@@ -384,6 +384,61 @@ def test_a_prepared_axis_by_axis_engine_asks_for_nothing(monkeypatch,
     assert memory.late_allocations() == []
 
 
+def test_preparing_an_engine_keeps_the_fields_of_the_user(monkeypatch):
+    """The temporary fields take names that are free in both collections"""
+    monkeypatch.setenv("MUGRID_FFT_NO_ND", "1")  # transforms on one process
+    engine = muGrid.FFTEngine([8 * comm.size, 6, 4], comm)
+    made = []
+    for kind in ("real", "fourier"):
+        # the names that `prepare` asks for, whatever they are
+        method = f"{kind}_space_field"
+        original = getattr(engine, method)
+        monkeypatch.setattr(
+            engine, method, lambda name, *args, original=original, **kwargs:
+            made.append(name) or original(name, *args, **kwargs))
+    engine.prepare()
+    name = made[0]
+    real = engine.real_space_collection.real_field(name)
+    fourier = engine.fourier_space_collection.complex_field(name)
+    real.s[...], fourier.s[...] = 3.0, 4.0
+    engine.prepare()
+    assert engine.real_space_collection.field_names == [name]
+    assert engine.fourier_space_collection.field_names == [name]
+    assert (real.s == 3.0).all() and (fourier.s == 4.0).all()
+
+
+@pytest.mark.parametrize("failing", ["real_space_field",
+                                     "fourier_space_field", "fft"])
+def test_a_failed_preparation_leaves_no_field(monkeypatch, failing):
+    """If a buffer is refused on the way, those made before are freed"""
+    monkeypatch.setenv("MUGRID_FFT_NO_ND", "1")  # transforms on one process
+    engine = muGrid.FFTEngine([8 * comm.size, 6, 4], comm)
+
+    def refuse(*args, **kwargs):
+        raise MemoryError("refused")
+
+    monkeypatch.setattr(engine, failing, refuse)
+    with pytest.raises(MemoryError, match="refused"):
+        engine.prepare()
+    assert engine.real_space_collection.field_names == []
+    assert engine.fourier_space_collection.field_names == []
+
+
+def test_green_jacobi_prepares_an_object_with_apply_only():
+    """The inner preconditioner only has to have `apply`"""
+    from muGrid.Preconditioners import GreenJacobiPreconditioner
+
+    class Identity:
+        def apply(self, r, z):
+            linalg.copy(r, z)
+
+    decomposition, fields = make_problem()
+    prec = GreenJacobiPreconditioner(Identity(), fields["lam"])
+    prepare(conjugate_gradients, decomposition, fields["x"], prec=prec)
+    prec.apply(fields["x"], fields["y"])
+    assert np.isfinite(fields["y"].s).all()
+
+
 def test_a_prepared_fourier_preconditioner_asks_for_nothing():
     from muGrid.Preconditioners import FourierPreconditioner
     nb_grid_pts = [8 * comm.size, 6, 5]
