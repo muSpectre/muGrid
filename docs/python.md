@@ -686,7 +686,7 @@ work is not affected.
 ```python
 decomposition = muGrid.CartesianDecomposition(...)
 fields = ...
-conjugate_gradients(...)          # the first solve makes the work fields
+prepare(conjugate_gradients, decomposition, b, prec=prec)   # work fields
 muGrid.memory.commit()
 for step in steps:
     conjugate_gradients(...)      # allocates nothing; a new buffer raises
@@ -694,10 +694,23 @@ with muGrid.memory.recommit("refine the grid"):
     finer = muGrid.CartesianDecomposition(...)
 ```
 
-Some work areas take their size from the first call and so belong to the
-set-up: the work fields of a solver (made by its first solve), and the work
-areas of a distributed FFT (made by the first transform of the largest
-field).
+Work areas whose size follows from the fields they act on are made during the
+set-up by a `prepare`:
+
+| Call | Makes |
+|------|-------|
+| `muGrid.Solvers.prepare(solver, fc, b, prec=None, depth=0)` | The work fields of `conjugate_gradients`, `conjugate_gradients_energy` or `conjugate_gradients_pipelined` for a right-hand side like `b`, and what `prec` needs (its `prepare`). `depth=1` is for a solve inside the `hessp`, `prec` or `callback` of another. |
+| `preconditioner.prepare(like)` | What a preconditioner needs for residuals like `like`: the inverse diagonal of `JacobiPreconditioner`, the Fourier work field of `FourierPreconditioner` and the work areas of its engine. Others have all they need when they are constructed. |
+| `engine.prepare(components=(), dtype=np.float64)` | The work areas of a distributed FFT for fields of that shape (none on one process). |
+
+A first solve or transform does the same, and is how the optimizers
+(`l_bfgs_subspace`, `tr_newton_bounded`) are prepared: run them once before
+`commit()`. A solve that lacks a work field after the commit says which.
+
+New code keeps to the rule by construction:
+`.github/check_raw_allocations.py`, run by the tests, fails on `malloc`, the
+device allocators and array `new` outside the two places that report to the
+plan.
 
 The kernels of an iteration (`muGrid.linalg`, the stencil, gradient and
 stiffness operators, the ghost exchange) also take nothing from the heap

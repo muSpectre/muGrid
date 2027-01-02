@@ -1282,6 +1282,46 @@ class FFTEngine:
             name, components, sub_pt, dtype=dtype
         )
 
+    def prepare(self, components: Shape = (), dtype: Any = np.float64,
+                sub_pt: str = "pixel") -> None:
+        """
+        Size the work areas of the engine for fields of a shape.
+
+        A distributed transform works in areas that are as large as the
+        largest field it has transformed. This sizes them during the set-up,
+        so that transforms of such fields ask for no buffer once
+        ``muGrid.memory.commit()`` was called. It transforms a pair of
+        temporary fields once and frees them. On one process, where a
+        transform needs no work areas, it does nothing.
+
+        Parameters
+        ----------
+        components : tuple of int, optional
+            Component shape of the fields to transform. Default: scalar.
+        dtype : dtype, optional
+            Their real-space dtype: float64 (default) or float32.
+        sub_pt : str, optional
+            Their sub-point type. Default: "pixel".
+        """
+        if self.communicator.size == 1:
+            return
+        real_dtype = np.dtype(dtype)
+        complex_dtype = (np.complex64 if real_dtype == np.float32
+                         else np.complex128)
+        shape = "x".join(str(n) for n in components) or "scalar"
+        name = f"fft-prepare-{real_dtype.name}-{shape}-{sub_pt}"
+        real = self.real_space_field(name, components, real_dtype, sub_pt)
+        fourier = self.fourier_space_field(name, components, complex_dtype,
+                                           sub_pt)
+        real.set_zero()
+        try:
+            self.fft(real, fourier)
+            self.ifft(fourier, real)
+        finally:
+            del real, fourier
+            self.real_space_collection.pop_field(name)
+            self.fourier_space_collection.pop_field(name)
+
     def real_space_field(
         self,
         name: str,

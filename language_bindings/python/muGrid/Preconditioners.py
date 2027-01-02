@@ -124,6 +124,22 @@ class Preconditioner:
     def __call__(self, r, z):
         self.apply(r, z)
 
+    def prepare(self, like):
+        """
+        Make what the preconditioner needs to act on fields like `like`.
+
+        Part of the set-up: after it, :meth:`apply` on such fields asks for
+        no buffer, which ``muGrid.memory.commit()`` would refuse.
+        :func:`muGrid.Solvers.prepare` calls it. The default does nothing;
+        preconditioners that size work areas by the field override it.
+
+        Parameters
+        ----------
+        like : muGrid.Field
+            A field with the collection, component shape and dtype of the
+            residuals that will be preconditioned. Not modified.
+        """
+
 
 class IdentityPreconditioner(Preconditioner):
     """No-op preconditioner, ``z = r``. Equivalent to passing ``prec=None``."""
@@ -234,6 +250,10 @@ class JacobiPreconditioner(Preconditioner):
             _fill_field(field, np.broadcast_to(values, field.s.shape))
             self._field = field
         return self._field
+
+    def prepare(self, like):
+        if not self._is_scalar:
+            self._inverse_diagonal_field(like)
 
     def apply(self, r, z):
         linalg.copy(r, z)
@@ -369,6 +389,10 @@ class FourierPreconditioner(Preconditioner):
                 dtype=self._complex_dtype
             )
         return self._work[key]
+
+    def prepare(self, like):
+        self._work_field(like.components_shape)
+        self._engine.prepare(tuple(like.components_shape), like.dtype)
 
     def _timed(self, name):
         return self._timer(name) if self._timer is not None else nullcontext()

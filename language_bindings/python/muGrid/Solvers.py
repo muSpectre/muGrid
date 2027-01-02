@@ -94,6 +94,68 @@ class _WorkFields:
         return False
 
 
+#: The work fields of each solver: (role, only with a preconditioner). What
+#: `prepare` makes; the tests hold it against what the solvers ask for.
+_WORK_ROLES = {
+    "cg": (("residual", False), ("search-direction", False),
+           ("preconditioned-residual", True), ("hessian-product", False)),
+    "cg-energy": (("residual", False), ("search-direction", False),
+                  ("preconditioned-residual", True),
+                  ("hessian-product", False)),
+    "pcg": tuple((role, False) for role in (
+        "residual", "prec-residual", "w", "m", "n", "p", "s", "q", "z")),
+}
+
+
+def prepare(solver, fc, b, prec=None, depth=0):
+    """
+    Make the work fields of a solver, as part of the set-up.
+
+    A solver keeps its work fields in the collection from one solve to the
+    next, and its first solve makes them. ``prepare`` makes them without
+    solving, so that every solve, the first included, asks for no buffer
+    once ``muGrid.memory.commit()`` was called::
+
+        prepare(conjugate_gradients, fc, b, prec=prec)
+        muGrid.memory.commit()
+        conjugate_gradients(comm, fc, b, x, hessp=hessp, prec=prec)
+
+    Parameters
+    ----------
+    solver : callable
+        :func:`conjugate_gradients`, :func:`conjugate_gradients_energy` or
+        :func:`conjugate_gradients_pipelined`.
+    fc : muGrid.GlobalFieldCollection, muGrid.LocalFieldCollection, or
+            muGrid.CartesianDecomposition
+        Collection that the solve will be given.
+    b : muGrid.Field
+        A field like the right-hand side: its component shape, sub-point
+        type and dtype are those of the work fields. Not modified.
+    prec : callable, optional
+        The preconditioner that the solve will be given. Its ``prepare`` is
+        called, if it has one.
+    depth : int, optional
+        0 (default) for a solve called directly; 1 for a solve inside the
+        ``hessp``, ``prec`` or ``callback`` of another, and so on.
+    """
+    names = {conjugate_gradients: "cg",
+             conjugate_gradients_energy: "cg-energy",
+             conjugate_gradients_pipelined: "pcg"}
+    if solver not in names:
+        raise ValueError(
+            "prepare knows the work fields of conjugate_gradients, "
+            "conjugate_gradients_energy and conjugate_gradients_pipelined; "
+            "for another solver, run its first solve during the set-up")
+    dtype = getattr(b, "dtype", np.float64)
+    work = _WorkFields(fc, names[solver])
+    work._depth = depth
+    for role, with_prec_only in _WORK_ROLES[names[solver]]:
+        if prec is not None or not with_prec_only:
+            work.field(role, b, dtype)
+    if prec is not None and hasattr(prec, "prepare"):
+        prec.prepare(b)
+
+
 #: Relative tolerance below which a float32 solve cannot certify convergence.
 #: float32 eps is 1.19e-7, so the *true* residual ``b - Ax`` stagnates around
 #: here even though the recursively updated CG residual keeps shrinking.

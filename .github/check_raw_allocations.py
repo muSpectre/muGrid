@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""
+Check that buffers are allocated where the memory plan sees them.
+
+Every buffer of muGrid comes from `Array` or `device_allocate()`, which
+report to the memory plan (src/libmugrid/memory/memory_plan.hh): the plan
+lists the buffer, and refuses it after `commit()`. A raw allocation elsewhere
+would be a buffer that the plan does not know.
+
+This looks for raw allocations in the C++ sources: `malloc` and its
+relatives, the device allocators of CUDA and HIP, and array `new`. They are
+allowed only in the files that implement the two places, listed in ALLOWED
+with the reason. Containers of the standard library are not covered by this
+check: a build with MUGRID_COUNT_HEAP_ALLOCATIONS counts what they take
+(tests/test_memory_plan.cc).
+
+Usage: check_raw_allocations.py [root]    (exit status 1 if any is found)
+"""
+
+import pathlib
+import re
+import sys
+
+#: Files that may allocate, and why
+ALLOWED = {
+    "src/libmugrid/memory/array.hh":
+        "the allocators behind Array, which reports to the plan",
+    "src/libmugrid/memory/device_alloc.cc":
+        "device_allocate(), which reports to the plan",
+    "src/libmugrid/memory/memory_plan.cc":
+        "the counting operator new of MUGRID_COUNT_HEAP_ALLOCATIONS",
+    "src/libmugrid/memory/gpu_runtime.hh":
+        "defines GPU_MALLOC over the device runtimes, for the two places",
+    "src/libmugrid/fft/pocketfft/pocketfft_hdronly.h":
+        "third-party FFT backend: its work areas per transform become "
+        "caller-provided with the exchange buffers (stage 6 of the redesign)",
+}
+
+PATTERNS = {
+    "malloc": re.compile(
+        r"(?<![\w.>])(?:std::)?(?:malloc|calloc|realloc|aligned_alloc|"
+        r"posix_memalign|_aligned_malloc)\s*\("),
+    "device allocation": re.compile(
+        r"\b(?:cudaMalloc\w*|hipMalloc\w*|cudaHostAlloc|hipHostMalloc|"
+        r"GPU_MALLOC)\s*\("),
+    "array new": re.compile(r"\bnew\s+(?:\(std::nothrow\)\s*)?[\w:<>, ]+\["),
+}
+
+SOURCES = ("src/libmugrid", "language_bindings/python")
+SUFFIXES = {".hh", ".cc", ".cu", ".hip", ".cpp", ".h"}
+
+
+def strip_comments_and_strings(text):
+    """Blank out comments and string literals, keeping the line structure"""
+    def blank(match):
+        return re.sub(r"[^\n]", " ", match.group(0))
+
+    text = re.sub(r"/\*.*?\*/", blank, text, flags=re.S)
+    text = re.sub(r"//[^\n]*", blank, text)
+    return re.sub(r'"(?:\\.|[^"\\\n])*"', blank, text)
+
+
+def find_raw_allocations(root):
+    """[(file, line number, kind, line)] for every raw allocation"""
+    root = pathlib.Path(root)
+    found = []
+    for source in SOURCES:
+        for path in sorted((root / source).rglob("*")):
+            relative = path.relative_to(root).as_posix()
+            if path.suffix not in SUFFIXES or relative in ALLOWED:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            code = strip_comments_and_strings(text).split("\n")
+            for number, (line, original) in enumerate(
+                    zip(code, text.split("\n")), start=1):
+                for kind, pattern in PATTERNS.items():
+                    if pattern.search(line):
+                        found.append((relative, number, kind,
+                                      original.strip()))
+    return found
+
+
+def main(argv):
+    root = argv[1] if len(argv) > 1 else pathlib.Path(__file__).parent.parent
+    found = find_raw_allocations(root)
+    for relative, number, kind, line in found:
+        print(f"{relative}:{number}: {kind}: {line}")
+    if found:
+        print(f"\n{len(found)} raw allocation(s) outside the memory plan. "
+              "Use an Array with a label, or device_allocate(bytes, label); "
+              "see src/libmugrid/memory/memory_plan.hh.")
+        return 1
+    print("No raw allocation outside the memory plan.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -6,12 +6,15 @@ run kernels and solves with the plan committed and strict, and, in a build
 with MUGRID_COUNT_HEAP_ALLOCATIONS, count what they take from the heap.
 """
 
+from collections import Counter
+
 import numpy as np
 import pytest
 
 import muGrid
 from muGrid import linalg, memory
-from muGrid.Solvers import conjugate_gradients
+from muGrid.Solvers import (conjugate_gradients, conjugate_gradients_energy,
+                            conjugate_gradients_pipelined, prepare)
 
 comm = muGrid.Communicator.world() if muGrid.has_mpi else muGrid.Communicator()
 
@@ -167,42 +170,222 @@ def test_kernels_ask_for_nothing(dim, dtype):
     assert memory.late_allocations() == []
 
 
-def solve(decomposition, fields, maxiter=500):
+def poisson(decomposition, fields):
+    """A screened Poisson problem, which is positive definite: the
+    operator, and a right-hand side"""
     laplace = muGrid.LaplaceOperator(len(decomposition.nb_domain_grid_pts),
                                      -1.0)
 
     def hessp(x, ax):
         decomposition.communicate_ghosts(x)
         laplace.apply(x, ax)
+        linalg.axpy(1.0, x, ax)
 
+    return hessp, fields["x"]
+
+
+def solve(solver, decomposition, fields, prec=None, maxiter=500):
+    hessp, rhs = poisson(decomposition, fields)
     fields["y"].sg[...] = 0
-    rhs = fields["x"]
-    rhs.s[...] -= comm.sum(float(rhs.s.sum())) / comm.sum(rhs.s.size)
     iterations = []
-    conjugate_gradients(comm, decomposition, rhs, fields["y"], hessp=hessp,
-                        rtol=1e-6, maxiter=maxiter,
-                        callback=lambda it, *args: iterations.append(it))
+    solver(comm, decomposition, rhs, fields["y"], hessp=hessp, prec=prec,
+           rtol=1e-4, maxiter=maxiter,
+           callback=lambda it, *args: iterations.append(it))
     return len(iterations)
 
 
-def test_a_solve_asks_for_nothing_after_its_work_fields_exist():
-    """The work fields of a solver are made by its first solve, which so
-    belongs to the set-up; every later solve runs with the plan committed"""
-    decomposition, fields = make_problem()
-    first = solve(decomposition, fields)
-    assert first > 3
-    labels = [entry["label"] for entry in memory.plan()]
-    assert any(label.startswith("cg-work") for label in labels)
+SOLVERS = [conjugate_gradients, conjugate_gradients_energy,
+           conjugate_gradients_pipelined]
+
+
+def preconditioners(decomposition, fields, dtype):
+    """Preconditioners of the Poisson problem that keep fields of their own"""
+    from muGrid.Preconditioners import JacobiPreconditioner
+    diagonal = 2.0 * len(decomposition.nb_domain_grid_pts) + 1 + np.zeros(
+        fields["x"].s.shape[1:])
+    return {"none": None,
+            "jacobi": JacobiPreconditioner(diagonal.astype(dtype))}
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("prec", ["none", "jacobi"])
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_a_prepared_solver_asks_for_nothing(solver, prec, dtype):
+    """`prepare` makes the work fields of a solver and of its
+    preconditioner. With the plan then committed and strict, the first
+    solve runs, and so does the next."""
+    decomposition, fields = make_problem(dtype=dtype)
+    prec = preconditioners(decomposition, fields, dtype)[prec]
+    prepare(solver, decomposition, fields["x"], prec=prec)
+    planned = memory.nb_bytes("cpu")
     memory.commit()
-    assert solve(decomposition, fields) == first
+    first = solve(solver, decomposition, fields, prec)
+    assert first > 3
+    assert solve(solver, decomposition, fields, prec) == first
+    assert memory.late_allocations() == []
+    assert memory.nb_bytes("cpu") == planned
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_an_unprepared_solver_names_what_it_lacks(solver):
+    decomposition, fields = make_problem()
+    memory.commit()
+    with pytest.raises(MemoryError, match="-work0-residual-"):
+        solve(solver, decomposition, fields)
+
+
+def test_a_first_solve_prepares_as_well():
+    """Without `prepare`, the first solve makes the work fields and so
+    belongs to the set-up; this is how the other solvers are prepared"""
+    decomposition, fields = make_problem()
+    first = solve(conjugate_gradients, decomposition, fields)
+    labels = [entry["label"] for entry in memory.plan()]
+    assert any(label.startswith("cg-work0") for label in labels)
+    memory.commit()
+    assert solve(conjugate_gradients, decomposition, fields) == first
     assert memory.late_allocations() == []
 
 
-def test_a_first_solve_after_the_commit_names_what_it_lacks():
+def test_a_nested_solve_is_prepared_one_level_deeper():
+    """A solve inside the preconditioner of another has work fields of its
+    own, which `prepare(..., depth=1)` makes"""
     decomposition, fields = make_problem()
+    hessp, rhs = poisson(decomposition, fields)
+
+    def inner(r, z):
+        z.sg[...] = 0
+        conjugate_gradients(comm, decomposition, r, z, hessp=hessp,
+                            rtol=1e-2, maxiter=200)
+
+    prepare(conjugate_gradients, decomposition, rhs, prec=inner)
+    prepare(conjugate_gradients, decomposition, rhs, depth=1)
     memory.commit()
-    with pytest.raises(MemoryError, match="cg-work"):
-        solve(decomposition, fields)
+    fields["y"].sg[...] = 0
+    conjugate_gradients(comm, decomposition, rhs, fields["y"], hessp=hessp,
+                        prec=inner, rtol=1e-6, maxiter=200)
+    assert memory.late_allocations() == []
+
+
+@pytest.mark.parametrize("optimizer", ["l_bfgs_subspace",
+                                       "tr_newton_bounded"])
+def test_an_optimizer_asks_for_nothing_after_its_first_run(optimizer):
+    """The optimizers have no `prepare`: their first run makes the work
+    fields and so belongs to the set-up. A bounded quadratic on one
+    process, since the objective is evaluated with numpy."""
+    from muGrid import Optimize
+    if comm.size > 1:
+        pytest.skip("the objective is summed on one process")
+    fc = muGrid.GlobalFieldCollection((12, 10))
+    x = fc.real_field("x")
+    rng = np.random.default_rng(2)
+    curvature = 1 + rng.random(x.s.shape)
+    target = 2 * rng.random(x.s.shape) - 0.5     # partly out of the bounds
+
+    def fun(point, gradient):
+        gradient.s[...] = curvature * (point.s - target)
+        return float(0.5 * (curvature * (point.s - target) ** 2).sum())
+
+    def hessp(point, v, out):
+        out.s[...] = curvature * v.s
+
+    def run():
+        x.s[...] = 0.5
+        if optimizer == "l_bfgs_subspace":
+            Optimize.l_bfgs_subspace(muGrid.Communicator(), fc, fun, x,
+                                     lower=0.0, upper=1.0, gtol=1e-8)
+        else:
+            Optimize.tr_newton_bounded(muGrid.Communicator(), fc, fun, x,
+                                       hessp, lower=0.0, upper=1.0,
+                                       gtol=1e-8)
+        return np.array(x.s)
+
+    first = run()
+    np.testing.assert_allclose(first, np.clip(target, 0, 1), atol=1e-6)
+    memory.commit()
+    np.testing.assert_array_equal(run(), first)
+    assert memory.late_allocations() == []
+
+
+def test_a_multigrid_preconditioner_has_its_buffers_when_it_is_made():
+    """The hierarchy, its fields and the coarse solve are made by the
+    constructor: the first V-cycle already runs with the plan committed"""
+    from muGrid.Preconditioners import MultigridReferencePreconditioner
+    if comm.size > 1:
+        pytest.skip("MultigridReferencePreconditioner is serial for now")
+    n = 32
+    decomposition = muGrid.CartesianDecomposition(
+        comm, [n, n], [1, 1], (1, 1), (1, 1))
+    prec = MultigridReferencePreconditioner(
+        decomposition, (1 / n, 1 / n), 1.3, 0.7, min_coarse=8)
+    r = decomposition.real_field("r", (2,))
+    z = decomposition.real_field("z", (2,))
+    r.s[...] = np.random.default_rng(4).random(r.s.shape) - 0.5
+    prec.prepare(r)
+    memory.commit()
+    for cycle in range(2):
+        prec.apply(r, z)
+    assert np.isfinite(z.s).all() and np.abs(z.s).max() > 0
+    assert memory.late_allocations() == []
+
+
+def test_prepare_knows_its_solvers():
+    decomposition, fields = make_problem()
+    with pytest.raises(ValueError, match="first solve"):
+        prepare(print, decomposition, fields["x"])
+
+
+def test_a_prepared_engine_transforms_without_a_new_buffer():
+    """`FFTEngine.prepare` sizes the work areas of a distributed transform
+    for fields of a shape, and leaves nothing else behind"""
+    engine = muGrid.FFTEngine([8 * comm.size, 6, 4], comm)
+    real = engine.real_space_field("real", (3,))
+    fourier = engine.fourier_space_field("fourier", (3,))
+    before = Counter(entry["label"] for entry in memory.plan())
+    engine.prepare((3,))
+    added = Counter(entry["label"] for entry in memory.plan()) - before
+    # only work areas came, and on one process, which needs none, nothing
+    assert set(added) == (set() if comm.size == 1 else {"fft-work-area"})
+    real.s[...] = np.random.default_rng(3).random(real.s.shape)
+    reference = np.array(real.s)
+    memory.commit()
+    engine.fft(real, fourier)
+    engine.ifft(fourier, real)
+    np.testing.assert_allclose(real.s * engine.normalisation, reference,
+                               atol=1e-12)
+    assert memory.late_allocations() == []
+
+
+def test_a_prepared_fourier_preconditioner_asks_for_nothing():
+    from muGrid.Preconditioners import FourierPreconditioner
+    nb_grid_pts = [8 * comm.size, 6, 5]
+    engine = muGrid.FFTEngine(nb_grid_pts, comm,
+                              nb_ghosts_left=(1, 1, 1),
+                              nb_ghosts_right=(1, 1, 1))
+    fc = engine.real_space_collection
+    laplace = muGrid.LaplaceOperator(3, -1.0)
+    rhs, solution = (engine.real_space_field(name) for name in ("b", "x"))
+    rng = np.random.default_rng(11 + comm.rank)
+    rhs.s[...] = rng.random(rhs.s.shape)
+    rhs.s[...] -= comm.sum(float(rhs.s.sum())) / comm.sum(rhs.s.size)
+
+    def hessp(x, ax):
+        engine.communicate_ghosts(x)
+        laplace.apply(x, ax)
+
+    # the inverse of the symbol of the stencil, with its null space removed
+    symbol = sum(2 - 2 * np.cos(2 * np.pi * q) for q in engine.fftfreq)
+    kernel = np.where(symbol > 1e-12, 1 / np.where(symbol > 1e-12, symbol, 1),
+                      0.0)
+    prec = FourierPreconditioner(engine, kernel)
+    prepare(conjugate_gradients, fc, rhs, prec=prec)
+    memory.commit()
+    iterations = []
+    conjugate_gradients(comm, fc, rhs, solution, hessp=hessp, prec=prec,
+                        rtol=1e-8, maxiter=50,
+                        callback=lambda it, *args: iterations.append(it))
+    # the exact inverse of the operator: it converges at once
+    assert 1 <= len(iterations) <= 3
+    assert memory.late_allocations() == []
 
 
 def test_transforms_ask_for_no_buffer_after_the_first():
@@ -361,7 +544,7 @@ def test_a_refused_device_work_area_is_forgotten(cupy, work_area):
     assert len(sizes()) == nb_areas - 1
     memory.reset()
     np.testing.assert_allclose(run(*small), expected)
-    assert len(sizes()) == nb_areas  # a new one, not the address of the old one
+    assert len(sizes()) == nb_areas  # a new one, not the old address
 
 
 def test_device_transpose_with_weights_asks_once(cupy):
