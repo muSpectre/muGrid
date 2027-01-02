@@ -431,3 +431,98 @@ def test_isotropic_stiffness_planes(grid, device, dtype, both):
         return content(f)
 
     assert_same(*both(run), dtype)
+
+
+@pytest.fixture(params=STIFFNESS_ELEMENTS,
+                ids=[f"{d}d-{e}" for d, e in STIFFNESS_ELEMENTS])
+def stiffness(request):
+    dim, element = request.param
+    cls = (muGrid.IsotropicStiffnessOperator2D if dim == 2
+           else muGrid.IsotropicStiffnessOperator3D)
+    return dim, cls(list(SPACING[:dim]), getattr(muGrid.FEMElement, element))
+
+
+def uneven_collection(nb_grid_pts, device):
+    """Ghosts that differ from side to side and axis to axis"""
+    dim = len(nb_grid_pts)
+    kwargs = {}
+    if create_device(device) is not None:
+        kwargs["device"] = create_device(device)
+    return muGrid.GlobalFieldCollection(
+        list(nb_grid_pts), nb_ghosts_left=(1, 2, 1)[:dim],
+        nb_ghosts_right=(2, 1, 3)[:dim], **kwargs)
+
+
+@pytest.mark.parametrize("grid", STIFFNESS_GRIDS)
+@pytest.mark.parametrize("make_collection", [collection, uneven_collection])
+def test_stiffness_macro_rhs_and_diagonal(stiffness, grid, make_collection,
+                                          device, dtype, both):
+    dim, op = stiffness
+    fc = make_collection(STIFFNESS_GRIDS[grid][dim], device)
+    out = make_field(fc, "out", dtype, (dim,))
+    lam = make_field(fc, "lam", dtype)
+    mu = make_field(fc, "mu", dtype)
+    fill(lam, 31)
+    fill(mu, 32)
+    strain = np.random.default_rng(33).standard_normal(dim * dim)
+
+    def macro_rhs():
+        fill(out, 34)
+        op.apply_macro_rhs(lam, mu, strain, out)
+        return content(out)
+
+    def diagonal():
+        fill(out, 35)
+        op.assemble_diagonal(lam, mu, out)
+        return content(out)
+
+    assert_same(*both(macro_rhs), dtype)
+    assert_same(*both(diagonal), dtype)
+
+
+@pytest.mark.parametrize("grid", STIFFNESS_GRIDS)
+@pytest.mark.parametrize("make_collection", [collection, uneven_collection])
+def test_stiffness_sensitivity(stiffness, grid, make_collection, device,
+                               dtype, both):
+    dim, op = stiffness
+    fc = make_collection(STIFFNESS_GRIDS[grid][dim], device)
+    forward = make_field(fc, "forward", dtype, (dim,))
+    costate = make_field(fc, "costate", dtype, (dim,))
+    shear = make_field(fc, "shear", dtype)
+    vol = make_field(fc, "vol", dtype)
+    fill(forward, 41)
+    fill(costate, 42)
+    strains = np.random.default_rng(43).standard_normal((2, dim * dim))
+
+    def run():
+        fill(shear, 44)
+        fill(vol, 45)
+        op.compute_sensitivity(forward, strains[0], costate, strains[1],
+                               shear, vol)
+        return np.stack([content(shear), content(vol)])
+
+    assert_same(*both(run), dtype)
+
+
+@pytest.mark.parametrize("grid", STIFFNESS_GRIDS)
+@pytest.mark.parametrize("make_collection", [collection, uneven_collection])
+def test_stiffness_average_stress(stiffness, grid, make_collection, device,
+                                  dtype, both):
+    dim, op = stiffness
+    fc = make_collection(STIFFNESS_GRIDS[grid][dim], device)
+    u = make_field(fc, "u", dtype, (dim,))
+    lam = make_field(fc, "lam", dtype)
+    mu = make_field(fc, "mu", dtype)
+    fill(u, 51)
+    fill(lam, 52)
+    fill(mu, 53)
+    # not symmetric, so that a transposed result is noticed
+    strain = np.random.default_rng(54).standard_normal(dim * dim)
+
+    def run():
+        return np.array(op.average_stress(u, lam, mu, strain))
+
+    native, through_kokkos = both(run)
+    np.testing.assert_allclose(
+        through_kokkos, native,
+        atol=(1e-12 if dtype == np.float64 else 1e-4) * np.abs(native).max())

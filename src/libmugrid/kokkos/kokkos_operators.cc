@@ -195,6 +195,66 @@ namespace muGrid {
                     execution.fence(name);
                 }
 
+                //! Calls `body(line, x, x + 1, sum)` for one entry
+                template <typename Body>
+                struct LineEntrySum {
+                    using value_type = typename Body::value_type;
+                    Body body;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x,
+                               value_type & sum) const {
+                        body(line, x, x + 1, sum);
+                    }
+                };
+
+                //! Calls `body(line, x0, x1, sum)` for a whole line
+                template <typename Body>
+                struct WholeLineSum {
+                    using value_type = typename Body::value_type;
+                    Body body;
+                    Index_t x_hi;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, value_type & sum) const {
+                        body(line, 0, x_hi, sum);
+                    }
+                };
+
+                //! As for_lines from x = 0, and adds up what `body` adds to
+                //! its last argument
+                template <typename Execution, typename Body>
+                typename Body::value_type
+                sum_lines(const Execution & execution, const char * name,
+                          Index_t nb_lines, Index_t nb_x, const Body & body) {
+                    typename Body::value_type result{};
+                    if (nb_lines <= 0 || nb_x <= 0) {
+                        return result;
+                    }
+                    if constexpr (Kokkos::SpaceAccessibility<
+                                      Execution,
+                                      Kokkos::HostSpace>::accessible) {
+                        Kokkos::parallel_reduce(
+                            name,
+                            Kokkos::RangePolicy<Execution,
+                                                Kokkos::IndexType<Index_t>>(
+                                execution, 0, nb_lines),
+                            WholeLineSum<Body>{body, nb_x}, result);
+                    } else {
+                        using Bounds = Kokkos::Array<Index_t, 2>;
+                        Kokkos::parallel_reduce(
+                            name,
+                            Kokkos::MDRangePolicy<
+                                Execution,
+                                Kokkos::Rank<2, Kokkos::Iterate::Right,
+                                             Kokkos::Iterate::Right>,
+                                Kokkos::IndexType<Index_t>>(
+                                execution, Bounds{0, 0},
+                                Bounds{nb_lines, nb_x},
+                                Bounds{BLOCK_LINES, BLOCK_ENTRIES}),
+                            LineEntrySum<Body>{body}, result);
+                    }
+                    return result;
+                }
+
                 /* -------------------------------------------------------- */
                 template <typename T>
                 struct Laplace2 {
@@ -1465,15 +1525,11 @@ namespace muGrid {
                 //! Nodes of a line the host works on at a time
                 constexpr int STIFFNESS_PIECE{128};
 
-                template <typename T>
-                void isotropic_stiffness_impl(
-                    int device, int dim, const T * displacement,
-                    const T * lambda, const T * mu, T * force,
-                    const Index_t * nb_nodes, const Index_t * disp_stride,
-                    Index_t disp_stride_d, const Index_t * mat_stride,
-                    const Index_t * force_stride, Index_t force_stride_d,
-                    const Real * G, const Real * V, T alpha, bool increment,
-                    bool uniform, T lambda_uniform, T mu_uniform) {
+                //! Calls `kernel(execution, dim, piece)` for `dim` and the
+                //! piece of the place, both as integral constants
+                template <int HostPiece, typename Kernel>
+                void run_stiffness(const int device, const int dim,
+                                   const Kernel & kernel) {
                     if (dim != 2 && dim != 3) {
                         throw RuntimeError(
                             "isotropic stiffness: 2 or 3 dimensions");
@@ -1484,23 +1540,403 @@ namespace muGrid {
                                 decltype(execution)>>;
                         constexpr bool on_host{Kokkos::SpaceAccessibility<
                             Execution, Kokkos::HostSpace>::accessible};
-                        constexpr int PIECE{on_host ? STIFFNESS_PIECE : 1};
+                        const std::integral_constant<
+                            int, on_host ? HostPiece : 1>
+                            piece{};
                         if (dim == 2) {
-                            stiffness_run<T, 2, PIECE>(
-                                execution, displacement, lambda, mu, force,
-                                nb_nodes, disp_stride, disp_stride_d,
-                                mat_stride, force_stride, force_stride_d, G,
-                                V, alpha, increment, uniform, lambda_uniform,
-                                mu_uniform);
+                            kernel(execution, std::integral_constant<int, 2>{},
+                                   piece);
                         } else {
-                            stiffness_run<T, 3, PIECE>(
-                                execution, displacement, lambda, mu, force,
-                                nb_nodes, disp_stride, disp_stride_d,
-                                mat_stride, force_stride, force_stride_d, G,
-                                V, alpha, increment, uniform, lambda_uniform,
-                                mu_uniform);
+                            kernel(execution, std::integral_constant<int, 3>{},
+                                   piece);
                         }
                     });
+                }
+
+                template <typename T>
+                void isotropic_stiffness_impl(
+                    int device, int dim, const T * displacement,
+                    const T * lambda, const T * mu, T * force,
+                    const Index_t * nb_nodes, const Index_t * disp_stride,
+                    Index_t disp_stride_d, const Index_t * mat_stride,
+                    const Index_t * force_stride, Index_t force_stride_d,
+                    const Real * G, const Real * V, T alpha, bool increment,
+                    bool uniform, T lambda_uniform, T mu_uniform) {
+                    run_stiffness<STIFFNESS_PIECE>(
+                        device, dim,
+                        [&](const auto & execution, auto d, auto piece) {
+                            stiffness_run<T, decltype(d)::value,
+                                          decltype(piece)::value>(
+                                execution, displacement, lambda, mu, force,
+                                nb_nodes, disp_stride, disp_stride_d,
+                                mat_stride, force_stride, force_stride_d, G,
+                                V, alpha, increment, uniform, lambda_uniform,
+                                mu_uniform);
+                        });
+                }
+
+                /* -------------------------------------------------------- */
+                // What else the stiffness operator computes; corner and
+                // node n of an element are at
+                // (n & 1, (n >> 1) & 1, (n >> 2) & 1).
+
+                //! Strides and lines of a field for these kernels; the
+                //! entries of a line are contiguous, which the compiler
+                //! needs to know to vectorise
+                struct Lattice {
+                    Index_t y, z;
+                    Index_t d;  //!< between components
+                    KOKKOS_FORCEINLINE_FUNCTION Index_t
+                    line(const Index_t iy, const Index_t iz) const {
+                        return iy * this->y + iz * this->z;
+                    }
+                    KOKKOS_FORCEINLINE_FUNCTION Index_t
+                    corner(const int n) const {
+                        return (n & 1) + ((n >> 1) & 1) * this->y +
+                               ((n >> 2) & 1) * this->z;
+                    }
+                };
+
+                inline Lattice lattice(const int dim, const Index_t * stride,
+                                       const Index_t stride_d) {
+                    if (stride[0] != 1) {
+                        throw RuntimeError("isotropic stiffness: the pixels "
+                                           "of a line are not contiguous");
+                    }
+                    return {stride[1], dim == 3 ? stride[2] : 0, stride_d};
+                }
+
+                /**
+                 * out = sum_e 2 mu_e Gu + lambda_e Vu over the elements
+                 * around a node, with vectors Gu, Vu that are the same for
+                 * all elements
+                 */
+                template <typename T, int Dim>
+                struct StiffnessVectors {
+                    static constexpr int NB_NODES{1 << Dim};
+                    const T * lambda;
+                    const T * mu;
+                    T * out;
+                    Index_t ny;
+                    Lattice m, o;
+                    T two_gu[NB_NODES * Dim];
+                    T vu[NB_NODES * Dim];
+                    //! line: iy + ny * iz
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x0,
+                               const Index_t x1) const {
+                        const Index_t iy{line % ny}, iz{line / ny};
+                        const Index_t pixel{m.line(iy, iz)};
+                        T * KOKKOS_RESTRICT to{out + o.line(iy, iz)};
+                        for (Index_t x{x0}; x < x1; ++x) {
+                            T f[Dim]{};
+                            MUGRID_UNROLL
+                            for (int corner = 0; corner < NB_NODES;
+                                 ++corner) {
+                                // the element of which the node is `corner`
+                                const Index_t at{pixel + x -
+                                                 m.corner(corner)};
+                                const T mu_e{load_constant(mu + at)};
+                                const T lambda_e{load_constant(lambda + at)};
+                                MUGRID_UNROLL
+                                for (int d = 0; d < Dim; ++d) {
+                                    f[d] += two_gu[corner * Dim + d] * mu_e +
+                                            vu[corner * Dim + d] * lambda_e;
+                                }
+                            }
+                            MUGRID_UNROLL
+                            for (int d = 0; d < Dim; ++d) {
+                                to[x + d * o.d] = f[d];
+                            }
+                        }
+                    }
+                };
+
+                /**
+                 * g_shear = a^T G b and g_vol = a^T V b of every element,
+                 * with a and b the displacements of its nodes in two
+                 * fields, each with an offset per node that is the same for
+                 * all elements. `Piece` elements of a line at a time, as in
+                 * `Stiffness`; 1 on a device, where the loops unroll.
+                 */
+                template <typename T, int Dim, int Piece>
+                struct StiffnessSensitivity {
+                    static constexpr int NB_NODES{1 << Dim};
+                    static constexpr int NB_ELEM_DOFS{NB_NODES * Dim};
+                    const T * forward;
+                    const T * costate;
+                    T * g_shear;
+                    T * g_vol;
+                    Index_t ny;
+                    Lattice u, o;
+                    T offset_a[NB_ELEM_DOFS];
+                    T offset_b[NB_ELEM_DOFS];
+                    T G[NB_ELEM_DOFS * NB_ELEM_DOFS];
+                    T V[NB_ELEM_DOFS * NB_ELEM_DOFS];
+                    //! line: ey + ny * ez
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x0,
+                               const Index_t x1) const {
+                        const Index_t ey{line % ny}, ez{line / ny};
+                        for (Index_t xs{x0}; xs < x1; xs += Piece) {
+                            const int n{static_cast<int>(
+                                x1 - xs < Piece ? x1 - xs : Piece)};
+                            T a[NB_ELEM_DOFS][Piece], b[NB_ELEM_DOFS][Piece];
+                            const Index_t first{u.line(ey, ez) +
+                                                xs};
+                            MUGRID_UNROLL
+                            for (int r = 0; r < NB_ELEM_DOFS; ++r) {
+                                const Index_t at{first + u.corner(r / Dim) +
+                                                 r % Dim * u.d};
+                                for (int i{0}; i < n; ++i) {
+                                    const Index_t k{at + i};
+                                    a[r][i] = offset_a[r] +
+                                              load_constant(forward + k);
+                                    b[r][i] = offset_b[r] +
+                                              load_constant(costate + k);
+                                }
+                            }
+                            T shear[Piece], vol[Piece];
+                            for (int i{0}; i < n; ++i) {
+                                shear[i] = T(0);
+                                vol[i] = T(0);
+                            }
+                            MUGRID_UNROLL
+                            for (int r = 0; r < NB_ELEM_DOFS; ++r) {
+                                T gb[Piece], vb[Piece];
+                                for (int i{0}; i < n; ++i) {
+                                    gb[i] = T(0);
+                                    vb[i] = T(0);
+                                }
+                                MUGRID_UNROLL
+                                for (int c = 0; c < NB_ELEM_DOFS; ++c) {
+                                    const T g{G[r * NB_ELEM_DOFS + c]};
+                                    const T v{V[r * NB_ELEM_DOFS + c]};
+                                    for (int i{0}; i < n; ++i) {
+                                        gb[i] += g * b[c][i];
+                                        vb[i] += v * b[c][i];
+                                    }
+                                }
+                                for (int i{0}; i < n; ++i) {
+                                    shear[i] += a[r][i] * gb[i];
+                                    vol[i] += a[r][i] * vb[i];
+                                }
+                            }
+                            const Index_t out{o.line(ey, ez) +
+                                              xs};
+                            for (int i{0}; i < n; ++i) {
+                                g_shear[out + i] = shear[i];
+                                g_vol[out + i] = vol[i];
+                            }
+                        }
+                    }
+                };
+
+                //! Sums of the entries of a tensor
+                template <int N>
+                struct TensorSum {
+                    Real value[N];
+                    KOKKOS_INLINE_FUNCTION TensorSum() {
+                        MUGRID_UNROLL
+                        for (int k = 0; k < N; ++k) {
+                            value[k] = Real(0);
+                        }
+                    }
+                    KOKKOS_INLINE_FUNCTION TensorSum &
+                    operator+=(const TensorSum & other) {
+                        MUGRID_UNROLL
+                        for (int k = 0; k < N; ++k) {
+                            value[k] += other.value[k];
+                        }
+                        return *this;
+                    }
+                };
+
+                /**
+                 * The sum over the elements of the stress
+                 * 2 mu E + lambda tr(E) 1, where E is a macroscopic strain
+                 * plus the symmetric gradient averaged over the element;
+                 * each stress in the precision of the fields, the sum in
+                 * double
+                 */
+                template <typename T, int Dim>
+                struct StressSum {
+                    static constexpr int NB_NODES{1 << Dim};
+                    using value_type = TensorSum<Dim * Dim>;
+                    const T * displacement;
+                    const T * lambda;
+                    const T * mu;
+                    Index_t ny;
+                    Lattice u, m;
+                    T Dbar[Dim * NB_NODES];
+                    T E_macro[Dim * Dim];
+                    //! line: ey + ny * ez
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x0,
+                               const Index_t x1, value_type & sum) const {
+                        const Index_t ey{line % ny}, ez{line / ny};
+                        const Index_t first{u.line(ey, ez)};
+                        const Index_t pixel{m.line(ey, ez)};
+                        value_type line_sum{};
+                        for (Index_t x{x0}; x < x1; ++x) {
+                            // Short nested loops, which the host compiler
+                            // unrolls as well
+                            T value[NB_NODES][Dim];
+                            MUGRID_UNROLL
+                            for (int node = 0; node < NB_NODES; ++node) {
+                                const Index_t at{first + x + u.corner(node)};
+                                MUGRID_UNROLL
+                                for (int c = 0; c < Dim; ++c) {
+                                    value[node][c] = load_constant(
+                                        displacement + at + c * u.d);
+                                }
+                            }
+                            T g[Dim][Dim];  // d u_i / d x_j
+                            MUGRID_UNROLL
+                            for (int i = 0; i < Dim; ++i) {
+                                MUGRID_UNROLL
+                                for (int j = 0; j < Dim; ++j) {
+                                    T entry{0};
+                                    MUGRID_UNROLL
+                                    for (int node = 0; node < NB_NODES;
+                                         ++node) {
+                                        entry += Dbar[j * NB_NODES + node] *
+                                                 value[node][i];
+                                    }
+                                    g[i][j] = entry;
+                                }
+                            }
+                            T E[Dim * Dim];
+                            T trace{0};
+                            MUGRID_UNROLL
+                            for (int i = 0; i < Dim; ++i) {
+                                MUGRID_UNROLL
+                                for (int j = 0; j < Dim; ++j) {
+                                    E[i * Dim + j] =
+                                        E_macro[i * Dim + j] +
+                                        static_cast<T>(0.5) *
+                                            (g[i][j] + g[j][i]);
+                                }
+                                trace += E[i * (Dim + 1)];
+                            }
+                            const T two_mu{T(2) *
+                                           load_constant(mu + pixel + x)};
+                            const T pressure{
+                                load_constant(lambda + pixel + x) * trace};
+                            MUGRID_UNROLL
+                            for (int k = 0; k < Dim * Dim; ++k) {
+                                line_sum.value[k] += static_cast<Real>(
+                                    two_mu * E[k] +
+                                    (k % (Dim + 1) == 0 ? pressure : T(0)));
+                            }
+                        }
+                        sum += line_sum;
+                    }
+                };
+
+                //! Elements of a line the host works on at a time
+                constexpr int ELEMENT_PIECE{32};
+
+                template <typename T>
+                void stiffness_vectors_impl(
+                    int device, int dim, const T * lambda, const T * mu,
+                    T * out, const Index_t * nb_nodes,
+                    const Index_t * mat_stride, const Index_t * out_stride,
+                    Index_t out_stride_d, const Real * Gu, const Real * Vu) {
+                    run_stiffness<1>(
+                        device, dim,
+                        [&](const auto & execution, auto d, auto) {
+                            constexpr int Dim{decltype(d)::value};
+                            StiffnessVectors<T, Dim> body{};
+                            body.lambda = lambda;
+                            body.mu = mu;
+                            body.out = out;
+                            body.ny = nb_nodes[1];
+                            body.m = lattice(Dim, mat_stride, 0);
+                            body.o = lattice(Dim, out_stride, out_stride_d);
+                            for (int r{0}; r < Dim << Dim; ++r) {
+                                body.two_gu[r] = static_cast<T>(2 * Gu[r]);
+                                body.vu[r] = static_cast<T>(Vu[r]);
+                            }
+                            for_lines(execution, "muGrid::stiffness_vectors",
+                                      nb_nodes[1] *
+                                          (Dim == 3 ? nb_nodes[2] : 1),
+                                      0, nb_nodes[0], body);
+                        });
+                }
+
+                template <typename T>
+                void stiffness_sensitivity_impl(
+                    int device, int dim, const T * forward,
+                    const T * costate, T * g_shear, T * g_vol,
+                    const Index_t * nb_elements, const Index_t * disp_stride,
+                    Index_t disp_stride_d, const Index_t * out_stride,
+                    const Real * G, const Real * V, const Real * offset_a,
+                    const Real * offset_b) {
+                    run_stiffness<ELEMENT_PIECE>(
+                        device, dim,
+                        [&](const auto & execution, auto d, auto piece) {
+                            constexpr int Dim{decltype(d)::value};
+                            using Body = StiffnessSensitivity<
+                                T, Dim, decltype(piece)::value>;
+                            constexpr int N{Body::NB_ELEM_DOFS};
+                            Body body{};
+                            body.forward = forward;
+                            body.costate = costate;
+                            body.g_shear = g_shear;
+                            body.g_vol = g_vol;
+                            body.ny = nb_elements[1];
+                            body.u = lattice(Dim, disp_stride, disp_stride_d);
+                            body.o = lattice(Dim, out_stride, 0);
+                            for (int r{0}; r < N; ++r) {
+                                body.offset_a[r] = static_cast<T>(offset_a[r]);
+                                body.offset_b[r] = static_cast<T>(offset_b[r]);
+                            }
+                            for (int i{0}; i < N * N; ++i) {
+                                body.G[i] = static_cast<T>(G[i]);
+                                body.V[i] = static_cast<T>(V[i]);
+                            }
+                            for_lines(execution,
+                                      "muGrid::stiffness_sensitivity",
+                                      nb_elements[1] *
+                                          (Dim == 3 ? nb_elements[2] : 1),
+                                      0, nb_elements[0], body);
+                        });
+                }
+
+                template <typename T>
+                void stress_sum_impl(
+                    int device, int dim, const T * displacement,
+                    const T * lambda, const T * mu,
+                    const Index_t * nb_elements, const Index_t * disp_stride,
+                    Index_t disp_stride_d, const Index_t * mat_stride,
+                    const Real * Dbar, const Real * E_macro, Real * sum) {
+                    run_stiffness<1>(
+                        device, dim,
+                        [&](const auto & execution, auto d, auto) {
+                            constexpr int Dim{decltype(d)::value};
+                            StressSum<T, Dim> body{};
+                            body.displacement = displacement;
+                            body.lambda = lambda;
+                            body.mu = mu;
+                            body.ny = nb_elements[1];
+                            body.u = lattice(Dim, disp_stride, disp_stride_d);
+                            body.m = lattice(Dim, mat_stride, 0);
+                            for (int i{0}; i < Dim << Dim; ++i) {
+                                body.Dbar[i] = static_cast<T>(Dbar[i]);
+                            }
+                            for (int k{0}; k < Dim * Dim; ++k) {
+                                body.E_macro[k] = static_cast<T>(E_macro[k]);
+                            }
+                            const auto result{sum_lines(
+                                execution, "muGrid::stress_sum",
+                                nb_elements[1] *
+                                    (Dim == 3 ? nb_elements[2] : 1),
+                                nb_elements[0], body)};
+                            for (int k{0}; k < Dim * Dim; ++k) {
+                                sum[k] = result.value[k];
+                            }
+                        });
                 }
 
 #else  // MUGRID_WITH_KOKKOS
@@ -1531,6 +1967,19 @@ namespace muGrid {
                 template <typename T, typename... Args>
                 void isotropic_stiffness_impl(int, int, const T *,
                                               Args &&...) {
+                    ensure_initialized();
+                }
+                template <typename T, typename... Args>
+                void stiffness_vectors_impl(int, int, const T *, Args &&...) {
+                    ensure_initialized();
+                }
+                template <typename T, typename... Args>
+                void stiffness_sensitivity_impl(int, int, const T *,
+                                                Args &&...) {
+                    ensure_initialized();
+                }
+                template <typename T, typename... Args>
+                void stress_sum_impl(int, int, const T *, Args &&...) {
                     ensure_initialized();
                 }
 
@@ -1629,6 +2078,40 @@ namespace muGrid {
             disp_stride, disp_stride_d, mat_stride, force_stride,              \
             force_stride_d, G, V, alpha, increment, uniform, lambda_uniform,   \
             mu_uniform);                                                       \
+    }
+            MUGRID_KOKKOS_OPERATORS(Real)
+            MUGRID_KOKKOS_OPERATORS(Real32)
+#undef MUGRID_KOKKOS_OPERATORS
+
+#define MUGRID_KOKKOS_OPERATORS(T)                                             \
+    void stiffness_vectors(                                                    \
+        int device, int dim, const T * lambda, const T * mu, T * out,          \
+        const Index_t * nb_nodes, const Index_t * mat_stride,                  \
+        const Index_t * out_stride, Index_t out_stride_d, const Real * Gu,     \
+        const Real * Vu) {                                                     \
+        stiffness_vectors_impl<T>(                                             \
+            device, dim, lambda, mu, out, nb_nodes, mat_stride, out_stride,    \
+            out_stride_d, Gu, Vu);                                             \
+    }                                                                          \
+    void stiffness_sensitivity(                                                \
+        int device, int dim, const T * forward, const T * costate,             \
+        T * g_shear, T * g_vol, const Index_t * nb_elements,                   \
+        const Index_t * disp_stride, Index_t disp_stride_d,                    \
+        const Index_t * out_stride, const Real * G, const Real * V,            \
+        const Real * offset_a, const Real * offset_b) {                        \
+        stiffness_sensitivity_impl<T>(                                         \
+            device, dim, forward, costate, g_shear, g_vol, nb_elements,        \
+            disp_stride, disp_stride_d, out_stride, G, V, offset_a, offset_b); \
+    }                                                                          \
+    void stress_sum(                                                           \
+        int device, int dim, const T * displacement, const T * lambda,         \
+        const T * mu, const Index_t * nb_elements,                             \
+        const Index_t * disp_stride, Index_t disp_stride_d,                    \
+        const Index_t * mat_stride, const Real * Dbar, const Real * E_macro,   \
+        Real * sum) {                                                          \
+        stress_sum_impl<T>(                                                    \
+            device, dim, displacement, lambda, mu, nb_elements, disp_stride,   \
+            disp_stride_d, mat_stride, Dbar, E_macro, sum);                    \
     }
             MUGRID_KOKKOS_OPERATORS(Real)
             MUGRID_KOKKOS_OPERATORS(Real32)

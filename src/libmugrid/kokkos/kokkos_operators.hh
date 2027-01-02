@@ -159,6 +159,39 @@ namespace muGrid {
 #undef MUGRID_KOKKOS_OPERATORS
 
             /**
+             * What else the stiffness operator computes, as its native
+             * kernels; extents and strides as for isotropic_stiffness.
+             * `stiffness_vectors`: out = sum_e 2 mu_e Gu + lambda_e Vu of
+             * the elements around each node (macroscopic right-hand side
+             * and diagonal). `stiffness_sensitivity`: a^T G b and a^T V b
+             * of each element, where a and b are the fields plus their
+             * offsets. `stress_sum`: the Dim x Dim sum of the stresses of
+             * the elements, without the volume of an element. The last two
+             * take pointers at the first owned pixel.
+             */
+#define MUGRID_KOKKOS_OPERATORS(T)                                             \
+    void stiffness_vectors(                                                    \
+        int device, int dim, const T * lambda, const T * mu, T * out,          \
+        const Index_t * nb_nodes, const Index_t * mat_stride,                  \
+        const Index_t * out_stride, Index_t out_stride_d, const Real * Gu,     \
+        const Real * Vu);                                                      \
+    void stiffness_sensitivity(                                                \
+        int device, int dim, const T * forward, const T * costate,             \
+        T * g_shear, T * g_vol, const Index_t * nb_elements,                   \
+        const Index_t * disp_stride, Index_t disp_stride_d,                    \
+        const Index_t * out_stride, const Real * G, const Real * V,            \
+        const Real * offset_a, const Real * offset_b);                         \
+    void stress_sum(                                                           \
+        int device, int dim, const T * displacement, const T * lambda,         \
+        const T * mu, const Index_t * nb_elements,                             \
+        const Index_t * disp_stride, Index_t disp_stride_d,                    \
+        const Index_t * mat_stride, const Real * Dbar, const Real * E_macro,   \
+        Real * sum);
+            MUGRID_KOKKOS_OPERATORS(Real)
+            MUGRID_KOKKOS_OPERATORS(Real32)
+#undef MUGRID_KOKKOS_OPERATORS
+
+            /**
              * As nodal_moment_kernels::nodal_moments_3d_host, for the
              * elements that have a MomentQuadrature; 2-D has nz = 1 and
              * z strides of 0.

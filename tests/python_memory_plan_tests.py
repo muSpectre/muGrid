@@ -581,17 +581,20 @@ def test_device_buffers_name_their_device(cupy):
 
 
 @pytest.fixture
-def native_linalg():
-    """muGrid's own reductions: those of Kokkos have no work area in the plan"""
-    before = muGrid.kokkos.linalg_enabled()
+def native_kernels():
+    """muGrid's own kernels: those of Kokkos have no work area in the plan"""
+    linalg_before = muGrid.kokkos.linalg_enabled()
+    kernels_before = muGrid.kokkos.kernels_enabled()
     muGrid.kokkos.set_linalg_enabled(False)
+    muGrid.kokkos.set_kernels_enabled(False)
     yield
-    muGrid.kokkos.set_linalg_enabled(before)
+    muGrid.kokkos.set_linalg_enabled(linalg_before)
+    muGrid.kokkos.set_kernels_enabled(kernels_before)
 
 
 @pytest.mark.parametrize("work_area", ["linalg-reduction-scratch",
                                        "stiffness-average-scratch"])
-def test_a_refused_device_work_area_is_forgotten(cupy, native_linalg,
+def test_a_refused_device_work_area_is_forgotten(cupy, native_kernels,
                                                     work_area):
     """A work area that has to grow is freed first. If the larger one was
     refused, its address was used nevertheless by the next smaller call,
