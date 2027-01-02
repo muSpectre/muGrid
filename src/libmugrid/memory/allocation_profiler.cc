@@ -191,18 +191,22 @@ namespace muGrid {
         bool unified{false};
         const std::string pk{pool_key_for(space, unified)};
 
+        // Everything that may fail for want of memory comes before the sums
+        // change
         auto [it, inserted] = this->pools.try_emplace(pk);
         PoolStat & pool{it->second};
         if (inserted) {
             pool.last_update = this->start;
             pool.unified = unified;
         }
+        LabelStat & ls{pool.labels[label]};
+        ls.space = space;
+        this->live.insert_or_assign(handle, Live{pk, label, space, bytes});
+
         this->accrue(pool, now);
         pool.current += bytes;
         pool.peak = std::max(pool.peak, pool.current);
 
-        LabelStat & ls{pool.labels[label]};
-        ls.space = space;
         ls.current += bytes;
         ls.peak = std::max(ls.peak, ls.current);
 
@@ -211,8 +215,6 @@ namespace muGrid {
             this->device_peak =
                 std::max(this->device_peak, this->device_current);
         }
-
-        this->live[handle] = Live{pk, label, space, bytes};
     }
 
     void AllocationProfiler::record_free(const void * handle) {

@@ -150,8 +150,14 @@ namespace muGrid {
                     "External device allocator failed to allocate " +
                     std::to_string(bytes) + " bytes");
             }
-            std::lock_guard<std::mutex> lock{state.mutex};
-            state.external_ptrs.emplace(ptr, std::move(registration));
+            try {
+                std::lock_guard<std::mutex> lock{state.mutex};
+                state.external_ptrs.emplace(ptr, registration);
+            } catch (...) {
+                registration->allocator.deallocate(registration->allocator.ctx,
+                                                   ptr);
+                throw;
+            }
         }
         if (ptr == nullptr) {
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
@@ -171,9 +177,17 @@ namespace muGrid {
         // here outside the allocator-state lock to avoid nesting; recording is
         // a cheap no-op when disabled.
         if (label != nullptr) {
-            AllocationProfiler::instance().record_alloc(
-                ptr, label, current_device_space(), bytes);
-            memory::after_allocate(ptr, label, current_device_space(), bytes);
+            try {
+                AllocationProfiler::instance().record_alloc(
+                    ptr, label, current_device_space(), bytes);
+                memory::after_allocate(ptr, label, current_device_space(),
+                                       bytes);
+            } catch (...) {
+                // the caller gets no pointer that it could free; this also
+                // takes back what is recorded
+                device_deallocate(ptr);
+                throw;
+            }
         }
         return ptr;
     }

@@ -52,16 +52,17 @@ namespace muGrid {
     namespace {
         /**
          * Device buffer for the quadrature weights of a transpose, one per
-         * device. Kept between calls, so that only the first one (or one
-         * with more weights) asks the memory plan for it; never freed, like
-         * the other device scratch buffers. Not thread-safe, like them.
+         * thread and device: threads that shared one would compute with the
+         * weights of each other. Kept between calls, so that only the first
+         * one of a thread (or one with more weights) asks the memory plan for
+         * it; never freed, like the other device scratch buffers.
          */
         Real * weights_scratch(std::size_t nb_weights) {
             struct Scratch {
                 Real * ptr{nullptr};
                 std::size_t size{0};
             };
-            static std::map<int, Scratch> per_device;
+            thread_local std::map<int, Scratch> per_device;
             Scratch & scratch{per_device[gpu_get_device()]};
             if (nb_weights > scratch.size) {
                 if (scratch.ptr != nullptr) {

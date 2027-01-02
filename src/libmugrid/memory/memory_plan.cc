@@ -134,16 +134,19 @@ namespace muGrid {
                 return;
             }
             std::lock_guard<std::mutex> lock{state().mutex};
+            // `late` last, so that a failure on the way leaves only what
+            // before_free() takes back
             Request request{label.empty() ? "<unnamed>" : label, space, bytes};
-            if (committed.load()) {
-                request.recommit = not state().recommits.empty();
-                state().late.push_back(request);
+            const bool is_late{committed.load()};
+            request.recommit = is_late and not state().recommits.empty();
+            state().alive.insert_or_assign(buffer, request);
+            if (is_late) {
                 if (request.recommit) {
-                    state().late.back().label +=
+                    request.label +=
                         " (" + state().recommits.back().second + ")";
                 }
+                state().late.push_back(std::move(request));
             }
-            state().alive[buffer] = std::move(request);
         }
 
         /* ---------------------------------------------------------------- */

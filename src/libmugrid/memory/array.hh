@@ -296,7 +296,16 @@ namespace muGrid {
             memory::before_allocate(label_, space_, n * sizeof(T));
             data_ = allocator_type::allocate(n);
             size_ = n;
-            this->prof_record_alloc(data_, size_);
+            try {
+                this->prof_record_alloc(data_, size_);
+            } catch (...) {
+                // in a constructor, no destructor would free the buffer
+                this->prof_record_free(data_);
+                allocator_type::deallocate(data_);
+                data_ = nullptr;
+                size_ = 0;
+                throw;
+            }
         }
 
         //! Report an allocation of @p n elements at @p p to the profiler.
