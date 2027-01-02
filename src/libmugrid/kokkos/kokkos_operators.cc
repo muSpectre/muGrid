@@ -96,6 +96,13 @@ namespace muGrid {
 #ifdef MUGRID_WITH_KOKKOS
                 using namespace detail;
 
+//! Unroll the loop that follows: its arrays then stay in registers
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
+#define MUGRID_UNROLL _Pragma("unroll")
+#else
+#define MUGRID_UNROLL
+#endif
+
                 using HostExecution = Spaces<HostSpace>::execution;
 
                 /**
@@ -469,10 +476,12 @@ namespace muGrid {
                             Index_t t{centre};
                             for (Index_t i{0}; i < NC; ++i) {
                                 for (Index_t j{i}; j < NC; ++j, ++t) {
-                                    const T c{stencil[e + t * sd]};
-                                    acc[i] += c * x[n + j * nd];
+                                    const T c{load_constant(stencil + e +
+                                                          t * sd)};
+                                    acc[i] += c * load_constant(x + n + j * nd);
                                     if (j != i) {
-                                        acc[j] += c * x[n + i * nd];
+                                        acc[j] += c * load_constant(
+                                                          x + n + i * nd);
                                     }
                                 }
                             }
@@ -485,10 +494,15 @@ namespace muGrid {
                                 const T * x_minus{x + n - node_offset[k]};
                                 for (Index_t i{0}; i < NC; ++i) {
                                     for (Index_t j{0}; j < NC; ++j) {
-                                        acc[i] += a_plus[(i * NC + j) * sd] *
-                                                      x_plus[j * nd] +
-                                                  a_minus[(j * NC + i) * sd] *
-                                                      x_minus[j * nd];
+                                        acc[i] +=
+                                            load_constant(
+                                                a_plus + (i * NC + j) * sd) *
+                                                load_constant(x_plus +
+                                                              j * nd) +
+                                            load_constant(
+                                                a_minus + (j * NC + i) * sd) *
+                                                load_constant(x_minus +
+                                                              j * nd);
                                     }
                                 }
                             }
@@ -614,17 +628,27 @@ namespace muGrid {
                             for (Index_t i{0}; i < nnz; ++i) {
                                 const T w{weights != nullptr
                                               ? static_cast<T>(
-                                                    weights[quad_pt_indices[i]])
+                                                    load_constant(
+                                                        weights +
+                                                        load_constant(
+                                                            quad_pt_indices +
+                                                            i)))
                                               : T{1}};
                                 const T scaled{alpha * w *
-                                               static_cast<T>(op_values[i])};
+                                               static_cast<T>(
+                                                   load_constant(op_values +
+                                                                 i))};
                                 const T * KOKKOS_RESTRICT in{
-                                    from + from_line + from_indices[i]};
+                                    from + from_line +
+                                    load_constant(from_indices + i)};
                                 T * KOKKOS_RESTRICT out{to + to_line +
-                                                        to_indices[i]};
+                                                        load_constant(
+                                                            to_indices + i)};
                                 for (Index_t x{xs}; x < xe; ++x) {
                                     out[x * to_stride[0]] +=
-                                        scaled * in[x * from_stride[0]];
+                                        scaled *
+                                        load_constant(in +
+                                                      x * from_stride[0]);
                                 }
                             }
                         }
@@ -715,7 +739,9 @@ namespace muGrid {
                                     T rho_q{};
                                     for (Index_t n{0}; n < Q::NbNodes; ++n) {
                                         rho_q +=
-                                            N[q][n] * rho[e0 + shift(n)];
+                                            N[q][n] *
+                                            load_constant(rho + e0 +
+                                                          shift(n));
                                     }
                                     const T w{W[q]};
                                     if (c == 0) {
@@ -842,7 +868,8 @@ namespace muGrid {
                                                               gsd, coeff)};
                         if constexpr (b != Real(0)) {
                             return coeff[q][d] * static_cast<T>(b) *
-                                       g[base + q * gsq + d * gsd] +
+                                       load_constant(g + base + q * gsq +
+                                                     d * gsd) +
                                    rest;
                         } else {
                             return rest;
@@ -914,8 +941,9 @@ namespace muGrid {
                         for (Index_t x{x0}; x < x1; ++x) {
                             T u[E::NbNodes];
                             for (Index_t n{0}; n < E::NbNodes; ++n) {
-                                u[n] = nodal[nbase + x * nstride[Dim - 1] +
-                                             node[n]];
+                                u[n] = load_constant(
+                                    nodal + nbase + x * nstride[Dim - 1] +
+                                    node[n]);
                             }
                             grad_store<T, E>(u, grad,
                                              gbase + x * gstride[Dim - 1],
@@ -1039,7 +1067,8 @@ namespace muGrid {
                  * (x the lowest bit), the rows of K_e u_e that are its
                  * own. `Piece` nodes of a line are worked on at a time,
                  * coefficient by coefficient, so the loops over x are what
-                 * the compiler vectorises; 1 on a device.
+                 * the compiler vectorises. A device has kernels of its own
+                 * for the same sums, `StiffnessNode` and `StiffnessTile`.
                  */
                 template <typename T, int Dim, int Piece>
                 struct Stiffness {
@@ -1121,7 +1150,8 @@ namespace muGrid {
                                                 ue + at + c * ud};
                                             for (int i{0}; i < n; ++i) {
                                                 const T value{
-                                                    uc[i * us[0]]};
+                                                    load_constant(
+                                                        uc + i * us[0])};
                                                 gu[i] += g * value;
                                                 vu[i] += v * value;
                                             }
@@ -1136,9 +1166,13 @@ namespace muGrid {
                                     } else {
                                         for (int i{0}; i < n; ++i) {
                                             f[d][i] +=
-                                                T(2) * mu[me + i * ms[0]] *
+                                                T(2) *
+                                                    load_constant(
+                                                        mu + me +
+                                                        i * ms[0]) *
                                                     gu[i] +
-                                                lambda[me + i * ms[0]] *
+                                                load_constant(lambda + me +
+                                                              i * ms[0]) *
                                                     vu[i];
                                         }
                                     }
@@ -1160,6 +1194,214 @@ namespace muGrid {
                         }
                     }
                 };
+
+                /**
+                 * What `body` adds up for one node, for a device: `f` from
+                 * `value(c, x, y, z)`, component c of the displacement of
+                 * the neighbour x, y, z (-1, 0 or 1) away. Everything
+                 * unrolls.
+                 */
+                template <bool Uniform, typename T, int Dim, typename Value>
+                KOKKOS_FORCEINLINE_FUNCTION void
+                stiffness_gather(const Stiffness<T, Dim, 1> & body,
+                                 const Index_t material, const Value & value,
+                                 T * f) {
+                    constexpr int NB_NODES{1 << Dim};
+                    constexpr int NB_ELEM_DOFS{NB_NODES * Dim};
+                    MUGRID_UNROLL
+                    for (int corner = 0; corner < NB_NODES; ++corner) {
+                        // the element of which the node is `corner`
+                        T two_mu{T(2) * body.mu_uniform};
+                        T lam{body.lambda_uniform};
+                        if constexpr (not Uniform) {
+                            const Index_t at{
+                                material -
+                                body.corner_offset(corner, body.ms)};
+                            two_mu = T(2) * load_constant(body.mu + at);
+                            lam = load_constant(body.lambda + at);
+                        }
+                        MUGRID_UNROLL
+                        for (int d = 0; d < Dim; ++d) {
+                            const int row{(corner * Dim + d) * NB_ELEM_DOFS};
+                            T gu{0}, vu{0};
+                            MUGRID_UNROLL
+                            for (int j = 0; j < NB_ELEM_DOFS; ++j) {
+                                const int node{j / Dim};
+                                const T uj{value(
+                                    j % Dim, (node & 1) - (corner & 1),
+                                    ((node >> 1) & 1) - ((corner >> 1) & 1),
+                                    ((node >> 2) & 1) - ((corner >> 2) & 1))};
+                                gu += body.G[row + j] * uj;
+                                vu += body.V[row + j] * uj;
+                            }
+                            f[d] += two_mu * gu + lam * vu;
+                        }
+                    }
+                }
+
+                //! Writes the force of the node at `out`
+                template <typename T, int Dim>
+                KOKKOS_FORCEINLINE_FUNCTION void
+                stiffness_store(const Stiffness<T, Dim, 1> & body,
+                                const Index_t out, const T * f) {
+                    MUGRID_UNROLL
+                    for (int d = 0; d < Dim; ++d) {
+                        T & force{body.force[out + d * body.fd]};
+                        force = body.increment ? force + body.alpha * f[d]
+                                               : body.alpha * f[d];
+                    }
+                }
+
+                //! The stiffness in 2D on a device, a node per thread,
+                //! which loads the nine displacements it needs once
+                template <typename T, bool Uniform>
+                struct StiffnessNode {
+                    Stiffness<T, 2, 1> s;
+
+                    //! The displacements around the node
+                    struct Neighbours {
+                        T u[2][9];
+                        KOKKOS_FORCEINLINE_FUNCTION T
+                        operator()(const int c, const int x, const int y,
+                                   const int /*z*/) const {
+                            return this->u[c][x + 1 + 3 * (y + 1)];
+                        }
+                    };
+
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t iy, const Index_t ix,
+                               const Index_t /*ix + 1*/) const {
+                        const T * centre{s.u + ix * s.us[0] + iy * s.us[1]};
+                        Neighbours neighbours;
+                        MUGRID_UNROLL
+                        for (int i = 0; i < 18; ++i) {
+                            neighbours.u[i / 9][i % 9] = load_constant(
+                                centre + (i % 3 - 1) * s.us[0] +
+                                (i % 9 / 3 - 1) * s.us[1] + i / 9 * s.ud);
+                        }
+                        T f[2]{T(0), T(0)};
+                        stiffness_gather<Uniform>(
+                            s, ix * s.ms[0] + iy * s.ms[1], neighbours, f);
+                        stiffness_store(s, ix * s.fs[0] + iy * s.fs[1], f);
+                    }
+                };
+
+                /**
+                 * The same in 3D for a team of device threads, a node per
+                 * thread: a tile of nodes, whose displacements the team
+                 * first copies with a halo of one node to its scratch
+                 * memory. 27 threads need each of them.
+                 */
+                template <typename T, bool Uniform, typename Execution>
+                struct StiffnessTile {
+                    static constexpr int TX{8}, TY{8}, TZ{4};
+                    static constexpr int NB_THREADS{TX * TY * TZ};
+                    static constexpr int SX{TX + 2}, SY{TY + 2}, SZ{TZ + 2};
+                    static constexpr int NB_STAGED{SX * SY * SZ};
+                    // Two teams at a time per compute unit, for one to
+                    // work while the other waits
+                    using Policy =
+                        Kokkos::TeamPolicy<Execution,
+                                           Kokkos::LaunchBounds<NB_THREADS,
+                                                                2>>;
+                    using Member = typename Policy::member_type;
+                    using Scratch = Kokkos::View<
+                        T *, typename Execution::scratch_memory_space,
+                        Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
+
+                    Stiffness<T, 3, 1> s;
+                    int nb[3];     //!< nodes
+                    int tiles[2];  //!< tiles along x and y
+
+                    //! The displacements around a node of the tile
+                    struct Neighbours {
+                        const T * u[3];
+                        KOKKOS_FORCEINLINE_FUNCTION T
+                        operator()(const int c, const int x, const int y,
+                                   const int z) const {
+                            return this->u[c][x + SX * (y + SY * z)];
+                        }
+                    };
+
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Member & team) const {
+                        const Scratch staged[3]{
+                            Scratch{team.team_scratch(0), NB_STAGED},
+                            Scratch{team.team_scratch(0), NB_STAGED},
+                            Scratch{team.team_scratch(0), NB_STAGED}};
+                        const int tile{static_cast<int>(team.league_rank())};
+                        const int rank{static_cast<int>(team.team_rank())};
+                        const int bx{tile % tiles[0] * TX};
+                        const int by{tile / tiles[0] % tiles[1] * TY};
+                        const int bz{tile / tiles[0] / tiles[1] * TZ};
+                        for (int i{rank}; i < NB_STAGED; i += NB_THREADS) {
+                            // There is one layer of ghosts: threads past
+                            // the end of the grid stay within it
+                            const int x{Kokkos::min(bx - 1 + i % SX, nb[0])};
+                            const int y{
+                                Kokkos::min(by - 1 + i / SX % SY, nb[1])};
+                            const int z{
+                                Kokkos::min(bz - 1 + i / (SX * SY), nb[2])};
+                            const Index_t at{x * s.us[0] + y * s.us[1] +
+                                             z * s.us[2]};
+                            MUGRID_UNROLL
+                            for (int c = 0; c < 3; ++c) {
+                                staged[c](i) =
+                                    load_constant(s.u + at + c * s.ud);
+                            }
+                        }
+                        team.team_barrier();
+
+                        const int tx{rank % TX};
+                        const int ty{rank / TX % TY};
+                        const int tz{rank / (TX * TY)};
+                        const Index_t ix{bx + tx}, iy{by + ty}, iz{bz + tz};
+                        if (ix >= nb[0] || iy >= nb[1] || iz >= nb[2]) {
+                            return;
+                        }
+                        const int own{tx + 1 +
+                                      SX * (ty + 1 + SY * (tz + 1))};
+                        const Neighbours neighbours{
+                            {staged[0].data() + own, staged[1].data() + own,
+                             staged[2].data() + own}};
+                        T f[3]{T(0), T(0), T(0)};
+                        stiffness_gather<Uniform>(
+                            s,
+                            ix * s.ms[0] + iy * s.ms[1] + iz * s.ms[2],
+                            neighbours, f);
+                        stiffness_store(s,
+                                        ix * s.fs[0] + iy * s.fs[1] +
+                                            iz * s.fs[2],
+                                        f);
+                    }
+                };
+
+                template <bool Uniform, typename T, typename Execution>
+                void stiffness_tiles(const Execution & execution,
+                                     const char * name,
+                                     const Stiffness<T, 3, 1> & body,
+                                     const Index_t * nb_nodes) {
+                    using Tile = StiffnessTile<T, Uniform, Execution>;
+                    Tile tile{body, {}, {}};
+                    for (int a{0}; a < 3; ++a) {
+                        tile.nb[a] = static_cast<int>(nb_nodes[a]);
+                        if (tile.nb[a] <= 0) {
+                            return;
+                        }
+                    }
+                    tile.tiles[0] = (tile.nb[0] + Tile::TX - 1) / Tile::TX;
+                    tile.tiles[1] = (tile.nb[1] + Tile::TY - 1) / Tile::TY;
+                    const int tiles_z{(tile.nb[2] + Tile::TZ - 1) / Tile::TZ};
+                    typename Tile::Policy policy{
+                        execution, tile.tiles[0] * tile.tiles[1] * tiles_z,
+                        Tile::NB_THREADS};
+                    policy.set_scratch_size(
+                        0, Kokkos::PerTeam(
+                               3 * Tile::Scratch::shmem_size(
+                                       Tile::NB_STAGED)));
+                    Kokkos::parallel_for(name, policy, tile);
+                    execution.fence(name);
+                }
 
                 template <typename T, int Dim, int Piece, typename Execution>
                 void stiffness_run(
@@ -1194,9 +1436,30 @@ namespace muGrid {
                         body.G[i] = static_cast<T>(G[i]);
                         body.V[i] = static_cast<T>(V[i]);
                     }
-                    for_lines(execution, "muGrid::isotropic_stiffness",
-                              nb_nodes[1] * (Dim == 3 ? nb_nodes[2] : 1), 0,
-                              nb_nodes[0], body);
+                    const char * name{"muGrid::isotropic_stiffness"};
+                    if constexpr (Piece > 1) {
+                        for_lines(execution, name,
+                                  nb_nodes[1] * (Dim == 3 ? nb_nodes[2] : 1),
+                                  0, nb_nodes[0], body);
+                    } else if constexpr (Dim == 2) {
+                        if (uniform) {
+                            for_lines(execution, name, nb_nodes[1], 0,
+                                      nb_nodes[0],
+                                      StiffnessNode<T, true>{body});
+                        } else {
+                            for_lines(execution, name, nb_nodes[1], 0,
+                                      nb_nodes[0],
+                                      StiffnessNode<T, false>{body});
+                        }
+                    } else {
+                        if (uniform) {
+                            stiffness_tiles<true>(execution, name, body,
+                                                  nb_nodes);
+                        } else {
+                            stiffness_tiles<false>(execution, name, body,
+                                                   nb_nodes);
+                        }
+                    }
                 }
 
                 //! Nodes of a line the host works on at a time

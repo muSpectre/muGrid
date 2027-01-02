@@ -41,6 +41,8 @@
 #ifdef MUGRID_WITH_KOKKOS
 #include <Kokkos_Core.hpp>
 
+#include <type_traits>
+
 namespace muGrid {
     namespace kokkos {
         namespace detail {
@@ -95,6 +97,39 @@ namespace muGrid {
             using PixelLoop = Kokkos::MDRangePolicy<
                 Execution, Kokkos::Rank<Rank, Kokkos::Iterate::Right,
                                         Kokkos::Iterate::Right>>;
+
+            /**
+             * `*address`, of an array that nothing writes to while the
+             * kernel runs. nvcc loads through the first-level cache what it
+             * knows to be constant: the `const ... __restrict` parameters
+             * of a kernel, but not the pointers inside of a functor, which
+             * is how Kokkos passes them. There the load has to be asked
+             * for. It matters on devices that do not cache other loads
+             * (Maxwell), where neighbours in memory are read again for
+             * each.
+             */
+            template <typename Value>
+            KOKKOS_FORCEINLINE_FUNCTION Value
+            load_constant(const Value * address) {
+    #if defined(__CUDA_ARCH__)
+                if constexpr (sizeof(Value) == sizeof(double2) &&
+                              alignof(Value) == alignof(double2)) {
+                    const double2 raw{
+                        __ldg(reinterpret_cast<const double2 *>(address))};
+                    return reinterpret_cast<const Value &>(raw);
+                } else if constexpr (sizeof(Value) == sizeof(float2) &&
+                                     not std::is_arithmetic_v<Value> &&
+                                     alignof(Value) == alignof(float2)) {
+                    const float2 raw{
+                        __ldg(reinterpret_cast<const float2 *>(address))};
+                    return reinterpret_cast<const Value &>(raw);
+                } else {
+                    return __ldg(address);
+                }
+    #else
+                return *address;
+    #endif
+            }
 
             //! The device a field's kernel must run on; -1 for a host field
             template <typename T, typename MemorySpace>

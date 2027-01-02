@@ -366,16 +366,22 @@ def test_generic_operator_on_long_lines(dim, dtype, both):
 
 
 STIFFNESS_ELEMENTS = [(2, "p1"), (2, "q1"), (3, "p1"), (3, "q1")]
+# A device works on tiles of 4 x 8 x 8 nodes in 3D: less than one, whole ones
+# and a rest along each axis
+STIFFNESS_GRIDS = {"small": GRIDS, "tiles": {2: (16, 33), 3: (8, 16, 24)},
+                   "rest": {2: (17, 35), 3: (9, 18, 25)}}
 
 
 @pytest.mark.parametrize("dim, element", STIFFNESS_ELEMENTS,
                          ids=[f"{d}d-{e}" for d, e in STIFFNESS_ELEMENTS])
 @pytest.mark.parametrize("increment", [False, True])
-def test_isotropic_stiffness(dim, element, increment, device, dtype, both):
+@pytest.mark.parametrize("grid", STIFFNESS_GRIDS)
+def test_isotropic_stiffness(dim, element, increment, grid, device, dtype,
+                             both):
     kind = getattr(muGrid.FEMElement, element, None)
     if kind is None:
         pytest.skip(f"no element {element}")
-    fc = collection(GRIDS[dim], device)
+    fc = collection(STIFFNESS_GRIDS[grid][dim], device)
     u = make_field(fc, "u", dtype, (dim,))
     f = make_field(fc, "f", dtype, (dim,))
     lam = make_field(fc, "lam", dtype)
@@ -406,9 +412,10 @@ def test_isotropic_stiffness(dim, element, increment, device, dtype, both):
     assert_same(*both(constants), dtype)
 
 
-def test_isotropic_stiffness_planes(device, dtype, both):
+@pytest.mark.parametrize("grid", STIFFNESS_GRIDS)
+def test_isotropic_stiffness_planes(grid, device, dtype, both):
     """A range of planes writes those and no other"""
-    fc = collection(GRIDS[3], device)
+    fc = collection(STIFFNESS_GRIDS[grid][3], device)
     u = make_field(fc, "u", dtype, (3,))
     f = make_field(fc, "f", dtype, (3,))
     lam = make_field(fc, "lam", dtype)
