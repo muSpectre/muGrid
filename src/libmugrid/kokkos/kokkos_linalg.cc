@@ -134,7 +134,9 @@ namespace muGrid {
                     Box box{};
                     box.nb_dof =
                         field.get_nb_components() * field.get_nb_sub_pts();
-                    box.nb_pixels = field.get_nb_buffer_pixels();
+                    // with ghosts. The buffer of a process without pixels
+                    // may have entries, which do not count.
+                    box.nb_pixels = field.get_nb_pixels();
                     const auto * collection{
                         dynamic_cast<const GlobalFieldCollection *>(
                             &field.get_collection())};
@@ -143,6 +145,12 @@ namespace muGrid {
                         return box;
                     }
                     const auto dim{collection->get_spatial_dim()};
+                    if (dim > static_cast<Dim_t>(box.n.size())) {
+                        throw FieldError(
+                            std::string(name) + ": field '" +
+                            field.get_name() +
+                            "' has a grid of more than three dimensions");
+                    }
                     const auto & nb_pts{
                         collection->get_nb_subdomain_grid_pts_with_ghosts()};
                     const auto & strides{

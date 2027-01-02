@@ -34,6 +34,8 @@ covered by the terms of those libraries' licenses, the licensors of this
 Program grant you additional permission to convey the resulting work.
 """
 
+import ctypes
+
 import numpy as np
 import pytest
 
@@ -239,6 +241,25 @@ def test_fields_that_do_not_fit_are_refused(kernels):
             operation(x, y)
         with pytest.raises(RuntimeError, match="same number of"):
             operation(x, z)
+
+
+@pytest.mark.parametrize("name", ["native", "kokkos"])
+def test_a_process_without_pixels_contributes_nothing(kernels, name):
+    """Its buffer may have entries nevertheless, which belong to no pixel"""
+    collection = muGrid.GlobalFieldCollection(
+        (4, 5), nb_subdomain_grid_pts=(0, 5))
+    x = collection.real_field("x")
+    assert x.sg.size == 0
+    nb_entries = x._cpp.buffer_size
+    if nb_entries:
+        address = x.sg.__array_interface__["data"][0]
+        np.ctypeslib.as_array(
+            ctypes.cast(address, ctypes.POINTER(ctypes.c_double)),
+            (nb_entries,))[:] = 1.0
+    kernels(name)
+    assert linalg.norm_sq(x) == 0.0
+    assert linalg.vecdot(x, x) == 0.0
+    assert list(linalg.pipelined_cg_dots(x, x, x)) == [0.0] * 3
 
 
 @pytest.mark.parametrize("name", ["native", "kokkos"])
