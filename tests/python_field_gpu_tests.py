@@ -516,6 +516,74 @@ class DeviceFieldNetCDFTests(unittest.TestCase):
         writer.close()
         os.remove(fname)
 
+    def test_ghosts_and_reordered_pixels(self):
+        """The whole buffer of the field is copied to the host, and the block
+        of the file is packed from it or unpacked into it there"""
+        comm = (muGrid.Communicator.world() if muGrid.has_mpi
+                else muGrid.Communicator())
+        gpu = muGrid.Device.gpu()
+        fname = f"python_device_field_packed_np{comm.size}.nc"
+        nb_grid_pts = (8, 5, 4)
+        decomposition = muGrid.CartesianDecomposition(
+            comm, nb_grid_pts, [comm.size, 1, 1], [1] * 3, [1] * 3,
+            device=gpu, nb_sub_pts={"quad": 2})
+        field = decomposition.real_field("f", (3,), "quad")
+        icoords = decomposition.icoords
+        pixels = np.ravel_multi_index(
+            icoords.get() if hasattr(icoords, "get") else np.asarray(icoords),
+            nb_grid_pts)
+
+        def values(where, frame):
+            return np.stack([[where + 1000.0 * (2 * c + q) + 1e5 * frame
+                              for q in range(2)] for c in range(3)])
+
+        def make_local(step):
+            local = muGrid.LocalFieldCollection(3, "part", {"quad": 2},
+                                                device=gpu)
+            chosen = np.flatnonzero(pixels.reshape(-1) % 3 == 0)[::step]
+            for pixel in chosen:
+                local.add_pixel(int(pixel))
+            local.initialise()
+            return (local, local.real_field("l", (3,), "quad"),
+                    pixels.reshape(-1)[chosen])
+
+        local, local_field, where = make_local(1)
+        writer = muGrid.FileIONetCDF(fname, "overwrite", comm)
+        writer.register_field_collection(decomposition)
+        if not gpu.is_host_accessible:
+            # the field with its ghosts, and the block of the file
+            self.assertEqual(
+                writer.staging_buffer_size,
+                8 * 3 * 2 * (np.prod(field.sg.shape[2:]) + pixels.size))
+        writer.register_field_collection(local)
+        for frame in range(2):
+            field.sg[...] = -1.0
+            field.s[...] = cp.asarray(values(pixels, frame))
+            local_field.s[...] = cp.asarray(values(where, frame))
+            writer.append_frame().write()
+        writer.close()
+
+        for step in (1, -1):
+            local, local_field, where = make_local(step)
+            reader = muGrid.FileIONetCDF(fname, "read", comm)
+            reader.register_field_collection(decomposition)
+            reader.register_field_collection(local)
+            for frame in (1, 0):
+                field.sg[...] = -7.0
+                local_field.s[...] = -7.0
+                reader.read(frame)
+                np.testing.assert_array_equal(cp.asnumpy(field.s),
+                                              values(pixels, frame))
+                # the ghosts are as they were
+                self.assertEqual(int((field.sg == -7.0).sum()),
+                                 field.sg.size - field.s.size)
+                np.testing.assert_array_equal(cp.asnumpy(local_field.s),
+                                              values(where, frame))
+            reader.close()
+        comm.barrier()
+        if comm.rank == 0:
+            os.remove(fname)
+
     @unittest.skipIf(
         any(var in os.environ for var in _MPI_LAUNCHER_SIZE_VARS),
         "a child process would join the MPI launcher's job",
