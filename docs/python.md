@@ -308,13 +308,11 @@ In a build with `-DMUGRID_ENABLE_CUDA=ON` or `-DMUGRID_ENABLE_HIP=ON` Kokkos
 gets the matching device backend, and the kernels also take fields of a device
 collection. Fields in one call live in one memory space.
 
-- Kokkos runs on one GPU per process. It starts on the device of the first
-  field that uses it (device 0 if that is a host field); a field on another
-  device is refused with a `RuntimeError`. Ranks that use different GPUs are
-  different processes.
-- A process that puts its fields on another GPU than device 0 and uses a
-  Kokkos kernel on a host field first calls
-  `muGrid.kokkos.ensure_initialized(device_id)` before that.
+- A kernel runs on the GPU that holds its fields, and a process can have
+  fields on several GPUs. Fields in one call live on one GPU.
+- Kokkos starts at the first kernel, on the GPU of its fields or, for host
+  fields, on the current one. It allocates some memory there.
+  `muGrid.kokkos.ensure_initialized(device_id)` starts it on another one.
 - Kokkos with a device backend does not start in a process that sees no
   GPU (for example with `CUDA_VISIBLE_DEVICES=`), also not for host fields:
   the kernels raise a `RuntimeError`. Use a build without a GPU there, or

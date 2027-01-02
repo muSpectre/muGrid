@@ -147,9 +147,9 @@ namespace muGrid {
                         name,
                         Kokkos::RangePolicy<Execution,
                                             Kokkos::IndexType<Index_t>,
-                                            Traits...>(0, n),
+                                            Traits...>(here<Execution>(), 0, n),
                         functor);
-                    fence(Execution(), name);
+                    fence(here<Execution>(), name);
                 }
 
                 //! Keeps arrays that a loop indexes in registers on a device
@@ -1110,14 +1110,15 @@ namespace muGrid {
                 const Index_t nb_teams{(nb_modes + kernel.nb_per_team - 1) /
                                        kernel.nb_per_team};
                 const Use<MemorySpace> use{};
-                typename Kernel::Policy policy(to_int(name, nb_teams),
+                typename Kernel::Policy policy(here<typename Kernel::Execution>(),
+                                               to_int(name, nb_teams),
                                                team_size);
                 policy.set_scratch_size(
                     0, Kokkos::PerTeam(kernel.scratch_size() +
                                        (Kernel::MIXED ? kernel.nb_per_team
                                                       : 0)));
                 launch_for(name, policy, kernel);
-                fence(typename Kernel::Execution(), name);
+                fence(here<typename Kernel::Execution>(), name);
             }
 
             /* ------------------------------------------------------------ */

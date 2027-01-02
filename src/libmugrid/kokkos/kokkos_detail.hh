@@ -97,6 +97,33 @@ namespace muGrid {
             };
     #endif
 
+    #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+            /**
+             * The instance of the device's execution space that runs on the
+             * current device. The default instance of Kokkos belongs to
+             * the device it was started on. Each other one has an instance
+             * of its own, with a stream there, from the first kernel on
+             * it until the teardown. Call it, and use what it returns,
+             * while a `ScopedUse` is held.
+             */
+            Spaces<DefaultDeviceSpace>::execution
+            instance_on_current_device();
+    #endif
+
+            //! Where a kernel on fields of Execution's memory runs: on the
+            //! host, or on the current device (see DeviceGuard)
+            template <typename Execution>
+            Execution here() {
+    #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+                if constexpr (std::is_same_v<
+                                  Execution,
+                                  Spaces<DefaultDeviceSpace>::execution>) {
+                    return instance_on_current_device();
+                }
+    #endif
+                return Execution();
+            }
+
             //! A view of memory that belongs to somebody else
             template <typename T, typename MemorySpace>
             using Unmanaged = Kokkos::View<

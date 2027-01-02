@@ -120,7 +120,7 @@ namespace muGrid {
                         // Kokkos selects its device and leaves it selected
                         const DeviceGuard device_guard{device};
                         const ScopedUse use{device};
-                        kernel(Spaces<DefaultDeviceSpace>::execution{});
+                        kernel(here<Spaces<DefaultDeviceSpace>::execution>());
                         return;
                     }
 #endif

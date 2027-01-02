@@ -38,9 +38,9 @@ def _fields_on(device, n=32, value=1.0):
 
 @two_gpus
 def test_linalg_runs_on_the_field_device_and_restores_the_current_one():
-    fields = {d: _fields_on(d, value=1.0 + d) for d in (0, 1)}
+    fields = {d: _fields_on(d, value=1.0 + d) for d in range(NB_DEVICES)}
     n2 = 32 * 32
-    for current in (0, 1):
+    for current in fields:
         cp.cuda.runtime.setDevice(current)
         for device, (_, a, b) in fields.items():
             assert float(linalg.vecdot(a, b)) == n2 * (1.0 + device) * 2.0
@@ -88,6 +88,47 @@ def test_operators_and_fft_run_on_the_field_device():
         np.testing.assert_allclose(cp.asnumpy(r.p) * engine.normalisation,
                                    values, atol=1e-12)
     assert cp.cuda.runtime.getDevice() == 0
+
+
+@two_gpus
+def test_kernels_give_the_same_on_every_device():
+    """Those with scratch memory and those on bare addresses, too: the latter
+    run on the current device"""
+    rng = np.random.default_rng(1)
+    n = (9, 18, 25)
+    nodal = rng.standard_normal((3, *(i + 2 for i in n)))
+    material = 1 + rng.random((2, *nodal.shape[1:]))
+    stencil = rng.standard_normal((3, 3, 3, 3, 3))
+    modes = (5, 8, 9)
+    tables = [np.arange(5) / 8, np.fft.fftfreq(8), np.fft.fftfreq(9)]
+    spectrum = rng.standard_normal((3, 360)) + 1j
+    results = []
+    for device in [*range(NB_DEVICES), 0]:
+        with cp.cuda.Device(device):
+            fc = muGrid.GlobalFieldCollection(
+                n, device=muGrid.Device.gpu(device), nb_ghosts_left=(1,) * 3,
+                nb_ghosts_right=(1,) * 3)
+            u, f = fc.real_field("u", (3,)), fc.real_field("f", (3,))
+            lam, mu = fc.real_field("lam"), fc.real_field("mu")
+            for field, values in ((u, nodal), (f, 0 * nodal),
+                                  (lam, material[0]), (mu, material[1])):
+                field.sg[...] = cp.asarray(values.reshape(field.sg.shape))
+            wave = cp.asarray(spectrum)
+            frequencies = [cp.asarray(table) for table in tables]
+        stiffness = muGrid.IsotropicStiffnessOperator3D([1.0] * 3)
+        stiffness.apply(u, lam, mu, f)
+        stress = stiffness.average_stress(u, lam, mu, [1.0] * 9)
+        with cp.cuda.Device(device):
+            linalg.apply_green_symbol_gpu_3d(
+                wave.data.ptr, 360, 1, stencil,
+                [q.data.ptr for q in frequencies], list(modes), 1.0)
+            cp.cuda.runtime.deviceSynchronize()
+        results.append((cp.asnumpy(f.sg), np.array(stress),
+                        cp.asnumpy(wave)))
+    for result in results[1:]:
+        for values, first in zip(result, results[0]):
+            assert np.abs(first).max() > 0
+            np.testing.assert_allclose(values, first, rtol=1e-12)
 
 
 def test_gpu_reductions_across_ranks(comm):
