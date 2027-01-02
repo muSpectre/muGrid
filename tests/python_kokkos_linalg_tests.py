@@ -7,7 +7,7 @@
 
 @date    02 Jan 2027
 
-@brief   the Kokkos linear algebra against the native kernels interface
+@brief   the linear algebra on fields against the same operations in NumPy
 
 Copyright © 2027 Lars Pastewka
 
@@ -60,15 +60,12 @@ LAYOUTS = {
 }
 
 
-@pytest.fixture
-def kernels():
-    """Switch between the native kernels and Kokkos; as it was afterwards"""
+@pytest.fixture(params=["native", "kokkos"])
+def kernels(request):
+    """Either set of kernels; the switch is as it was afterwards"""
     before = muGrid.kokkos.linalg_enabled()
-
-    def use(name):
-        muGrid.kokkos.set_linalg_enabled(name == "kokkos")
-
-    yield use
+    muGrid.kokkos.set_linalg_enabled(request.param == "kokkos")
+    yield request.param
     muGrid.kokkos.set_linalg_enabled(before)
 
 
@@ -120,69 +117,110 @@ def make_local_fields(dtype, device, nb_fields=3):
     return local, fields
 
 
-def both(kernels, fields, operation):
-    """Run `operation(*fields)` with either set of kernels on the same
-    input. Returns what it returned and what it left in the fields, each
-    (native, kokkos)"""
-    start = [to_numpy(field.sg) for field in fields]
-    results, buffers = [], []
-    for name in ("native", "kokkos"):
-        for field, values in zip(fields, start):
-            fill(field, values)
-        kernels(name)
-        results.append(operation(*fields))
-        buffers.append([to_numpy(field.sg) for field in fields])
-    return results, buffers
+def pixels(field, values):
+    """Of values for the whole buffer, those that are no ghosts"""
+    before = to_numpy(field.sg)
+    fill(field, values)
+    inside = to_numpy(field.s)
+    fill(field, before)
+    return inside
+
+
+def dot(field, a, b):
+    """Sum over the pixels, in double precision; the first is conjugated"""
+    wide = complex if np.iscomplexobj(a) else float
+    return np.vdot(pixels(field, a).astype(wide),
+                   pixels(field, b).astype(wide))
+
+
+# What the operations are: in place on arrays, as the kernels on fields. `dot`
+# is the sum over the pixels.
+def np_axpy(dot, alpha, x, y):
+    y += alpha * x
+
+
+def np_scal(dot, alpha, x):
+    x *= alpha
+
+
+def np_axpby(dot, alpha, x, beta, y):
+    y[...] = alpha * x + beta * y
+
+
+def np_copy(dot, x, y):
+    y[...] = x
+
+
+def np_axpy_norm_sq(dot, alpha, x, y):
+    y += alpha * x
+    return dot(y, y).real
 
 
 OPERATIONS = {
-    "axpy": lambda x, y, z: linalg.axpy(0.75, x, y),
-    "scal": lambda x, y, z: linalg.scal(-1.5, x),
-    "axpby": lambda x, y, z: linalg.axpby(0.75, x, -0.25, y),
-    "copy": lambda x, y, z: linalg.copy(x, y),
-    "vecdot": lambda x, y, z: linalg.vecdot(x, y),
-    "norm_sq": lambda x, y, z: linalg.norm_sq(x),
-    "axpy_norm_sq": lambda x, y, z: linalg.axpy_norm_sq(0.75, x, y),
-    "pipelined_cg_dots": lambda x, y, z: linalg.pipelined_cg_dots(x, y, z),
+    "axpy": (lambda x, y, z: linalg.axpy(0.75, x, y),
+             lambda dot, x, y, z: np_axpy(dot, 0.75, x, y)),
+    "scal": (lambda x, y, z: linalg.scal(-1.5, x),
+             lambda dot, x, y, z: np_scal(dot, -1.5, x)),
+    "axpby": (lambda x, y, z: linalg.axpby(0.75, x, -0.25, y),
+              lambda dot, x, y, z: np_axpby(dot, 0.75, x, -0.25, y)),
+    "copy": (lambda x, y, z: linalg.copy(x, y),
+             lambda dot, x, y, z: np_copy(dot, x, y)),
+    "vecdot": (lambda x, y, z: linalg.vecdot(x, y),
+               lambda dot, x, y, z: dot(x, y)),
+    "norm_sq": (lambda x, y, z: linalg.norm_sq(x),
+                lambda dot, x, y, z: dot(x, x)),
+    "axpy_norm_sq": (
+        lambda x, y, z: linalg.axpy_norm_sq(0.75, x, y),
+        lambda dot, x, y, z: np_axpy_norm_sq(dot, 0.75, x, y)),
+    "pipelined_cg_dots": (
+        lambda x, y, z: linalg.pipelined_cg_dots(x, y, z),
+        lambda dot, x, y, z: [dot(x, y), dot(z, y), dot(x, x)]),
 }
 
 
-def compare(operation, results, buffers, dtype):
-    # The updates are the same arithmetic on every entry, up to the rounding
-    # of a product that one compiled loop fuses with its sum and the other
-    # does not; the sums add in another order, and in double
-    for native, kokkos in zip(*buffers):
-        np.testing.assert_allclose(
-            kokkos, native, rtol=0,
-            atol=4 * np.finfo(dtype).eps * np.abs(native).max())
-    if results[0] is not None:
-        # Absolute as well: the terms of a dot product can cancel. The sum
-        # over values just updated has the rounding of the update.
-        rtol = 1e-13
-        if operation == "axpy_norm_sq":
-            rtol = max(rtol, 4 * np.finfo(dtype).eps)
-        np.testing.assert_allclose(results[1], results[0], rtol=rtol,
+def check(fields, operation, expectation, exact=False):
+    """Run `operation(*fields)` and compare with what `expectation(dot,
+    *arrays)` makes of the same values, on all of the buffers. Returns what
+    the operation returned."""
+    start = [to_numpy(field.sg) for field in fields]
+    wide = [a.astype(complex if np.iscomplexobj(a) else float) for a in start]
+    with np.errstate(invalid="ignore"):
+        expected = expectation(lambda a, b: dot(
+            next(f for f, w in zip(fields, wide) if w is a), a, b), *wide)
+    result = operation(*fields)
+    dtype = max((a.dtype for a in start), key=lambda d: np.finfo(d).eps)
+    eps = 0 if exact else np.finfo(dtype).eps
+    for field, values in zip(fields, wide):
+        np.testing.assert_allclose(to_numpy(field.sg), values, rtol=0,
+                                   atol=4 * eps * np.abs(values).max())
+    if expected is None:
+        assert result is None
+    else:
+        # Absolute as well: the terms of a dot product can cancel. A sum over
+        # values that were just updated has the rounding of the update.
+        changed = any(np.any(w != a) for w, a in zip(wide, start))
+        rtol = 4 * np.finfo(dtype).eps if changed else 0
+        np.testing.assert_allclose(result, expected, rtol=max(rtol, 1e-13),
                                    atol=1e-13)
+    return result
 
 
 @pytest.mark.parametrize("device", get_test_devices())
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize("layout", list(LAYOUTS))
 @pytest.mark.parametrize("operation", list(OPERATIONS))
-def test_kokkos_kernels_do_what_the_native_ones_do(kernels, operation, layout,
-                                                   dtype, device):
+def test_operations(kernels, operation, layout,
+                    dtype, device):
     skip_if_gpu_unavailable(device)
     decomposition, fields = make_fields(layout, dtype, device)
-    results, buffers = both(kernels, fields, OPERATIONS[operation])
-    compare(operation, results, buffers, dtype)
+    check(fields, *OPERATIONS[operation])
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize("operation", list(OPERATIONS))
-def test_kokkos_kernels_on_a_local_collection(kernels, operation, dtype):
+def test_operations_on_a_local_collection(kernels, operation, dtype):
     local, fields = make_local_fields(dtype, "cpu")
-    results, buffers = both(kernels, fields, OPERATIONS[operation])
-    compare(operation, results, buffers, dtype)
+    check(fields, *OPERATIONS[operation])
 
 
 @pytest.mark.parametrize("device", get_test_devices())
@@ -191,7 +229,6 @@ def test_sums_leave_out_the_ghosts(kernels, device):
     is known in closed form"""
     skip_if_gpu_unavailable(device)
     decomposition, (x, y, z) = make_fields("volume_ghosts", np.float64, device)
-    kernels("kokkos")
     for field, value in ((x, 2.0), (y, 3.0), (z, 5.0)):
         field.sg[...] = 1e6
         field.s[...] = value
@@ -208,7 +245,6 @@ def test_sums_leave_out_the_ghosts(kernels, device):
 def test_single_precision_sums_in_double(kernels):
     """The sum of squares of a float32 field leaves the range of a float"""
     decomposition, (x, y, z) = make_fields("plane_ghosts", np.float32, "cpu")
-    kernels("kokkos")
     x.s[...] = 3e19
     assert linalg.norm_sq(x) == pytest.approx(9e38 * x.s.size, rel=1e-6)
     assert np.isfinite(linalg.vecdot(x, x))
@@ -271,27 +307,27 @@ def test_complex_fields(kernels, operation, layout, dtype, device):
     """With complex factors, and the first field of a product conjugated"""
     skip_if_gpu_unavailable(device)
     operations = {
-        "axpy": lambda x, y: linalg.axpy(0.75 - 0.5j, x, y),
-        "scal": lambda x, y: linalg.scal(-1.5 + 2j, x),
-        "axpby": lambda x, y: linalg.axpby(0.75j, x, -0.25 + 1j, y),
-        "copy": lambda x, y: linalg.copy(x, y),
-        "vecdot": lambda x, y: linalg.vecdot(x, y),
-        "norm_sq": lambda x, y: linalg.norm_sq(x),
-        "axpy_norm_sq": lambda x, y: linalg.axpy_norm_sq(0.75 + 1j, x, y),
+        "axpy": (lambda x, y: linalg.axpy(0.75 - 0.5j, x, y),
+                 lambda dot, x, y: np_axpy(dot, 0.75 - 0.5j, x, y)),
+        "scal": (lambda x, y: linalg.scal(-1.5 + 2j, x),
+                 lambda dot, x, y: np_scal(dot, -1.5 + 2j, x)),
+        "axpby": (lambda x, y: linalg.axpby(0.75j, x, -0.25 + 1j, y),
+                  lambda dot, x, y: np_axpby(dot, 0.75j, x, -0.25 + 1j, y)),
+        "copy": (lambda x, y: linalg.copy(x, y),
+                 lambda dot, x, y: np_copy(dot, x, y)),
+        "vecdot": (lambda x, y: linalg.vecdot(x, y),
+                   lambda dot, x, y: dot(x, y)),
+        "norm_sq": (lambda x, y: linalg.norm_sq(x),
+                    lambda dot, x, y: dot(x, x).real),
+        "axpy_norm_sq": (
+            lambda x, y: linalg.axpy_norm_sq(0.75 + 1j, x, y),
+            lambda dot, x, y: np_axpy_norm_sq(dot, 0.75 + 1j, x, y)),
     }
     collection, _ = make_collection(layout, device)
     rng = np.random.default_rng(5 + comm.rank)
     x = make_field(collection, "x", (3,), dtype, rng)
     y = make_field(collection, "y", (3,), dtype, rng)
-    results, buffers = both(kernels, [x, y], operations[operation])
-    compare(operation, results, buffers, dtype)
-    if operation == "vecdot":
-        fill(y, buffers[1][1])
-        fill(x, buffers[1][0])
-        expected = np.vdot(to_numpy(x.s).astype(complex),
-                           to_numpy(y.s).astype(complex))
-        np.testing.assert_allclose(results[1], expected, rtol=1e-12,
-                                   atol=1e-12)
+    check([x, y], *operations[operation])
 
 
 @pytest.mark.parametrize("device", get_test_devices())
@@ -306,11 +342,8 @@ def test_scal_by_a_field(kernels, nb_factors, layout, dtype, device):
     alpha = make_field(collection, "alpha", (nb_factors,), real_dtype(dtype),
                        rng)
     x = make_field(collection, "x", (3,), dtype, rng)
-    start = to_numpy(x.sg)
-    results, buffers = both(kernels, [alpha, x], linalg.scal)
-    compare("scal", results, buffers, dtype)
-    np.testing.assert_allclose(buffers[1][1], start * buffers[1][0],
-                               rtol=8 * np.finfo(dtype).eps)
+    check([alpha, x], linalg.scal, lambda dot, alpha, x: np_scal(
+        dot, alpha, x))
 
 
 @pytest.mark.parametrize("device", get_test_devices())
@@ -322,13 +355,11 @@ def test_cross(kernels, layout, dtype, device):
     rng = np.random.default_rng(7 + comm.rank)
     fields = [make_field(collection, name, (3,), dtype, rng)
               for name in ("a", "b", "out")]
-    results, buffers = both(kernels, fields, linalg.cross)
-    compare("cross", results, buffers, dtype)
-    a, b, out = buffers[1]
-    np.testing.assert_allclose(
-        out, np.cross(a, b, axis=0), rtol=0,
-        atol=8 * np.finfo(dtype).eps * np.abs(out).max())
-    kernels("kokkos")
+
+    def cross(dot, a, b, out):
+        out[...] = np.cross(a, b, axis=0)
+
+    check(fields, linalg.cross, cross)
     with pytest.raises(RuntimeError, match="distinct from both inputs"):
         linalg.cross(fields[0], fields[1], fields[1])
 
@@ -345,23 +376,38 @@ def test_leray_project(kernels, layout, dtype, device):
               make_field(collection, "invk", (3,), dtype, rng),
               make_field(collection, "N", (3,), cplx, rng),
               make_field(collection, "out", (3,), cplx, rng)]
-    start = to_numpy(fields[3].sg)
-    results, buffers = both(kernels, fields, linalg.leray_project)
-    compare("leray_project", results, buffers, dtype)
-    k, invk, nonlinear, out = buffers[1]
-    expected = start - k * np.sum(invk.astype(float) * nonlinear, axis=0)
-    np.testing.assert_allclose(
-        out, expected, rtol=0, atol=8 * np.finfo(dtype).eps
-        * np.abs(expected).max())
+
+    def project(dot, k, invk, nonlinear, out):
+        out -= k * np.sum(invk * nonlinear, axis=0)
+
+    check(fields, linalg.leray_project, project)
+
+
+def np_axpy_clip(lower, upper, d, x, out, other):
+    out[...] = np.clip(x + 0.75 * d, lower, upper)
+
+
+def np_mask_bound_active(lower, upper, gradient, x, v, out):
+    active = ((x <= lower) & (gradient >= 0)) | (
+        (x >= upper) & (gradient <= 0))
+    out[...] = np.where(active, 0, v)
+
+
+def np_block_outward(lower, upper, x, d, mask, other):
+    pinned = (mask != 0) & (((x <= lower) & (d < 0)) | ((x >= upper) & (d > 0)))
+    d[pinned] = mask[pinned] = 0
 
 
 BOUNDS = {
-    "axpy_clip": lambda lower, upper, a, b, c, d:
-        linalg.axpy_clip(0.75, a, b, lower, upper, c),
-    "mask_bound_active": lambda lower, upper, a, b, c, d:
-        linalg.mask_bound_active(a, b, lower, upper, c, d),
-    "block_outward": lambda lower, upper, a, b, c, d:
-        linalg.block_outward(a, lower, upper, b, c),
+    "axpy_clip": (lambda lower, upper, a, b, c, d:
+                  linalg.axpy_clip(0.75, a, b, lower, upper, c),
+                  np_axpy_clip),
+    "mask_bound_active": (lambda lower, upper, a, b, c, d:
+                          linalg.mask_bound_active(a, b, lower, upper, c, d),
+                          np_mask_bound_active),
+    "block_outward": (lambda lower, upper, a, b, c, d:
+                      linalg.block_outward(a, lower, upper, b, c),
+                      np_block_outward),
 }
 
 
@@ -379,16 +425,19 @@ def test_bounds(kernels, operation, bounds, layout, dtype, device):
               for name in ("lower", "upper", "a", "b", "c", "d")]
     for field in fields:
         fill(field, (np.round(4 * to_numpy(field.sg)) / 4).astype(dtype))
-    low, high = -0.5, 0.75
     if bounds == "fields":
-        low, high = fields[:2]
-        fill(low, -np.abs(to_numpy(low.sg)))
-        fill(high, np.abs(to_numpy(high.sg)))
-    results, buffers = both(
-        kernels, fields, lambda lower, upper, *others:
-        BOUNDS[operation](low, high, *others))
-    for native, kokkos in zip(*buffers):
-        np.testing.assert_array_equal(kokkos, native)
+        fill(fields[0], -np.abs(to_numpy(fields[0].sg)))
+        fill(fields[1], np.abs(to_numpy(fields[1].sg)))
+
+    def either(lower, upper):
+        return (lower, upper) if bounds == "fields" else (-0.5, 0.75)
+
+    operate, expect = BOUNDS[operation]
+    # every number is a multiple of 1/16: nothing is rounded
+    check(fields, lambda lower, upper, *others: operate(
+        *either(lower, upper), *others),
+        lambda dot, lower, upper, *others: expect(
+            *either(lower, upper), *others), exact=True)
 
 
 @pytest.mark.parametrize("device", get_test_devices())
@@ -404,13 +453,18 @@ def test_masked_operations_and_the_maximum(kernels, operation, layout, dtype,
     fields = [make_field(collection, name, (3,), dtype, rng)
               for name in ("mask", "s", "y", "q")]
     fill(fields[0], (to_numpy(fields[0].sg) > 0).astype(dtype))
-    results, buffers = both(kernels, fields, {
-        "masked_axpy": lambda m, s, y, q: linalg.masked_axpy(0.75, m, s, y),
-        "masked_pair_dots": linalg.masked_pair_dots,
-        "norm_inf": lambda m, s, y, q: linalg.norm_inf(s)}[operation])
-    compare(operation, results, buffers, dtype)
-    if operation == "norm_inf":
-        assert results[1] == results[0] == np.abs(to_numpy(fields[1].s)).max()
+    if operation == "masked_axpy":
+        check(fields, lambda m, s, y, q: linalg.masked_axpy(0.75, m, s, y),
+              lambda dot, m, s, y, q: np_axpy(dot, 0.75 * m, s, y))
+    elif operation == "masked_pair_dots":
+        mask, s, y, q = (to_numpy(field.s).astype(float) for field in fields)
+        check(fields, linalg.masked_pair_dots, lambda dot, *arrays: [
+            np.sum(mask * s * y), np.sum(mask * s * s),
+            np.sum(mask * y * y), np.sum(s * q)])
+    else:
+        largest = np.abs(to_numpy(fields[1].s)).max()
+        assert check(fields, lambda m, s, y, q: linalg.norm_inf(s),
+                     lambda dot, *arrays: largest) == largest
 
 
 @pytest.mark.parametrize("device", get_test_devices())
@@ -421,7 +475,6 @@ def test_the_maximum_keeps_a_nan_and_ignores_ghosts(kernels, layout, dtype,
     skip_if_gpu_unavailable(device)
     collection, _ = make_collection(layout, device)
     x = make_field(collection, "x", (), dtype, np.random.default_rng(11))
-    kernels("kokkos")
     x.sg[...] = np.nan
     x.s[...] = -2
     assert linalg.norm_inf(x) == 2
@@ -439,7 +492,6 @@ def test_fields_that_do_not_fit_are_refused(kernels):
     x = one.real_field("x", (2,))
     y = other.real_field("y", (2,))
     z = one.real_field("z", (3,))
-    kernels("kokkos")
     for operation in (lambda a, b: linalg.axpy(1.0, a, b), linalg.copy,
                       linalg.vecdot,
                       lambda a, b: linalg.axpy_norm_sq(1.0, a, b),
@@ -450,8 +502,7 @@ def test_fields_that_do_not_fit_are_refused(kernels):
             operation(x, z)
 
 
-@pytest.mark.parametrize("name", ["native", "kokkos"])
-def test_a_process_without_pixels_contributes_nothing(kernels, name):
+def test_a_process_without_pixels_contributes_nothing(kernels):
     """Its buffer may have entries nevertheless, which belong to no pixel"""
     collection = muGrid.GlobalFieldCollection(
         (4, 5), nb_subdomain_grid_pts=(0, 5))
@@ -463,7 +514,6 @@ def test_a_process_without_pixels_contributes_nothing(kernels, name):
         np.ctypeslib.as_array(
             ctypes.cast(address, ctypes.POINTER(ctypes.c_double)),
             (nb_entries,))[:] = 1.0
-    kernels(name)
     assert linalg.norm_sq(x) == 0.0
     assert linalg.vecdot(x, x) == 0.0
     assert list(linalg.pipelined_cg_dots(x, x, x)) == [0.0] * 3
@@ -471,13 +521,11 @@ def test_a_process_without_pixels_contributes_nothing(kernels, name):
     assert list(linalg.masked_pair_dots(x, x, x, x)) == [0.0] * 4
 
 
-@pytest.mark.parametrize("name", ["native", "kokkos"])
-def test_collections_must_be_initialised(kernels, name):
+def test_collections_must_be_initialised(kernels):
     """There is no memory to work on before"""
     collection = muGrid.LocalFieldCollection(2, "m")
     x = collection.real_field("x")
     y = collection.real_field("y")
-    kernels(name)
     for operation in (lambda: linalg.axpy(1.0, x, y),
                       lambda: linalg.scal(2.0, x),
                       lambda: linalg.axpby(1.0, x, 2.0, y),
@@ -488,21 +536,24 @@ def test_collections_must_be_initialised(kernels, name):
                       lambda: linalg.pipelined_cg_dots(x, y, y)):
         # the second wording is that of the native scal and axpby
         with pytest.raises(RuntimeError, match="not been initialised" if
-                           name == "kokkos" else
+                           kernels == "kokkos" else
                            "not been initialised|unknown number of entries"):
             operation()
 
 
-def test_the_switch(kernels):
-    kernels("kokkos")
-    assert muGrid.kokkos.linalg_enabled()
-    kernels("native")
-    assert not muGrid.kokkos.linalg_enabled()
+def test_the_switch():
+    before = muGrid.kokkos.linalg_enabled()
+    try:
+        for enabled in (True, False):
+            muGrid.kokkos.set_linalg_enabled(enabled)
+            assert muGrid.kokkos.linalg_enabled() == enabled
+    finally:
+        muGrid.kokkos.set_linalg_enabled(before)
 
 
-def test_conjugate_gradients_takes_the_same_path(kernels):
-    """A solve iterates as often and ends at the same solution with either
-    set of kernels"""
+def test_conjugate_gradients(kernels):
+    """A solve ends at the solution in closed form, and after no more steps
+    than the right-hand side has different eigenvalues, or a few more"""
     from muGrid.Solvers import conjugate_gradients
     decomposition = muGrid.CartesianDecomposition(
         comm, [16 * comm.size, 12], [comm.size, 1], (1, 1), (1, 1))
@@ -510,23 +561,33 @@ def test_conjugate_gradients_takes_the_same_path(kernels):
     rhs = decomposition.real_field("rhs")
     solution = decomposition.real_field("solution")
     x, y = decomposition.coords
-    # zero mean, and many eigenfunctions of the operator
-    rhs.s[...] = (np.sin(2 * np.pi * x) ** 3 * np.cos(4 * np.pi * y) ** 5
-                  + np.cos(6 * np.pi * y) ** 3 * np.exp(np.sin(2 * np.pi * x)))
+
+    def right_hand_side(x, y):
+        # zero mean, and many eigenfunctions of the operator
+        return (np.sin(2 * np.pi * x) ** 3 * np.cos(4 * np.pi * y) ** 5
+                + np.cos(6 * np.pi * y) ** 3 * np.exp(np.sin(2 * np.pi * x)))
+
+    rhs.s[...] = right_hand_side(x, y)
 
     def hessp(x_field, ax_field):
         decomposition.communicate_ghosts(x_field)
         laplace.apply(x_field, ax_field)
 
-    outcomes = []
-    for name in ("native", "kokkos"):
-        kernels(name)
-        solution.sg[...] = 0
-        iterations = []
-        conjugate_gradients(comm, decomposition, rhs, solution, hessp=hessp,
-                            rtol=1e-10, maxiter=500,
-                            callback=lambda it, *args: iterations.append(it))
-        outcomes.append((len(iterations), np.array(solution.s)))
-    assert outcomes[0][0] == outcomes[1][0] > 5
-    np.testing.assert_allclose(outcomes[1][1], outcomes[0][1], rtol=1e-9,
-                               atol=1e-12)
+    iterations = []
+    conjugate_gradients(comm, decomposition, rhs, solution, hessp=hessp,
+                        rtol=1e-10, maxiter=500,
+                        callback=lambda it, *args: iterations.append(it))
+    nb_grid_pts = (16 * comm.size, 12)
+    x, y = np.meshgrid(*(np.arange(n) / n for n in nb_grid_pts),
+                       indexing="ij")
+    waves = np.meshgrid(*(np.fft.fftfreq(n) for n in nb_grid_pts),
+                        indexing="ij")
+    eigenvalues = sum(4 * np.sin(np.pi * q) ** 2 for q in waves)
+    eigenvalues[0, 0] = 1
+    spectrum = np.fft.fft2(right_hand_side(x, y)) / eigenvalues
+    spectrum[0, 0] = 0
+    expected = np.fft.ifft2(spectrum).real[tuple(decomposition.icoords)]
+    assert 5 < len(iterations) <= len(np.unique(eigenvalues.round(9)))
+    np.testing.assert_allclose(np.array(solution.s).reshape(expected.shape),
+                               expected, rtol=0,
+                               atol=1e-8 * np.abs(expected).max())
