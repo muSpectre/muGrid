@@ -1,6 +1,6 @@
 # Installation
 
-µGrid builds with [CMake](https://cmake.org/) (≥ 3.18) and uses C++20 language
+µGrid builds with [CMake](https://cmake.org/) (≥ 3.22) and uses C++20 language
 and standard-library features (`<ranges>`, `<span>`), so it needs a recent
 compiler. It produces a C++ core library and an optional Python extension.
 
@@ -53,7 +53,7 @@ instead of `Parallel NetCDF`.
 
 Required:
 
-- [CMake](https://cmake.org/) ≥ 3.18 and [git](https://git-scm.com/).
+- [CMake](https://cmake.org/) ≥ 3.22 (≥ 3.25.2 for a GPU) and [git](https://git-scm.com/).
 - A C++20 compiler with C++20 standard-library support. Known-good minimum
   versions are GCC 12, Clang/libc++ 15, Apple Clang 15 (Xcode 15) and MSVC 19.34
   (Visual Studio 2022 17.4); configuration stops with an error if a test
@@ -68,6 +68,14 @@ Fetched automatically if not found:
   [Eigen](https://eigen.tuxfamily.org/) (≥ 5.0.1),
   [DLPack](https://github.com/dmlc/dlpack) (for zero-copy array exchange), and
   [doctest](https://github.com/doctest/doctest) (≥ 2.4.11, for the C++ tests).
+
+[Kokkos](https://kokkos.org), in which the kernels are written, is always
+fetched when the build is configured and compiled into µGrid. Without network
+access, unpack its sources and pass
+`-DFETCHCONTENT_SOURCE_DIR_KOKKOS=<directory>`. The kernels for the host use one
+thread per process; `-DMUGRID_KOKKOS_OPENMP=ON` adds OpenMP.
+`-DMUGRID_ENABLE_KOKKOS=OFF` builds with the older native kernels alone, which
+will be removed.
 
 Optional:
 
@@ -155,20 +163,21 @@ See the [GPU](gpu.md) guide for using fields and solvers on the device.
 ```bash
 # NVIDIA CUDA
 cmake -DMUGRID_ENABLE_CUDA=ON ..
-cmake -DMUGRID_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="80;90" ..
+cmake -DMUGRID_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=80 ..
 
 # AMD ROCm/HIP (requires rocFFT)
 cmake -DMUGRID_ENABLE_HIP=ON ..
-cmake -DMUGRID_ENABLE_HIP=ON -DCMAKE_HIP_ARCHITECTURES="gfx90a;gfx942" ..
+cmake -DMUGRID_ENABLE_HIP=ON -DCMAKE_HIP_ARCHITECTURES=gfx942 ..
 ```
 
 If `CMAKE_CUDA_ARCHITECTURES` (resp. `CMAKE_HIP_ARCHITECTURES`) is not set, it
-defaults to `native` — the GPUs present on the build machine — on CMake ≥ 3.24,
-and to `70;80;90` (resp. `gfx906;gfx908;gfx90a`) on older CMake. Set an explicit
-list for a portable or multi-architecture binary.
+defaults to `native`, the GPU of the build machine. Name the architecture where
+there is no GPU, e.g. on the login node of a cluster. It is a single one: Kokkos
+is compiled for exactly one GPU architecture, and with it all of µGrid's device
+code. A GPU build needs CUDA ≥ 12.2 or ROCm ≥ 6.2.
 
-!!! warning "Match the architecture list to your GPU"
-    The list must include your device's architecture (CUDA compute capability
+!!! warning "Match the architecture to your GPU"
+    The architecture must be that of your device (CUDA compute capability
     `70` = V100, `80` = A100, `90` = H100, `120` = Blackwell; HIP `gfx906` =
     MI50/MI60, `gfx908` = MI100, `gfx90a` = MI200, `gfx942` = MI300). A kernel
     compiled only for architectures the device cannot run fails to launch. µGrid

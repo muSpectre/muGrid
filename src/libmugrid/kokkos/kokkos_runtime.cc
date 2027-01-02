@@ -301,7 +301,8 @@ namespace muGrid {
                         "Kokkos was built with a device backend, but no "
                         "device is available to this process. Kokkos "
                         "cannot start without one, also not for host "
-                        "fields; muGrid's own kernels do not need it.");
+                        "fields. MUGRID_KERNEL_BACKEND=native selects "
+                        "kernels that do not need one.");
                 }
                 if (device_id >= count) {
                     std::stringstream error{};

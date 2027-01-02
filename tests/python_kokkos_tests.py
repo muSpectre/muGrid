@@ -322,7 +322,7 @@ def test_kokkos_started_on_a_named_device_serves_host_fields_first():
 @subprocess_ok
 def test_kokkos_with_a_device_backend_needs_a_device():
     """Without a GPU in sight Kokkos cannot start, also not for host fields:
-    that is an error with a reason, and muGrid's own kernels go on"""
+    that is an error with a reason, which names the kernels that go on"""
     out = _run("""
         import muGrid
         host = muGrid.GlobalFieldCollection(
@@ -333,14 +333,15 @@ def test_kokkos_with_a_device_backend_needs_a_device():
             muGrid.kokkos.vecdot(a, a)
         except RuntimeError as error:
             assert "no device is available" in str(error), error
+            assert "MUGRID_KERNEL_BACKEND=native" in str(error), error
             print("REFUSED")
         assert muGrid.kokkos.state() == "not started"
         assert muGrid.linalg.vecdot(a, a) == 4 * 6 * 4
         print("HOST KERNELS WORK")
         """, env={"CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": "",
                   "ROCR_VISIBLE_DEVICES": "",
-                  # muGrid's own kernels, whatever this run is asked to use
-                  "MUGRID_KERNEL_BACKEND": "", "MUGRID_LINALG_BACKEND": ""})
+                  "MUGRID_KERNEL_BACKEND": "native",
+                  "MUGRID_LINALG_BACKEND": ""})
     assert out.returncode == 0, out.stderr
     assert "REFUSED" in out.stdout, out.stdout + out.stderr
     assert "HOST KERNELS WORK" in out.stdout, out.stdout + out.stderr

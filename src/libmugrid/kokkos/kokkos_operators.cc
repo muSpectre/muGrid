@@ -67,8 +67,8 @@ namespace muGrid {
             int state{switch_state.load(std::memory_order_relaxed)};
             if (state < 0) {
                 const char * asked{std::getenv("MUGRID_KERNEL_BACKEND")};
-                state = is_built() && asked != nullptr &&
-                        std::string{asked} == "kokkos";
+                state = is_built() && (asked == nullptr ||
+                                       std::string{asked} != "native");
                 // a choice made with set_kernels_enabled meanwhile stays
                 int current{-1};
                 if (!switch_state.compare_exchange_strong(
