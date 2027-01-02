@@ -6,6 +6,9 @@ run kernels and solves with the plan committed and strict, and, in a build
 with MUGRID_COUNT_HEAP_ALLOCATIONS, count what they take from the heap.
 """
 
+import os
+import subprocess
+import sys
 from collections import Counter
 
 import numpy as np
@@ -13,6 +16,7 @@ import pytest
 
 import muGrid
 from muGrid import linalg, memory
+from muGrid.Parallel import _MPI_LAUNCHER_SIZE_VARS
 from muGrid.Solvers import (conjugate_gradients, conjugate_gradients_energy,
                             conjugate_gradients_pipelined, prepare)
 
@@ -565,4 +569,126 @@ def test_device_transpose_with_weights_asks_once(cupy):
         stencil = np.arange(1.0, 17.0).reshape((2, 2, 2, 2))
         expected = np.einsum("cqij,q->", stencil, weights)
         np.testing.assert_allclose(nodal.s.get(), expected)
+    assert memory.late_allocations() == []
+
+
+#: A first solve on a device, after `prepare` and `commit`. The reductions of
+#: a process share their scratch, so that an earlier test may have made it:
+#: this runs in a process of its own.
+DEVICE_SOLVE_PROGRAM = """
+import sys
+import numpy as np
+import cupy
+import muGrid
+from muGrid import Solvers, memory
+from muGrid.Preconditioners import JacobiPreconditioner
+
+solver = getattr(Solvers, sys.argv[1])
+dtype = np.dtype(sys.argv[2])
+comm = muGrid.Communicator()
+fc = muGrid.CartesianDecomposition(
+    comm, (8, 6, 5), (1, 1, 1), (1, 1, 1), (1, 1, 1),
+    device=muGrid.Device.gpu())
+b, x = (fc.real_field(name, dtype=dtype) for name in "bx")
+values = np.random.default_rng(1).random(b.s.shape)
+b.s[...] = cupy.asarray(values - values.mean(), dtype=dtype)
+laplace = muGrid.LaplaceOperator(3, -1.0)
+
+def hessp(u, au):
+    fc.communicate_ghosts(u)
+    laplace.apply(u, au)
+
+prec = None
+if sys.argv[3] == "jacobi":
+    prec = JacobiPreconditioner(np.full(b.s.shape, 6.0, dtype=dtype))
+Solvers.prepare(solver, fc, b, prec=prec)
+memory.commit()
+solver(comm, fc, b, x, hessp=hessp, prec=prec, rtol=1e-4, maxiter=200)
+assert memory.late_allocations() == []
+memory.reset()
+ax = fc.real_field("ax", dtype=dtype)
+hessp(x, ax)
+assert float(cupy.abs(ax.s - b.s).max()) < 1e-2
+print("done")
+"""
+
+
+@pytest.mark.skipif(
+    any(var in os.environ for var in _MPI_LAUNCHER_SIZE_VARS),
+    reason="a child process would join the MPI launcher's job")
+@pytest.mark.parametrize("prec", ["none", "jacobi"])
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize("solver", [
+    "conjugate_gradients", "conjugate_gradients_energy",
+    "conjugate_gradients_pipelined"])
+def test_a_prepared_device_solve_asks_for_nothing(cupy, tmp_path, solver,
+                                                  dtype, prec):
+    path = os.pathsep.join(os.path.abspath(p) for p in sys.path if p)
+    result = subprocess.run(
+        [sys.executable, "-c", DEVICE_SOLVE_PROGRAM, solver, dtype, prec],
+        capture_output=True, text=True, timeout=120, cwd=tmp_path,
+        env=dict(os.environ, PYTHONPATH=path))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1:] == ["done"]
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_a_prepared_device_engine_transforms_without_a_new_buffer(cupy,
+                                                                  dtype):
+    """On a device the transform has a scratch buffer on one process too"""
+    engine = muGrid.FFTEngine([8 * comm.size, 6, 4], comm,
+                              device=muGrid.Device.gpu())
+    complex_dtype = np.complex64 if dtype == np.float32 else np.complex128
+    real = engine.real_space_field("real", (3,), dtype)
+    fourier = engine.fourier_space_field("fourier", (3,), complex_dtype)
+    reference = np.random.default_rng(3).random(real.s.shape).astype(dtype)
+    real.s[...] = cupy.asarray(reference)
+    engine.prepare((3,), dtype)
+    memory.commit()
+    engine.fft(real, fourier)
+    engine.ifft(fourier, real)
+    np.testing.assert_allclose(
+        real.s.get() * engine.normalisation, reference,
+        atol=1e-5 if dtype == np.float32 else 1e-12)
+    assert memory.late_allocations() == []
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+@pytest.mark.parametrize("kind", ["stored", "evaluated", "green-jacobi"])
+def test_a_prepared_block_preconditioner_asks_for_nothing(request, device,
+                                                          kind):
+    """Those of a vector problem transform with the engine as well"""
+    from muGrid.Preconditioners import (
+        make_green_jacobi_preconditioner,
+        make_reference_stiffness_preconditioner)
+    if device == "gpu":
+        request.getfixturevalue("cupy")
+    nb_grid_pts = (8 * comm.size, 8)
+    engine = muGrid.FFTEngine(
+        nb_grid_pts, comm, nb_ghosts_left=(1, 1), nb_ghosts_right=(1, 1),
+        device=(muGrid.Device.gpu() if device == "gpu"
+                else muGrid.Device.cpu()))
+    if kind == "green-jacobi":
+        lam, mu = (engine.real_space_field(name) for name in ("lam", "mu"))
+        lam.s[...], mu.s[...] = 1.3, 0.7
+        start = engine.subdomain_locations[0]
+        hard = (np.arange(lam.s.shape[-2]) + start) % 8 < 4
+        for field in (lam, mu):
+            field.s[..., np.flatnonzero(hard), :] *= 10.0
+            engine.communicate_ghosts(field)
+        prec = make_green_jacobi_preconditioner(
+            engine, muGrid.IsotropicStiffnessOperator2D([1.0, 1.0]), lam, mu,
+            2, reference_lambda=1.3, reference_mu=0.7)
+    else:
+        prec = make_reference_stiffness_preconditioner(
+            engine, nb_components=2, element=muGrid.FEMElement.q1,
+            grid_spacing=(1.0, 1.0), lambda_ref=1.3, mu_ref=0.7,
+            evaluate_symbol=kind == "evaluated")
+    r, z = (engine.real_space_field(name, (2,)) for name in "rz")
+    r.s[...] = 1.0
+    r.s[..., ::2] = -1.0
+    prec.prepare(r)
+    memory.commit()
+    prec.apply(r, z)
+    assert float(abs(z.s).max()) > 0
     assert memory.late_allocations() == []

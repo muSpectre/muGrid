@@ -661,6 +661,9 @@ class BlockFourierPreconditioner(Preconditioner):
             return self._off[(i, j)]
         return self._xp.conj(self._off[(j, i)])
 
+    def prepare(self, like):
+        self._engine.prepare(tuple(like.components_shape), like.dtype)
+
     def apply(self, r, z):
         """
         Compute ``z = F⁻¹ [ K⁻¹(q) · F r ]``.
@@ -858,6 +861,9 @@ class GreenJacobiPreconditioner(Preconditioner):
                 "update_diagonal() (or refresh()).",
                 RuntimeWarning, stacklevel=3,
             )
+
+    def prepare(self, like):
+        self._green.prepare(like)
 
     def apply(self, r, z):
         r"""Compute ``z = J^{1/2} G ( J^{1/2} r )``.
@@ -1068,6 +1074,9 @@ class AnalyticReferencePreconditioner(Preconditioner):
 
     def _timed(self, label):
         return self._timer(label) if self._timer is not None else nullcontext()
+
+    def prepare(self, like):
+        self._engine.prepare(tuple(like.components_shape), like.dtype)
 
     def apply(self, r, z):
         engine = self._engine

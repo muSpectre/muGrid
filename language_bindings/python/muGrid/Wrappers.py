@@ -1291,8 +1291,9 @@ class FFTEngine:
         largest field it has transformed. This sizes them during the set-up,
         so that transforms of such fields ask for no buffer once
         ``muGrid.memory.commit()`` was called. It transforms a pair of
-        temporary fields once and frees them. On one process, where a
-        transform needs no work areas, it does nothing.
+        temporary fields once and frees them. On one process it does nothing
+        on the host, where a transform needs no work areas; on a device the
+        transform has a scratch buffer there too.
 
         Parameters
         ----------
@@ -1303,7 +1304,8 @@ class FFTEngine:
         sub_pt : str, optional
             Their sub-point type. Default: "pixel".
         """
-        if self.communicator.size == 1:
+        if self.communicator.size == 1 and not (
+                self.real_space_collection.is_on_device):
             return
         real_dtype = np.dtype(dtype)
         complex_dtype = (np.complex64 if real_dtype == np.float32

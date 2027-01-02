@@ -699,9 +699,15 @@ set-up by a `prepare`:
 
 | Call | Makes |
 |------|-------|
-| `muGrid.Solvers.prepare(solver, fc, b, prec=None, depth=0)` | The work fields of `conjugate_gradients`, `conjugate_gradients_energy` or `conjugate_gradients_pipelined` for a right-hand side like `b`, and what `prec` needs (its `prepare`). `depth=1` is for a solve inside the `hessp`, `prec` or `callback` of another. |
-| `preconditioner.prepare(like)` | What a preconditioner needs for residuals like `like`: the inverse diagonal of `JacobiPreconditioner`, the Fourier work field of `FourierPreconditioner` and the work areas of its engine. Others have all they need when they are constructed. |
-| `engine.prepare(components=(), dtype=np.float64)` | The work areas of a distributed FFT for fields of that shape (none on one process). |
+| `muGrid.Solvers.prepare(solver, fc, b, prec=None, depth=0)` | The work fields of `conjugate_gradients`, `conjugate_gradients_energy` or `conjugate_gradients_pipelined` for a right-hand side like `b`, on a device the scratch of their reductions, and what `prec` needs (its `prepare`). `depth=1` is for a solve inside the `hessp`, `prec` or `callback` of another. |
+| `preconditioner.prepare(like)` | What a preconditioner needs for residuals like `like`: the inverse diagonal of `JacobiPreconditioner`, the Fourier work field of `FourierPreconditioner`, and the work areas of the engine for all preconditioners that transform. Others have all they need when they are constructed. |
+| `engine.prepare(components=(), dtype=np.float64)` | The work areas of an FFT for fields of that shape (on the host, one process needs none). |
+
+The staging buffers of the ghost exchange are not among them. They are needed
+on several processes with fields on a device, if MPI cannot access device
+memory, and the exchange belongs to the operator that is passed to the solver.
+Exchange the ghosts of a field like `b` once (or apply the operator once)
+before `commit()`; otherwise the first solve is refused the `halo-buffer`.
 
 A first solve or transform does the same, and is how the optimizers
 (`l_bfgs_subspace`, `tr_newton_bounded`) are prepared: run them once before

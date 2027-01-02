@@ -149,9 +149,18 @@ def prepare(solver, fc, b, prec=None, depth=0):
     dtype = getattr(b, "dtype", np.float64)
     work = _WorkFields(fc, names[solver])
     work._depth = depth
-    for role, with_prec_only in _WORK_ROLES[names[solver]]:
-        if prec is not None or not with_prec_only:
-            work.field(role, b, dtype)
+    fields = [work.field(role, b, dtype)
+              for role, with_prec_only in _WORK_ROLES[names[solver]]
+              if prec is not None or not with_prec_only]
+    # On a device, a reduction works in an area that its first call makes:
+    # run those of the solver once (the values do not matter)
+    x, y = fields[:2]
+    linalg.norm_sq(x)
+    linalg.vecdot(x, y)
+    if solver is conjugate_gradients:
+        linalg.axpy_norm_sq(0.0, x, y)
+    elif solver is conjugate_gradients_pipelined:
+        linalg.pipelined_cg_dots(*fields[:3])
     if prec is not None and hasattr(prec, "prepare"):
         prec.prepare(b)
 
