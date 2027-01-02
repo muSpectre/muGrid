@@ -394,42 +394,6 @@ namespace muGrid {
                     throw RuntimeError(err.str());
                 }
             };
-            // The kernels address pixels with the last axis fastest and
-            // no gaps. A collection can be laid out otherwise (with pixel
-            // strides of its own), and its fields would be read at the
-            // wrong pixels.
-            auto check_pixel_order = [&op](const Field & field) {
-                const auto * fc{dynamic_cast<const GlobalFieldCollection *>(
-                    &field.get_collection())};
-                if (fc == nullptr) {
-                    return;  // refused with its own message by the caller
-                }
-                const auto & strides{
-                    fc->get_pixels_with_ghosts().get_strides()};
-                const auto & nb_pts{
-                    fc->get_nb_subdomain_grid_pts_with_ghosts()};
-                Index_t expected{1};
-                for (Dim_t i = Dim - 1; i >= 0; --i) {
-                    if (strides[i] != expected) {
-                        std::stringstream err{};
-                        err << op << " requires the pixels of field '"
-                            << field.get_name()
-                            << "' stored with the last axis fastest, but "
-                            << "axis " << i << " has pixel stride "
-                            << strides[i] << " where " << expected
-                            << " was expected";
-                        throw RuntimeError(err.str());
-                    }
-                    expected *= nb_pts[i];
-                }
-            };
-            for (const Field * field : nodal_fields) {
-                check_pixel_order(*field);
-            }
-            for (const Field * field : pixel_fields) {
-                check_pixel_order(*field);
-            }
-
             for (const Field * field : nodal_fields) {
                 check(*field, Dim, "nodal");
             }

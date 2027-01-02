@@ -326,8 +326,6 @@ namespace muGrid {
             const std::array<const char *, 2> names{"coarse", "fine"};
             for (std::size_t side{0}; side < 2; ++side) {
                 const auto & fc = *fcs[side];
-                const auto & pixel_strides{
-                    fc.get_pixels_with_ghosts().get_strides()};
                 const auto & with_ghosts{
                     fc.get_nb_subdomain_grid_pts_with_ghosts()};
                 const auto & ghosts_left{fc.get_nb_ghosts_left()};
@@ -350,16 +348,6 @@ namespace muGrid {
                 // alike, so nothing else changes with the frame.
                 for (Dim_t dir{Dim - 1}; dir >= 0; --dir) {
                     const Dim_t kernel_dir{Dim - 1 - dir};
-                    if (pixel_strides[dir] != expected_pixel_stride) {
-                        std::stringstream err{};
-                        err << op << ": the " << names[side]
-                            << " collection must use dense row-major pixel "
-                               "storage, but has pixel stride "
-                            << pixel_strides[dir] << " on axis " << dir
-                            << " where " << expected_pixel_stride
-                            << " was expected";
-                        throw RuntimeError{err.str()};
-                    }
                     if (ghosts_left[dir] < 1 or ghosts_right[dir] < 1) {
                         std::stringstream err{};
                         err << op << ": the " << names[side]

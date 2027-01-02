@@ -278,9 +278,6 @@ namespace muGrid {
         Index_t nb_nodal_components,
         Index_t nb_quad_components,
         bool is_transpose) const {
-        // The traversal hard-codes dense row-major pixel addressing;
-        // reject collections laid out differently.
-        this->check_pixel_storage_order(collection, "GenericLinearOperator");
         (void)nb_nodal_components;
         (void)nb_quad_components;
 

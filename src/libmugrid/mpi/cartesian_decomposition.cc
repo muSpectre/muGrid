@@ -64,8 +64,8 @@ namespace muGrid {
         const DynGridIndex & nb_subdivisions,
         const DynGridIndex & nb_subdomain_grid_pts_without_ghosts,
         const DynGridIndex & subdomain_locations_without_ghosts,
-        const DynGridIndex & nb_ghosts_left, const DynGridIndex & nb_ghosts_right,
-        const DynGridIndex & subdomain_strides) {
+        const DynGridIndex & nb_ghosts_left,
+        const DynGridIndex & nb_ghosts_right) {
         // Argument checks
         this->check_dimension(nb_domain_grid_pts, "nb_domain_grid_pts");
         this->check_dimension(nb_subdivisions, "nb_subdivisions");
@@ -94,16 +94,9 @@ namespace muGrid {
         nb_subdomain_grid_pts += nb_ghosts_left + nb_ghosts_right;
 
         // Initialize field collection (we know the subdivision)
-        if (subdomain_strides.get_dim() == 0) {
-            this->collection.initialise(
-                nb_domain_grid_pts, nb_subdomain_grid_pts, subdomain_locations,
-                nb_ghosts_left, nb_ghosts_right);
-        } else {
-            this->check_dimension(subdomain_strides, "subdomain_strides");
-            this->collection.initialise(
-                nb_domain_grid_pts, nb_subdomain_grid_pts, subdomain_locations,
-                subdomain_strides, nb_ghosts_left, nb_ghosts_right);
-        }
+        this->collection.initialise(nb_domain_grid_pts, nb_subdomain_grid_pts,
+                                    subdomain_locations, nb_ghosts_left,
+                                    nb_ghosts_right);
 
         // Determine communication strategy
         this->recv_right_sequence.resize(this->get_spatial_dim());
@@ -224,26 +217,6 @@ namespace muGrid {
         }
     }
 
-    void CartesianDecomposition::check_ghost_layout(
-        const Field & field, const std::string & operation) const {
-        const auto & collection{field.get_collection()};
-        const auto strides{collection.get_pixels_strides()};
-        const auto & nb_pts{this->get_nb_subdomain_grid_pts_with_ghosts()};
-        Index_t expected{1};
-        for (Dim_t d{this->get_spatial_dim() - 1}; d >= 0; --d) {
-            if (nb_pts[d] > 1 && strides[d] < expected) {
-                throw RuntimeError(
-                    operation + ": the ghost exchange needs row-major pixel "
-                    "storage (last axis fastest), but field '" +
-                    field.get_name() + "' has pixel stride " +
-                    std::to_string(strides[d]) + " on axis " +
-                    std::to_string(d) + " where at least " +
-                    std::to_string(expected) + " was expected");
-            }
-            expected = std::max(expected, strides[d]) * nb_pts[d];
-        }
-    }
-
     /* ---------------------------------------------------------------------- */
     void CartesianDecomposition::communicate_ghosts(const Field & field) const {
         if (this->pending_ghosts) {
@@ -257,7 +230,6 @@ namespace muGrid {
     void CartesianDecomposition::communicate_ghosts_upto(
         const Field & field, Dim_t nb_directions) const {
         this->check_field_is_of_this_collection(field, "communicate_ghosts");
-        this->check_ghost_layout(field, "communicate_ghosts");
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
         // The exchange launches pack/accumulate kernels and copies on the
         // current device, which must be the field's (see DeviceGuard).
@@ -297,12 +269,8 @@ namespace muGrid {
         // Get type descriptor for communication
         TypeDescriptor type_desc{field.get_type_descriptor()};
 
-        // The code below assumes row-major pixels, possibly padded: the
-        // last axis fastest, each slower axis stepping over at least a whole
-        // row of the next one. check_ghost_layout refuses anything else
-        // (e.g. a collection with column-major pixel storage) instead of
-        // exchanging the wrong slices. The dof layout is taken from the SubPt
-        // strides.
+        // The code below relies on the pixel order of global collections, the
+        // last axis fastest. The dof layout is taken from the SubPt strides.
 
         // For each direction...
         // The axes are exchanged from the last (fastest) to the first
@@ -651,7 +619,6 @@ namespace muGrid {
 
     void CartesianDecomposition::reduce_ghosts(const Field & field) const {
         this->check_field_is_of_this_collection(field, "reduce_ghosts");
-        this->check_ghost_layout(field, "reduce_ghosts");
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
         // The exchange launches pack/accumulate kernels and copies on the
         // current device, which must be the field's (see DeviceGuard).

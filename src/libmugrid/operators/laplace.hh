@@ -508,14 +508,13 @@ namespace muGrid {
          *        addresses one scalar per pixel with dense row-major
          *        pixel strides, so both fields must be scalar (a
          *        multi-component field would silently mix components with
-         *        spatial neighbours) and the pixel layout must match.
+         *        spatial neighbours).
          */
         const GlobalFieldCollection &
         validate_fields(const Field & input_field,
                         const Field & output_field) const {
             const auto & collection =
                 this->check_fields(input_field, output_field, operator_name());
-            this->check_pixel_storage_order(collection, operator_name());
             for (const Field * field : {&input_field, &output_field}) {
                 const Index_t nb_dof_per_pixel{field->get_nb_components() *
                                                field->get_nb_sub_pts()};
