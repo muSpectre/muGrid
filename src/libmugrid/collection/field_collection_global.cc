@@ -66,28 +66,10 @@ namespace muGrid {
     }
 
     /* ---------------------------------------------------------------------- */
-    GlobalFieldCollection::GlobalFieldCollection(
-        const DynGridIndex &nb_domain_grid_pts,
-        const DynGridIndex &nb_subdomain_grid_pts_with_ghosts,
-        const DynGridIndex &subdomain_locations_with_ghosts,
-        const DynGridIndex &pixels_strides, const SubPtMap_t &nb_sub_pts,
-        const DynGridIndex &nb_ghosts_left,
-        const DynGridIndex &nb_ghosts_right, Device device)
-        : Parent{
-              ValidityDomain::Global, nb_domain_grid_pts.get_dim(),
-              nb_sub_pts, device
-          } {
-        this->initialise(nb_domain_grid_pts, nb_subdomain_grid_pts_with_ghosts,
-                         subdomain_locations_with_ghosts, pixels_strides,
-                         nb_ghosts_left, nb_ghosts_right);
-    }
-
-    /* ---------------------------------------------------------------------- */
     void GlobalFieldCollection::initialise(
         const DynGridIndex &nb_domain_grid_pts,
         const DynGridIndex &nb_subdomain_grid_pts_with_ghosts,
         const DynGridIndex &subdomain_locations_with_ghosts,
-        const DynGridIndex &pixels_strides,
         const DynGridIndex &nb_ghosts_left,
         const DynGridIndex &nb_ghosts_right) {
         if (this->initialised) {
@@ -165,6 +147,10 @@ namespace muGrid {
 
         this->nb_domain_grid_pts = nb_domain_grid_pts;
 
+        // Pixels are stored with the last axis fastest and without gaps
+        const auto pixels_strides{
+            CcoordOps::get_row_major_strides(_nb_subdomain_grid_pts)};
+
         // Set ghost buffer sizes
         this->nb_ghosts_left = _nb_ghosts_left;
         this->nb_ghosts_right = _nb_ghosts_right;
@@ -183,8 +169,7 @@ namespace muGrid {
             pixels_strides);
 
         this->nb_pixels = CcoordOps::get_size(_nb_subdomain_grid_pts);
-        this->nb_buffer_pixels =
-            CcoordOps::get_buffer_size(_nb_subdomain_grid_pts, pixels_strides);
+        this->nb_buffer_pixels = this->nb_pixels;
         this->allocate_fields();
         this->pixel_indices.resize(this->nb_pixels);
         for (int i{0}; i < this->nb_pixels; ++i) {
@@ -193,34 +178,6 @@ namespace muGrid {
         // needs to be here, or initialise_maps will fail (by design)
         this->initialised = true;
         this->initialise_maps();
-    }
-
-    /* ---------------------------------------------------------------------- */
-    void
-    GlobalFieldCollection::initialise(const DynGridIndex &nb_domain_grid_pts,
-                                      const DynGridIndex &nb_subdomain_grid_pts_with_ghosts,
-                                      const DynGridIndex &subdomain_locations_with_ghosts,
-                                      const DynGridIndex &nb_ghosts_left,
-                                      const DynGridIndex &nb_ghosts_right) {
-        // The domain and / or ghosts may be empty
-        auto _nb_ghosts_left{nb_ghosts_left.get_dim() == 0
-                                   ? DynGridIndex(nb_domain_grid_pts.get_dim())
-                                   : nb_ghosts_left};
-        auto _nb_ghosts_right{nb_ghosts_right.get_dim() == 0
-                                    ? DynGridIndex(nb_domain_grid_pts.get_dim())
-                                    : nb_ghosts_right};
-        auto _nb_subdomain_grid_pts{
-            nb_subdomain_grid_pts_with_ghosts.get_dim() == 0
-                ? nb_domain_grid_pts + _nb_ghosts_left + _nb_ghosts_right
-                : nb_subdomain_grid_pts_with_ghosts
-        };
-        // Pixels are stored with the last axis fastest
-        auto pixel_strides{
-            CcoordOps::get_row_major_strides(_nb_subdomain_grid_pts)};
-        // Calls the other initialise with pixel strides
-        this->initialise(nb_domain_grid_pts, _nb_subdomain_grid_pts,
-                         subdomain_locations_with_ghosts, pixel_strides,
-                         nb_ghosts_left, nb_ghosts_right);
     }
 
     /* ---------------------------------------------------------------------- */
@@ -256,14 +213,13 @@ namespace muGrid {
             this->nb_sub_pts,
             device
         };
-        // Forward the ghost specification and pixel strides so the clone has
-        // an identical layout (interior region, ghost counts and memory order).
+        // Forward the ghost specification so the clone has an identical
+        // layout (interior region and ghost counts)
         ret_val.initialise(
             this->nb_domain_grid_pts,
             this->pixels_with_ghosts.get_nb_subdomain_grid_pts(),
             this->pixels_with_ghosts.get_subdomain_locations(),
-            this->pixels_with_ghosts.get_strides(), this->nb_ghosts_left,
-            this->nb_ghosts_right);
+            this->nb_ghosts_left, this->nb_ghosts_right);
         return ret_val;
     }
 

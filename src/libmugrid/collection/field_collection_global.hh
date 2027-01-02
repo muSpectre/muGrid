@@ -91,25 +91,6 @@ namespace muGrid {
             const DynGridIndex & nb_ghosts_right = {},
             Device device = Device::cpu());
 
-        /**
-         * Constructor with initialisation
-         * @param nb_subdomain_grid_pts_with_ghosts number of grid points on the
-         * current MPI process (subdomain)
-         * @param subdomain_locations_with_ghosts location of the current
-         * subdomain within the global grid
-         * @param pixels_strides strides specifying memory layout of the pixels
-         * @param device where to allocate field memory
-         */
-        GlobalFieldCollection(
-            const DynGridIndex & nb_domain_grid_pts,
-            const DynGridIndex & nb_subdomain_grid_pts_with_ghosts,
-            const DynGridIndex & subdomain_locations_with_ghosts,
-            const DynGridIndex & pixels_strides,
-            const SubPtMap_t & nb_sub_pts = {},
-            const DynGridIndex & nb_ghosts_left = {},
-            const DynGridIndex & nb_ghosts_right = {},
-            Device device = Device::cpu());
-
         //! Copy constructor
         GlobalFieldCollection(const GlobalFieldCollection & other) = delete;
 
@@ -156,39 +137,8 @@ namespace muGrid {
         /**
          * freeze the problem size and allocate memory for all fields of the
          * collection. Fields added later on will have their memory allocated
-         * upon construction.
-         */
-        void initialise(const DynGridIndex & nb_domain_grid_pts,
-                        const DynGridIndex & nb_subdomain_grid_pts_with_ghosts,
-                        const DynGridIndex & subdomain_locations_with_ghosts,
-                        const DynGridIndex & pixels_strides,
-                        const DynGridIndex & nb_ghosts_left,
-                        const DynGridIndex & nb_ghosts_right);
-
-        /**
-         * freeze the problem size and allocate memory for all fields of the
-         * collection. Fields added later on will have their memory allocated
-         * upon construction.
-         */
-        template <size_t Dim>
-        void initialise(const GridIndex<Dim> & nb_domain_grid_pts,
-                        const GridIndex<Dim> & nb_subdomain_grid_pts,
-                        const GridIndex<Dim> & subdomain_locations,
-                        const GridIndex<Dim> & pixels_strides,
-                        const GridIndex<Dim> & nb_ghosts_left,
-                        const GridIndex<Dim> & nb_ghosts_right) {
-            this->initialise(
-                DynGridIndex{nb_domain_grid_pts},
-                DynGridIndex{nb_subdomain_grid_pts},
-                DynGridIndex{subdomain_locations}, DynGridIndex{pixels_strides},
-                DynGridIndex{nb_ghosts_left}, DynGridIndex{nb_ghosts_right});
-        }
-
-        /**
-         * freeze the problem size and allocate memory for all fields of the
-         * collection. Fields added later on will have their memory allocated
-         * upon construction. The pixels are stored with the first axis
-         * fastest; pass strides for another pixel order.
+         * upon construction. The pixels are stored with the last axis
+         * fastest.
          */
         void
         initialise(const DynGridIndex & nb_domain_grid_pts,

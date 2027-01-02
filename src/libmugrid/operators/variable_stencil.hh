@@ -315,8 +315,6 @@ namespace muGrid {
                 throw RuntimeError{err.str()};
             }
 
-            const auto & pixel_strides{
-                fc->get_pixels_with_ghosts().get_strides()};
             const auto & with_ghosts{
                 fc->get_nb_subdomain_grid_pts_with_ghosts()};
             const auto & ghosts_left{fc->get_nb_ghosts_left()};
@@ -338,13 +336,6 @@ namespace muGrid {
             // contiguous one
             std::array<Index_t, Dim> stride{};
             for (Dim_t a{Dim - 1}; a >= 0; --a) {
-                if (pixel_strides[a] != expected) {
-                    std::stringstream err{};
-                    err << op << ": the collection must use dense "
-                        << "row-major pixel storage, but has pixel stride "
-                        << pixel_strides[a] << " on axis " << a;
-                    throw RuntimeError{err.str()};
-                }
                 if (ghosts_left[a] < 1 || ghosts_right[a] < 1) {
                     std::stringstream err{};
                     err << op << ": the collection needs at least one ghost "

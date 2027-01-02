@@ -1109,27 +1109,6 @@ def test_several_components_on_host():
     np.testing.assert_allclose(quad.s, expected, rtol=1e-14, atol=1e-14)
 
 
-def test_rejects_column_major_pixel_storage():
-    """The stencil traversal hard-codes row-major (last index fastest)
-    pixel addressing; a collection with column-major pixel strides must be
-    rejected instead of silently producing wrong results."""
-    stencil = np.array([[[1.0, 0.0], [0.0, 1.0]]])
-    conv_op = muGrid.GenericLinearOperator([0, 0], stencil)
-    fc = muGrid.GlobalFieldCollection(
-        [5, 4],
-        [6, 5],
-        [0, 0],
-        [1, 6],  # pixels: first index fastest
-        {"quad": 1},
-        [0, 0],
-        [1, 1],
-    )
-    nodal = fc.real_field("nodal", (2,))
-    quad = fc.real_field("quad", (2,), "quad")
-    with pytest.raises(RuntimeError):
-        conv_op.apply(nodal, quad)
-
-
 @unittest.skipUnless(GPU_AVAILABLE, "GPU backend not available")
 class ConvolutionOperatorDeviceCheck(unittest.TestCase):
     """Test suite for ConvolutionOperator on device (GPU) memory.

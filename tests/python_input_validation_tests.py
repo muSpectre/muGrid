@@ -52,28 +52,6 @@ def test_pipelined_cg_dots_float32_rejects_mismatched_operands():
         linalg.pipelined_cg_dots(r, u, w)
 
 
-# --- L3: flat-buffer kernels refuse padded pixel storage ---
-
-
-def _padded_collection():
-    """A 4 x 4 grid whose second axis has stride 8: half of the buffer is
-    padding between the pixel columns."""
-    return _muGrid.GlobalFieldCollection(
-        [4, 4], [4, 4], [0, 0], [1, 8], {})
-
-
-def test_flat_buffer_kernels_refuse_padded_storage():
-    fc = _padded_collection()
-    a = fc.register_real_field("a", 3)
-    b = fc.register_real_field("b", 3)
-    out = fc.register_real_field("out", 3)
-    alpha = fc.register_real_field("alpha", 1)
-    with pytest.raises(RuntimeError, match="contiguous"):
-        linalg.cross(a, b, out)
-    with pytest.raises(RuntimeError, match="contiguous"):
-        linalg.scal(alpha, a)
-
-
 # --- O2: transpose weights must have one entry per quadrature point ---
 
 

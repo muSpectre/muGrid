@@ -176,25 +176,6 @@ class FieldCheck(unittest.TestCase):
         self.assertEqual(a.strides, tuple(strides))
         self.assertTrue(a.flags.c_contiguous)
 
-    def test_first_axis_fastest_pixels(self):
-        """With the pixels counted with their first index fastest (given as
-        strides) each block of pixels is Fortran-ordered"""
-        dims = (3, 4)
-        pixel_strides = np.append([1], np.cumprod(self.nb_grid_pts))[:-1]
-        fc = muGrid.GlobalFieldCollection(
-            self.nb_grid_pts,
-            self.nb_grid_pts,
-            [0] * len(self.nb_grid_pts),
-            [int(n) for n in pixel_strides],
-            {},
-        )
-        f_cpp = fc.register_real_field("test-field", dims)
-        a = np.from_dlpack(f_cpp)
-        self.assertFalse(a.flags.c_contiguous)
-        for component in np.ndindex(*dims):
-            self.assertTrue(a[component][0].flags.f_contiguous)
-        self.assertEqual(a.shape, dims + (1,) + tuple(self.nb_grid_pts))
-
     def test_local_field_collection(self):
         lfc_name = "ArbitraryLocalFieldCollectionName"
         lfc_field_name = "MyLocalField"
