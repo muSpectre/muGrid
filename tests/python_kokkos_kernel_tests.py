@@ -98,8 +98,12 @@ def make_field(fc, name, dtype, components=(), sub_pt="pixel"):
 
 def fill(field, seed):
     """A value of its own in every entry of the buffer, ghosts included"""
-    values = np.random.default_rng(seed).standard_normal(
-        field.sg.shape).astype(field.sg.dtype)
+    assign(field, np.random.default_rng(seed).standard_normal(
+        field.sg.shape).astype(field.sg.dtype))
+
+
+def assign(field, values):
+    """Write a host array to the whole buffer, ghosts included"""
     if hasattr(field.sg, "get"):
         import cupy
         values = cupy.asarray(values)
@@ -177,6 +181,35 @@ def test_grid_transfer(dim, nb_components, device, dtype, both):
 
     assert_same(*both(prolong), dtype)
     assert_same(*both(restrict), dtype)
+
+
+@pytest.mark.parametrize("dim, axis", [(2, 0), (2, 1), (3, 0), (3, 1), (3, 2)])
+def test_restriction_weights_each_entry(dim, axis, device, dtype, both):
+    """The sum over a row can overflow where its weighted sum does not"""
+    coarse = collection(GRIDS[dim], device)
+    fine = collection([2 * n for n in GRIDS[dim]], device)
+    xf = make_field(fine, "xf", dtype)
+    yc = make_field(coarse, "yc", dtype)
+    large = dtype(0.6) * np.finfo(dtype).max
+    values = np.zeros(xf.sg.shape, dtype)
+    # a row along the axis, next to fine node (2, 2[, 2]), which is coarse
+    # node (1, 1[, 1]); the ghosts are one wide
+    row = [3] * dim
+    row[axis] = slice(2, 5)
+    row[axis - 1] = 4
+    values[(..., *row)] = large
+    assign(xf, values)
+    transfer = muGrid.GridTransfer(dim)
+
+    def restrict():
+        assign(yc, np.zeros(yc.sg.shape, dtype))
+        transfer.restrict(xf, yc)
+        return content(yc)
+
+    native, through_kokkos = both(restrict)
+    assert np.isfinite(native).all()
+    assert native.max() == large
+    np.testing.assert_array_equal(through_kokkos, native)
 
 
 @pytest.mark.parametrize("dim", [2, 3])

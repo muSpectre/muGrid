@@ -384,9 +384,13 @@ namespace muGrid {
                                         wz};
                                     const Index_t row{fi + oy * fsy +
                                                       oz * fsz};
-                                    acc += wyz * (half * f[row - fsx] +
-                                                  f[row] +
-                                                  half * f[row + fsx]);
+                                    // Each entry by its own weight: the
+                                    // sum of a row can overflow where the
+                                    // result does not
+                                    const T side{half * wyz};
+                                    acc += side * f[row - fsx] +
+                                           wyz * f[row] +
+                                           side * f[row + fsx];
                                 }
                             }
                             c[cx * csx] = acc;
