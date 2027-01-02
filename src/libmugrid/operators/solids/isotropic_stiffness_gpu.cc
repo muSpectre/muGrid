@@ -1692,6 +1692,10 @@ void IsotropicStiffnessOperator<2>::apply_macro_rhs_impl(
     const TypedFieldBase<T, DefaultDeviceSpace> & mu,
     const std::array<Real, 4> & E_macro,
     TypedFieldBase<T, DefaultDeviceSpace> & force) const {
+    if (kokkos::kernels_enabled()) {
+        this->macro_rhs_kokkos(lambda, mu, E_macro, force);
+        return;
+    }
         DeviceGuard device_guard{lambda.get_device_id()};
 
     internal::check_stiffness_field_shapes<2>(
@@ -1736,6 +1740,10 @@ void IsotropicStiffnessOperator<3>::apply_macro_rhs_impl(
     const TypedFieldBase<T, DefaultDeviceSpace> & mu,
     const std::array<Real, 9> & E_macro,
     TypedFieldBase<T, DefaultDeviceSpace> & force) const {
+    if (kokkos::kernels_enabled()) {
+        this->macro_rhs_kokkos(lambda, mu, E_macro, force);
+        return;
+    }
         DeviceGuard device_guard{lambda.get_device_id()};
 
     internal::check_stiffness_field_shapes<3>(
@@ -1784,6 +1792,10 @@ void IsotropicStiffnessOperator<2>::assemble_diagonal_impl(
     const TypedFieldBase<T, DefaultDeviceSpace> & lambda,
     const TypedFieldBase<T, DefaultDeviceSpace> & mu,
     TypedFieldBase<T, DefaultDeviceSpace> & diagonal) const {
+    if (kokkos::kernels_enabled()) {
+        this->diagonal_kokkos(lambda, mu, diagonal);
+        return;
+    }
         DeviceGuard device_guard{lambda.get_device_id()};
 
     // diag(K) = Σ_e (2μ_e diag(G) + λ_e diag(V)): the macro-RHS gather with the
@@ -1832,6 +1844,10 @@ void IsotropicStiffnessOperator<3>::assemble_diagonal_impl(
     const TypedFieldBase<T, DefaultDeviceSpace> & lambda,
     const TypedFieldBase<T, DefaultDeviceSpace> & mu,
     TypedFieldBase<T, DefaultDeviceSpace> & diagonal) const {
+    if (kokkos::kernels_enabled()) {
+        this->diagonal_kokkos(lambda, mu, diagonal);
+        return;
+    }
         DeviceGuard device_guard{lambda.get_device_id()};
 
     internal::check_stiffness_field_shapes<3>(
@@ -1886,6 +1902,11 @@ void IsotropicStiffnessOperator<2>::compute_sensitivity_impl(
     const std::array<Real, 4> & costate_macro,
     TypedFieldBase<T, DefaultDeviceSpace> & g_shear,
     TypedFieldBase<T, DefaultDeviceSpace> & g_vol) const {
+    if (kokkos::kernels_enabled()) {
+        this->sensitivity_kokkos(forward_disp, forward_macro, costate_disp,
+                                 costate_macro, g_shear, g_vol);
+        return;
+    }
         DeviceGuard device_guard{forward_disp.get_device_id()};
 
     internal::check_stiffness_field_shapes<2>(
@@ -1940,6 +1961,11 @@ void IsotropicStiffnessOperator<3>::compute_sensitivity_impl(
     const std::array<Real, 9> & costate_macro,
     TypedFieldBase<T, DefaultDeviceSpace> & g_shear,
     TypedFieldBase<T, DefaultDeviceSpace> & g_vol) const {
+    if (kokkos::kernels_enabled()) {
+        this->sensitivity_kokkos(forward_disp, forward_macro, costate_disp,
+                                 costate_macro, g_shear, g_vol);
+        return;
+    }
         DeviceGuard device_guard{forward_disp.get_device_id()};
 
     internal::check_stiffness_field_shapes<3>(
@@ -1997,6 +2023,10 @@ std::array<Real, 4> IsotropicStiffnessOperator<2>::average_stress_impl(
     const TypedFieldBase<T, DefaultDeviceSpace> & lambda,
     const TypedFieldBase<T, DefaultDeviceSpace> & mu,
     const std::array<Real, 4> & E_macro) const {
+    if (kokkos::kernels_enabled()) {
+        return this->average_stress_kokkos(displacement, lambda, mu,
+                                           E_macro);
+    }
         DeviceGuard device_guard{displacement.get_device_id()};
 
     internal::check_stiffness_field_shapes<2>(
@@ -2045,6 +2075,10 @@ std::array<Real, 9> IsotropicStiffnessOperator<3>::average_stress_impl(
     const TypedFieldBase<T, DefaultDeviceSpace> & lambda,
     const TypedFieldBase<T, DefaultDeviceSpace> & mu,
     const std::array<Real, 9> & E_macro) const {
+    if (kokkos::kernels_enabled()) {
+        return this->average_stress_kokkos(displacement, lambda, mu,
+                                           E_macro);
+    }
         DeviceGuard device_guard{displacement.get_device_id()};
 
     internal::check_stiffness_field_shapes<3>(

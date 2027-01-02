@@ -1031,6 +1031,192 @@ namespace muGrid {
             return tbl;
         }
 
+        //! Where the kernels of kokkos/kokkos_operators.hh find the data of
+        //! a collection: its strides in their frame (see kernel_frame)
+        struct KokkosFrame {
+            std::array<Index_t, Dim> nb;      //!< pixels, with ghosts
+            std::array<Index_t, Dim> stride;
+            Index_t span;                     //!< pixels of the buffer
+            explicit KokkosFrame(const GlobalFieldCollection & collection)
+                : nb{}, stride{}, span{1} {
+                const auto with_ghosts{internal::kernel_frame(
+                    collection.get_nb_subdomain_grid_pts_with_ghosts())};
+                for (Dim_t a{0}; a < Dim; ++a) {
+                    this->nb[a] = with_ghosts[a];
+                    this->stride[a] = this->span;
+                    this->span *= with_ghosts[a];
+                }
+            }
+            //! Offset of the pixel one after the first along all axes
+            Index_t stencil_offset() const {
+                Index_t offset{0};
+                for (const auto & step : this->stride) {
+                    offset += step;
+                }
+                return offset;
+            }
+            //! Offset of the first owned pixel
+            Index_t
+            owned_offset(const GlobalFieldCollection & collection) const {
+                const auto left{internal::kernel_frame(
+                    collection.get_nb_ghosts_left())};
+                Index_t offset{0};
+                for (Dim_t a{0}; a < Dim; ++a) {
+                    offset += left[a] * this->stride[a];
+                }
+                return offset;
+            }
+        };
+
+        //! Owned pixels of a collection, in the frame of the kernels
+        static std::array<Index_t, Dim>
+        nb_owned(const GlobalFieldCollection & collection) {
+            const auto with_ghosts{
+                collection.get_nb_subdomain_grid_pts_with_ghosts()};
+            const auto left{collection.get_nb_ghosts_left()};
+            const auto right{collection.get_nb_ghosts_right()};
+            std::array<Index_t, Dim> nb{};
+            for (Dim_t a{0}; a < Dim; ++a) {
+                nb[a] = with_ghosts[a] - left[a] - right[a];
+            }
+            return internal::kernel_frame(nb);
+        }
+
+        //! The buffer of a field on the host or a device
+        template <class Field_t>
+        static auto * kokkos_pointer(Field_t & field) {
+            if constexpr (requires { field.data(); }) {
+                return field.data();
+            } else {
+                return field.view().data();
+            }
+        }
+
+        //! Device of a field, -1 for the host
+        template <typename T, typename MemorySpace>
+        static int
+        kokkos_device(const TypedFieldBase<T, MemorySpace> & field) {
+            if constexpr (is_host_space_v<MemorySpace>) {
+                return -1;
+            } else {
+                return field.get_device_id();
+            }
+        }
+
+        /**
+         * out = sum_e 2 mu_e Gu + lambda_e Vu through Kokkos: the
+         * macroscopic right-hand side, and the diagonal with the diagonals
+         * of G and V
+         */
+        template <typename T, typename MemorySpace>
+        void gather_kokkos(const TypedFieldBase<T, MemorySpace> & lambda,
+                           const TypedFieldBase<T, MemorySpace> & mu,
+                           const ElementMatrix & Gu, const ElementMatrix & Vu,
+                           TypedFieldBase<T, MemorySpace> & out) const {
+            internal::check_stiffness_field_shapes<Dim>({&out},
+                                                        {&lambda, &mu});
+            const auto info{internal::validate_stiffness_fields<Dim>(
+                out.get_collection(), lambda.get_collection())};
+            const KokkosFrame nodes{*info.disp_fc}, pixels{*info.mat_fc};
+            kokkos::raw::stiffness_vectors(
+                kokkos_device(lambda), Dim,
+                kokkos_pointer(lambda) + pixels.stencil_offset(),
+                kokkos_pointer(mu) + pixels.stencil_offset(),
+                kokkos_pointer(out) + nodes.stencil_offset(),
+                info.nb_computable.data(), pixels.stride.data(),
+                nodes.stride.data(), nodes.span, Gu.data(), Vu.data());
+        }
+
+        //! apply_macro_rhs through Kokkos
+        template <typename T, typename MemorySpace>
+        void
+        macro_rhs_kokkos(const TypedFieldBase<T, MemorySpace> & lambda,
+                         const TypedFieldBase<T, MemorySpace> & mu,
+                         const std::array<Real, Dim * Dim> & E_macro,
+                         TypedFieldBase<T, MemorySpace> & force) const {
+            ElementMatrix Gu{}, Vu{};
+            this->macro_rhs_vectors(E_macro, Gu, Vu);
+            this->gather_kokkos(lambda, mu, Gu, Vu, force);
+        }
+
+        //! assemble_diagonal through Kokkos
+        template <typename T, typename MemorySpace>
+        void
+        diagonal_kokkos(const TypedFieldBase<T, MemorySpace> & lambda,
+                        const TypedFieldBase<T, MemorySpace> & mu,
+                        TypedFieldBase<T, MemorySpace> & diagonal) const {
+            ElementMatrix Gd{}, Vd{};
+            for (Index_t r{0}; r < NB_ELEMENT_DOFS; ++r) {
+                Gd[r] = G_matrix[r * NB_ELEMENT_DOFS + r];
+                Vd[r] = V_matrix[r * NB_ELEMENT_DOFS + r];
+            }
+            this->gather_kokkos(lambda, mu, Gd, Vd, diagonal);
+        }
+
+        //! compute_sensitivity through Kokkos
+        template <typename T, typename MemorySpace>
+        void sensitivity_kokkos(
+            const TypedFieldBase<T, MemorySpace> & forward_disp,
+            const std::array<Real, Dim * Dim> & forward_macro,
+            const TypedFieldBase<T, MemorySpace> & costate_disp,
+            const std::array<Real, Dim * Dim> & costate_macro,
+            TypedFieldBase<T, MemorySpace> & g_shear,
+            TypedFieldBase<T, MemorySpace> & g_vol) const {
+            internal::check_stiffness_field_shapes<Dim>(
+                {&forward_disp, &costate_disp}, {&g_shear, &g_vol});
+            const auto info{internal::validate_stiffness_fields<Dim>(
+                forward_disp.get_collection(), g_shear.get_collection())};
+            const KokkosFrame nodes{*info.disp_fc}, pixels{*info.mat_fc};
+            const auto nb_elements{nb_owned(*info.disp_fc)};
+            const Index_t from{nodes.owned_offset(*info.disp_fc)};
+            const Index_t to{pixels.owned_offset(*info.mat_fc)};
+            std::array<Real, NB_ELEMENT_DOFS> ustar_f{}, ustar_c{};
+            this->affine_element_dofs(forward_macro, ustar_f);
+            this->affine_element_dofs(costate_macro, ustar_c);
+            kokkos::raw::stiffness_sensitivity(
+                kokkos_device(forward_disp), Dim,
+                kokkos_pointer(forward_disp) + from,
+                kokkos_pointer(costate_disp) + from,
+                kokkos_pointer(g_shear) + to, kokkos_pointer(g_vol) + to,
+                nb_elements.data(), nodes.stride.data(), nodes.span,
+                pixels.stride.data(), G_matrix.data(), V_matrix.data(),
+                ustar_f.data(), ustar_c.data());
+        }
+
+        //! average_stress through Kokkos
+        template <typename T, typename MemorySpace>
+        std::array<Real, Dim * Dim> average_stress_kokkos(
+            const TypedFieldBase<T, MemorySpace> & displacement,
+            const TypedFieldBase<T, MemorySpace> & lambda,
+            const TypedFieldBase<T, MemorySpace> & mu,
+            const std::array<Real, Dim * Dim> & E_macro) const {
+            internal::check_stiffness_field_shapes<Dim>({&displacement},
+                                                        {&lambda, &mu});
+            const auto info{internal::validate_stiffness_fields<Dim>(
+                displacement.get_collection(), lambda.get_collection())};
+            const KokkosFrame nodes{*info.disp_fc}, pixels{*info.mat_fc};
+            // The owned pixels only: ghosts would be counted twice
+            const auto nb_elements{nb_owned(*info.disp_fc)};
+            const Index_t material{pixels.owned_offset(*info.mat_fc)};
+            std::array<Real, Dim * Dim> integral{};
+            kokkos::raw::stress_sum(
+                kokkos_device(displacement), Dim,
+                kokkos_pointer(displacement) +
+                    nodes.owned_offset(*info.disp_fc),
+                kokkos_pointer(lambda) + material,
+                kokkos_pointer(mu) + material, nb_elements.data(),
+                nodes.stride.data(), nodes.span, pixels.stride.data(),
+                Dbar_matrix.data(), E_macro.data(), integral.data());
+            Real volume{1};
+            for (const auto & h : grid_spacing) {
+                volume *= h;
+            }
+            for (auto & entry : integral) {
+                entry *= volume;
+            }
+            return integral;
+        }
+
         /**
          * apply and apply_uniform through the kernel of
          * kokkos/kokkos_operators.hh, on the host or a device: the fields

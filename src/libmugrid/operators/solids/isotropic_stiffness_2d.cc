@@ -348,6 +348,10 @@ namespace muGrid {
         const TypedFieldBase<T> & lambda, const TypedFieldBase<T> & mu,
         const std::array<Real, 4> & E_macro,
         TypedFieldBase<T> & force) const {
+        if (kokkos::kernels_enabled()) {
+            this->macro_rhs_kokkos(lambda, mu, E_macro, force);
+            return;
+        }
 
         // The force field plays the role of the node field for geometry; the
         // displacement is the constant affine pattern folded into Gu, Vu.
@@ -400,6 +404,10 @@ namespace muGrid {
     void IsotropicStiffnessOperator<2>::assemble_diagonal_impl(
         const TypedFieldBase<T> & lambda, const TypedFieldBase<T> & mu,
         TypedFieldBase<T> & diagonal) const {
+        if (kokkos::kernels_enabled()) {
+            this->diagonal_kokkos(lambda, mu, diagonal);
+            return;
+        }
 
         // diag(K) = Σ_e (2μ_e diag(G) + λ_e diag(V)); this is the macro-RHS
         // gather with the constant per-element vectors Gu, Vu replaced by the
@@ -462,6 +470,11 @@ namespace muGrid {
         const TypedFieldBase<T> & costate_disp,
         const std::array<Real, 4> & costate_macro,
         TypedFieldBase<T> & g_shear, TypedFieldBase<T> & g_vol) const {
+        if (kokkos::kernels_enabled()) {
+            this->sensitivity_kokkos(forward_disp, forward_macro, costate_disp,
+                                     costate_macro, g_shear, g_vol);
+            return;
+        }
 
         // g_shear = aₑᵀ G bₑ, g_vol = aₑᵀ V bₑ, with aₑ, bₑ the total (macro +
         // fluctuation) element DOF vectors of the forward and costate fields.
@@ -530,6 +543,10 @@ namespace muGrid {
         const TypedFieldBase<T> & displacement,
         const TypedFieldBase<T> & lambda, const TypedFieldBase<T> & mu,
         const std::array<Real, 4> & E_macro) const {
+        if (kokkos::kernels_enabled()) {
+            return this->average_stress_kokkos(displacement, lambda, mu,
+                                               E_macro);
+        }
 
         internal::check_stiffness_field_shapes<2>(
             {&displacement}, {&lambda, &mu});
