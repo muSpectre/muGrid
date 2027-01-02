@@ -169,6 +169,12 @@ namespace muGrid {
         T alpha, TypedFieldBase<T> & force, bool increment,
         Index_t plane_begin, Index_t plane_end) const {
 
+    if (kokkos::kernels_enabled()) {
+        this->apply_kokkos(displacement, &lambda, &mu, T(0), T(0), alpha,
+                           force, increment, plane_begin, plane_end);
+        return;
+    }
+
         // Validate field collections and ghosts; the dimension-generic checks
         // live in internal::validate_stiffness_fields (isotropic_stiffness.hh).
         internal::check_stiffness_field_shapes<2>(
@@ -266,6 +272,13 @@ namespace muGrid {
     void IsotropicStiffnessOperator<2>::apply_uniform_impl(
         const TypedFieldBase<T> & displacement, T lambda, T mu,
         T alpha, TypedFieldBase<T> & force, bool increment) const {
+
+    if (kokkos::kernels_enabled()) {
+        const TypedFieldBase<T, HostSpace> * no_field{nullptr};
+        this->apply_kokkos(displacement, no_field, no_field, lambda, mu,
+                           alpha, force, increment);
+        return;
+    }
     internal::check_stiffness_field_shapes<2>(
         {&displacement, &force}, {});
 

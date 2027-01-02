@@ -79,6 +79,7 @@
 #include "core/types.hh"
 #include "field/field_typed.hh"
 #include "operators/fem_element.hh"
+#include "kokkos/kokkos_operators.hh"
 #include "operators/solids/isotropic_stiffness.hh"
 
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
@@ -374,6 +375,20 @@ namespace muGrid {
             T * g = grads.data() + ms.offset;
             const T vol{static_cast<T>(this->cell_volume)};
             const bool q1{this->element == FEMElementKind::Q1};
+            if (kokkos::kernels_enabled()) {
+                const bool three_d{Dim == 3};
+                auto call = [&](auto tag) {
+                    kokkos::raw::nodal_moments<
+                        T, typename decltype(tag)::type>(
+                        -1, r, m, g, n[0], n[1], three_d ? n[Dim - 1] : 1,
+                        rs.spatial[0], rs.spatial[1],
+                        three_d ? rs.spatial[Dim - 1] : 0, ms.spatial[0],
+                        ms.spatial[1], three_d ? ms.spatial[Dim - 1] : 0,
+                        ms.component, vol);
+                };
+                if (q1) { call(Tag<Q1>{}); } else { call(Tag<P1>{}); }
+                return;
+            }
             if constexpr (Dim == 2) {
                 auto call = [&](auto tag) {
                     nodal_moment_kernels::nodal_moments_2d_host<
@@ -409,6 +424,20 @@ namespace muGrid {
             T * g = grads.view().data() + ms.offset;
             const T vol{static_cast<T>(this->cell_volume)};
             const bool q1{this->element == FEMElementKind::Q1};
+            if (kokkos::kernels_enabled()) {
+                const bool three_d{Dim == 3};
+                auto call = [&](auto tag) {
+                    kokkos::raw::nodal_moments<
+                        T, typename decltype(tag)::type>(
+                        rho.get_device_id(), r, m, g, n[0], n[1], three_d ? n[Dim - 1] : 1,
+                        rs.spatial[0], rs.spatial[1],
+                        three_d ? rs.spatial[Dim - 1] : 0, ms.spatial[0],
+                        ms.spatial[1], three_d ? ms.spatial[Dim - 1] : 0,
+                        ms.component, vol);
+                };
+                if (q1) { call(Tag<Q1>{}); } else { call(Tag<P1>{}); }
+                return;
+            }
             if constexpr (Dim == 2) {
                 auto call = [&](auto tag) {
                     nodal_moment_kernels::nodal_moments_2d_gpu<

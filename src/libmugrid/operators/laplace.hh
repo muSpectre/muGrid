@@ -49,6 +49,7 @@
 #include "collection/field_collection_global.hh"
 #include "memory/memory_space.hh"
 #include "operators/linear.hh"
+#include "kokkos/kokkos_operators.hh"
 
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
 #include "memory/gpu_runtime.hh"
@@ -553,6 +554,19 @@ namespace muGrid {
             // The kernels' x is the contiguous axis, so they get the axes
             // reversed: stride_x = 1, stride_y = nx, stride_z = nx * ny in
             // their frame, ghosts included.
+            if (kokkos::kernels_enabled()) {
+                if constexpr (Dim == 2) {
+                    kokkos::raw::laplace_2d(
+                        -1, input, output, nb_grid_pts[1], nb_grid_pts[0], 1,
+                        nb_grid_pts[1], w.data(), increment);
+                } else {
+                    kokkos::raw::laplace_3d(
+                        -1, input, output, nb_grid_pts[2], nb_grid_pts[1],
+                        nb_grid_pts[0], 1, nb_grid_pts[2],
+                        nb_grid_pts[2] * nb_grid_pts[1], w.data(), increment);
+                }
+                return;
+            }
             if constexpr (Dim == 2) {
                 laplace_kernels::laplace_2d_host<T>(
                     input, output, nb_grid_pts[1], nb_grid_pts[0], 1,
@@ -581,6 +595,20 @@ namespace muGrid {
             T * output = output_field.view().data();
             const auto w = this->effective_weights<T>(alpha);
 
+            if (kokkos::kernels_enabled()) {
+                const int device{input_field.get_device_id()};
+                if constexpr (Dim == 2) {
+                    kokkos::raw::laplace_2d(
+                        device, input, output, nb_grid_pts[1], nb_grid_pts[0],
+                        1, nb_grid_pts[1], w.data(), increment);
+                } else {
+                    kokkos::raw::laplace_3d(
+                        device, input, output, nb_grid_pts[2], nb_grid_pts[1],
+                        nb_grid_pts[0], 1, nb_grid_pts[2],
+                        nb_grid_pts[2] * nb_grid_pts[1], w.data(), increment);
+                }
+                return;
+            }
             if constexpr (Dim == 2) {
                 laplace_kernels::laplace_2d_gpu<T>(
                     input, output, nb_grid_pts[1], nb_grid_pts[0], 1,

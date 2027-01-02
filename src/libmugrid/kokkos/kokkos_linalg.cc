@@ -62,9 +62,14 @@ namespace muGrid {
             bool enabled() {
                 int state{switch_state.load(std::memory_order_relaxed)};
                 if (state < 0) {
-                    const char * asked{std::getenv("MUGRID_LINALG_BACKEND")};
-                    state = is_built() && asked != nullptr &&
-                            std::string{asked} == "kokkos";
+                    // MUGRID_KERNEL_BACKEND asks for every kernel family
+                    const auto asks{[](const char * variable) {
+                        const char * asked{std::getenv(variable)};
+                        return asked != nullptr &&
+                               std::string{asked} == "kokkos";
+                    }};
+                    state = is_built() && (asks("MUGRID_LINALG_BACKEND") ||
+                                           asks("MUGRID_KERNEL_BACKEND"));
                     // a choice made with set_enabled in the meantime stays
                     int current{-1};
                     if (!switch_state.compare_exchange_strong(

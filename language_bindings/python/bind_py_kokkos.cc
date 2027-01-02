@@ -34,6 +34,7 @@
 #include "field/field_typed.hh"
 #include "kokkos/kokkos_kernels.hh"
 #include "kokkos/kokkos_linalg.hh"
+#include "kokkos/kokkos_operators.hh"
 #include "kokkos/kokkos_runtime.hh"
 
 #include <pybind11/pybind11.h>
@@ -115,6 +116,16 @@ void add_kokkos(py::module & mod) {
           "Number of threads of the default execution space.");
   sub.def("find_foreign_kokkos", &kokkos::find_foreign_kokkos,
           "Loaded libraries, other than muGrid, that export Kokkos.");
+  sub.def("kernels_enabled", &kokkos::kernels_enabled,
+          "Whether the operators run their Kokkos kernels instead of the "
+          "native ones: off unless the environment variable "
+          "MUGRID_KERNEL_BACKEND is \"kokkos\" or set_kernels_enabled(True).");
+  sub.def("set_kernels_enabled", &kokkos::set_kernels_enabled, "enable"_a,
+          "Switch the operators between their Kokkos kernels and the native "
+          "ones. Raises a RuntimeError when asked for Kokkos in a build "
+          "without.");
+  sub.def("nb_kernel_launches", &kokkos::get_nb_kernel_launches,
+          "Number of operator kernels launched through Kokkos so far.");
   sub.def("linalg_enabled", &kokkos::linalg::enabled,
           "Whether muGrid.linalg runs its conjugate-gradients operations "
           "(axpy, scal, axpby, copy, vecdot, norm_sq, axpy_norm_sq, "

@@ -1339,6 +1339,12 @@ void IsotropicStiffnessOperator<2>::apply_impl(
     T alpha,
     TypedFieldBase<T, DefaultDeviceSpace>& force,
     bool increment, Index_t plane_begin, Index_t plane_end) const {
+
+    if (kokkos::kernels_enabled()) {
+        this->apply_kokkos(displacement, &lambda, &mu, T(0), T(0), alpha,
+                           force, increment, plane_begin, plane_end);
+        return;
+    }
         DeviceGuard device_guard{displacement.get_device_id()};
 
     // Validate field collections and ghosts; the dimension-generic checks
@@ -1432,6 +1438,12 @@ void IsotropicStiffnessOperator<3>::apply_impl(
     T alpha,
     TypedFieldBase<T, DefaultDeviceSpace>& force,
     bool increment, Index_t plane_begin, Index_t plane_end) const {
+
+    if (kokkos::kernels_enabled()) {
+        this->apply_kokkos(displacement, &lambda, &mu, T(0), T(0), alpha,
+                           force, increment, plane_begin, plane_end);
+        return;
+    }
         DeviceGuard device_guard{displacement.get_device_id()};
 
     // Validate field collections and ghosts; the dimension-generic checks
@@ -1534,6 +1546,13 @@ void IsotropicStiffnessOperator<2>::apply_uniform_impl(
     T lambda, T mu, T alpha,
     TypedFieldBase<T, DefaultDeviceSpace>& force,
     bool increment) const {
+
+    if (kokkos::kernels_enabled()) {
+        const TypedFieldBase<T, DefaultDeviceSpace> * no_field{nullptr};
+        this->apply_kokkos(displacement, no_field, no_field, lambda, mu,
+                           alpha, force, increment);
+        return;
+    }
     internal::check_stiffness_field_shapes<2>(
         {&displacement, &force}, {});
 
@@ -1596,6 +1615,13 @@ void IsotropicStiffnessOperator<3>::apply_uniform_impl(
     T lambda, T mu, T alpha,
     TypedFieldBase<T, DefaultDeviceSpace>& force,
     bool increment) const {
+
+    if (kokkos::kernels_enabled()) {
+        const TypedFieldBase<T, DefaultDeviceSpace> * no_field{nullptr};
+        this->apply_kokkos(displacement, no_field, no_field, lambda, mu,
+                           alpha, force, increment);
+        return;
+    }
     internal::check_stiffness_field_shapes<3>(
         {&displacement, &force}, {});
 

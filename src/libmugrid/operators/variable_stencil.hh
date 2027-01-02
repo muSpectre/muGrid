@@ -38,6 +38,7 @@
 #define SRC_LIBMUGRID_OPERATORS_VARIABLE_STENCIL_HH_
 
 #include "core/types.hh"
+#include "kokkos/kokkos_operators.hh"
 #include "collection/field_collection_global.hh"
 #include "field/field_typed.hh"
 #include "memory/memory_space.hh"
@@ -388,6 +389,16 @@ namespace muGrid {
             const Index_t node0{this->first_interior(x, g.node_stride)};
             const Index_t sten0{
                 this->first_interior(stencil, g.stencil_stride)};
+            if (kokkos::kernels_enabled()) {
+                kokkos::raw::variable_stencil(
+                    -1, stencil.data() + sten0, x.data() + node0, y.data() + node0,
+                    this->nb_components, NB_HALF_OFFSETS,
+                    g.nb_interior.data(), g.node_stride.data(),
+                    g.node_stride_dof, g.stencil_stride.data(),
+                    g.stencil_stride_dof, g.node_offset.data(),
+                    g.stencil_offset.data(), alpha, increment);
+                return;
+            }
             variable_stencil::apply_host<T>(
                 stencil.data() + sten0, x.data() + node0, y.data() + node0,
                 this->nb_components, NB_HALF_OFFSETS, g, alpha, increment);
@@ -404,6 +415,16 @@ namespace muGrid {
             const Index_t node0{this->first_interior(x, g.node_stride)};
             const Index_t sten0{
                 this->first_interior(stencil, g.stencil_stride)};
+            if (kokkos::kernels_enabled()) {
+                kokkos::raw::variable_stencil(
+                    x.get_device_id(), stencil.view().data() + sten0, x.view().data() + node0, y.view().data() + node0,
+                    this->nb_components, NB_HALF_OFFSETS,
+                    g.nb_interior.data(), g.node_stride.data(),
+                    g.node_stride_dof, g.stencil_stride.data(),
+                    g.stencil_stride_dof, g.node_offset.data(),
+                    g.stencil_offset.data(), alpha, increment);
+                return;
+            }
             variable_stencil::apply_gpu<T>(
                 stencil.view().data() + sten0, x.view().data() + node0,
                 y.view().data() + node0, this->nb_components, NB_HALF_OFFSETS,
