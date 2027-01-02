@@ -290,17 +290,19 @@ started and stopped:
 - With the OpenMP backend, an MPI that was started by somebody else needs at
   least the thread level `funneled`.
 
-The operations of a conjugate-gradients iteration are the first family of
-kernels that Kokkos can take over: `axpy`, `scal`, `axpby`, `copy`, `vecdot`,
-`norm_sq`, `axpy_norm_sq` and `pipelined_cg_dots` of `muGrid.linalg`, for real
-fields of either precision, on global and local collections. They are one
-source for the host and the GPU. `muGrid.linalg` and the solvers use them
-after `muGrid.kokkos.set_linalg_enabled(True)`, or when the environment
-variable `MUGRID_LINALG_BACKEND` is `kokkos` at the first call; the native
-kernels are the default and stay for complex fields and all other operations.
-Results agree with the native kernels: the updates entry by entry, the sums to
-rounding. With the OpenMP backend these operations run on all threads
-(`OMP_NUM_THREADS`), which the native host kernels do not.
+The linear algebra is the first family of kernels that Kokkos can take over:
+all operations of `muGrid.linalg`, for the same fields as the native kernels
+(real and complex, either precision, global and local collections), and the
+per-mode kernels of the spectral preconditioners (the block-Thomas sweep, the
+inverse symbol evaluated per mode, and on a GPU the products with a block per
+mode and the cyclic reduction). They are one source for the host and the GPU.
+`muGrid.linalg`, the solvers and the preconditioners use them after
+`muGrid.kokkos.set_linalg_enabled(True)`, or when the environment variable
+`MUGRID_LINALG_BACKEND` is `kokkos` at the first call; the native kernels are
+the default. Results agree with the native kernels: the updates entry by entry
+up to the rounding of a fused product, the sums to rounding. With the OpenMP
+backend these operations run on all threads (`OMP_NUM_THREADS`), which the
+native host kernels do not.
 
 The kernels of the operators are the second family: the Laplacian, the generic
 stencil (`GenericLinearOperator`), the variable stencil, the nodal moments,
@@ -308,11 +310,12 @@ the grid transfer, the FEM gradient with its transpose and the isotropic
 stiffness operator (`apply` with fields or uniform constants, increments and
 plane ranges, `apply_macro_rhs`, `assemble_diagonal`, `average_stress` and
 `compute_sensitivity`), each written once for the host and the GPU. The
-operators use them after `muGrid.kokkos.set_kernels_enabled(True)`. The environment variable
-`MUGRID_KERNEL_BACKEND=kokkos` switches these and the linear algebra above.
-The native kernels are the default. Native only are the ghost exchange and the
-linear algebra outside a conjugate-gradients iteration.
-`muGrid.kokkos.nb_kernel_launches()` counts the operator kernels that went through Kokkos.
+operators use them after `muGrid.kokkos.set_kernels_enabled(True)`. The
+environment variable `MUGRID_KERNEL_BACKEND=kokkos` switches these and the
+linear algebra above. The native kernels are the default. Native only is what
+moves data: the ghost exchange and copies between buffers.
+`muGrid.kokkos.nb_kernel_launches()` counts the operator kernels that went
+through Kokkos.
 
 In a build with `-DMUGRID_ENABLE_CUDA=ON` or `-DMUGRID_ENABLE_HIP=ON` Kokkos
 gets the matching device backend, and the two kernels also take fields of a
@@ -698,7 +701,7 @@ work is not affected.
 ```python
 decomposition = muGrid.CartesianDecomposition(...)
 fields = ...
-conjugate_gradients(...)          # the first solve makes the work fields
+prepare(conjugate_gradients, decomposition, b, prec=prec)   # work fields
 muGrid.memory.commit()
 for step in steps:
     conjugate_gradients(...)      # allocates nothing; a new buffer raises
@@ -706,10 +709,29 @@ with muGrid.memory.recommit("refine the grid"):
     finer = muGrid.CartesianDecomposition(...)
 ```
 
-Some work areas take their size from the first call and so belong to the
-set-up: the work fields of a solver (made by its first solve), and the work
-areas of a distributed FFT (made by the first transform of the largest
-field).
+Work areas whose size follows from the fields they act on are made during the
+set-up by a `prepare`:
+
+| Call | Makes |
+|------|-------|
+| `muGrid.Solvers.prepare(solver, fc, b, prec=None, depth=0)` | The work fields of `conjugate_gradients`, `conjugate_gradients_energy` or `conjugate_gradients_pipelined` for a right-hand side like `b`, on a device the scratch of their reductions, and what `prec` needs (its `prepare`). `depth=1` is for a solve inside the `hessp`, `prec` or `callback` of another. |
+| `preconditioner.prepare(like)` | What a preconditioner needs for residuals like `like`: the inverse diagonal of `JacobiPreconditioner`, the Fourier work field of `FourierPreconditioner`, and the work areas of the engine for all preconditioners that transform. Others have all they need when they are constructed. |
+| `engine.prepare(components=(), dtype=np.float64)` | The work areas of an FFT for fields of that shape (on the host, one process needs none). |
+
+The staging buffers of the ghost exchange are not among them. They are needed
+on several processes with fields on a device, if MPI cannot access device
+memory, and the exchange belongs to the operator that is passed to the solver.
+Exchange the ghosts of a field like `b` once (or apply the operator once)
+before `commit()`; otherwise the first solve is refused the `halo-buffer`.
+
+A first solve or transform does the same, and is how the optimizers
+(`l_bfgs_subspace`, `tr_newton_bounded`) are prepared: run them once before
+`commit()`. A solve that lacks a work field after the commit says which.
+
+New code keeps to the rule by construction:
+`.github/check_raw_allocations.py`, run by the tests, fails on `malloc`, the
+device allocators and array `new` outside the two places that report to the
+plan.
 
 The kernels of an iteration (`muGrid.linalg`, the stencil, gradient and
 stiffness operators, the ghost exchange) also take nothing from the heap

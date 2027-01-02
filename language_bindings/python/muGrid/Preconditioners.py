@@ -124,6 +124,22 @@ class Preconditioner:
     def __call__(self, r, z):
         self.apply(r, z)
 
+    def prepare(self, like):
+        """
+        Make what the preconditioner needs to act on fields like `like`.
+
+        Part of the set-up: after it, :meth:`apply` on such fields asks for
+        no buffer, which ``muGrid.memory.commit()`` would refuse.
+        :func:`muGrid.Solvers.prepare` calls it. The default does nothing;
+        preconditioners that size work areas by the field override it.
+
+        Parameters
+        ----------
+        like : muGrid.Field
+            A field with the collection, component shape and dtype of the
+            residuals that will be preconditioned. Not modified.
+        """
+
 
 class IdentityPreconditioner(Preconditioner):
     """No-op preconditioner, ``z = r``. Equivalent to passing ``prec=None``."""
@@ -234,6 +250,10 @@ class JacobiPreconditioner(Preconditioner):
             _fill_field(field, np.broadcast_to(values, field.s.shape))
             self._field = field
         return self._field
+
+    def prepare(self, like):
+        if not self._is_scalar:
+            self._inverse_diagonal_field(like)
 
     def apply(self, r, z):
         linalg.copy(r, z)
@@ -369,6 +389,10 @@ class FourierPreconditioner(Preconditioner):
                 dtype=self._complex_dtype
             )
         return self._work[key]
+
+    def prepare(self, like):
+        self._work_field(like.components_shape)
+        self._engine.prepare(tuple(like.components_shape), like.dtype)
 
     def _timed(self, name):
         return self._timer(name) if self._timer is not None else nullcontext()
@@ -637,6 +661,9 @@ class BlockFourierPreconditioner(Preconditioner):
             return self._off[(i, j)]
         return self._xp.conj(self._off[(j, i)])
 
+    def prepare(self, like):
+        self._engine.prepare(tuple(like.components_shape), like.dtype)
+
     def apply(self, r, z):
         """
         Compute ``z = F⁻¹ [ K⁻¹(q) · F r ]``.
@@ -834,6 +861,11 @@ class GreenJacobiPreconditioner(Preconditioner):
                 "update_diagonal() (or refresh()).",
                 RuntimeWarning, stacklevel=3,
             )
+
+    def prepare(self, like):
+        # like `apply`, which is all that the inner one has to have
+        if hasattr(self._green, "prepare"):
+            self._green.prepare(like)
 
     def apply(self, r, z):
         r"""Compute ``z = J^{1/2} G ( J^{1/2} r )``.
@@ -1044,6 +1076,9 @@ class AnalyticReferencePreconditioner(Preconditioner):
 
     def _timed(self, label):
         return self._timer(label) if self._timer is not None else nullcontext()
+
+    def prepare(self, like):
+        self._engine.prepare(tuple(like.components_shape), like.dtype)
 
     def apply(self, r, z):
         engine = self._engine

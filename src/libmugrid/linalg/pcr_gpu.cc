@@ -35,6 +35,9 @@
 
 #include "linalg/pcr.hh"
 
+#include "kokkos/kokkos_fourier.hh"
+#include "kokkos/kokkos_linalg.hh"
+
 #include "core/exception.hh"
 #include "memory/gpu_runtime.hh"
 
@@ -216,6 +219,11 @@ namespace muGrid {
             if (nb_modes == 0) {
                 return;
             }
+            if (kokkos::linalg::enabled()) {
+                kokkos::linalg::pcr_step<DefaultDeviceSpace>(
+                    dim, nb_modes, dinv, a, c, x, from_low, from_high, x_out);
+                return;
+            }
             using DC = DevCplx<T>;
             const auto * di{reinterpret_cast<const DC *>(dinv)};
             const auto * aa{reinterpret_cast<const DC *>(a)};
@@ -251,6 +259,12 @@ namespace muGrid {
             if (nb_modes == 0) {
                 return;
             }
+            if (kokkos::linalg::enabled()) {
+                kokkos::linalg::pcr_final_step<DefaultDeviceSpace>(
+                    dim, nb_modes, dinv, a, c, x, from_low, from_high,
+                    op_right, op_left, to_right, to_left);
+                return;
+            }
             using DC = DevCplx<T>;
             const auto * di{reinterpret_cast<const DC *>(dinv)};
             const auto * aa{reinterpret_cast<const DC *>(a)};
@@ -284,6 +298,11 @@ namespace muGrid {
                           std::complex<T> * to_left) {
             check_dim(dim, "pcr::products_gpu");
             if (nb_modes == 0) {
+                return;
+            }
+            if (kokkos::linalg::enabled()) {
+                kokkos::linalg::pcr_products<DefaultDeviceSpace>(
+                    dim, nb_modes, op_right, op_left, x, to_right, to_left);
                 return;
             }
             using DC = DevCplx<T>;

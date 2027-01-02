@@ -43,6 +43,7 @@
 #include "memory/memory_plan.hh"
 #include "memory/device.hh"
 #include "memory/device_alloc.hh"
+#include "memory/gpu_runtime.hh"
 #include "memory/memory_info.hh"
 
 using muGrid::Device;
@@ -178,6 +179,22 @@ void add_device_classes(py::module & mod) {
             muGrid::device_deallocate(reinterpret_cast<void *>(ptr));
         },
         "ptr"_a, "Free a pointer previously returned by device_allocate().");
+#if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+    mod.def(
+        "device_synchronize",
+        [](int device_id) {
+            muGrid::DeviceGuard device_guard{device_id};
+            GPU_STREAM_SYNCHRONIZE_DEFAULT();
+        },
+        "device_id"_a, py::call_guard<py::gil_scoped_release>(),
+        R"pbdoc(
+        Wait until the kernels that muGrid started on a device are done.
+
+        Needed before device memory is given back that a kernel may still
+        use: an external allocator (see ``set_device_allocator``) can hand it
+        out again right away.
+        )pbdoc");
+#endif
 
     // --- Memory plan ------------------------------------------------------
     {

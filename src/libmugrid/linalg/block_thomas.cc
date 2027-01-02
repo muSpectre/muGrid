@@ -35,6 +35,9 @@
 
 #include "block_thomas.hh"
 
+#include "kokkos/kokkos_fourier.hh"
+#include "kokkos/kokkos_linalg.hh"
+
 #include <algorithm>
 
 namespace muGrid {
@@ -117,6 +120,12 @@ namespace muGrid {
                    Index_t nz, Index_t nb_modes, Index_t nb_head,
                    Index_t nb_exc) {
             constexpr Index_t BLOCK{Dim * Dim};
+            if (kokkos::linalg::enabled()) {
+                kokkos::linalg::block_thomas<HostSpace, Dim>(rhs, head, exc, exc_index, A0,
+                                             A2, y, out, nz, nb_modes,
+                                             nb_head, nb_exc);
+                return;
+            }
 
             // Forward: y_0 = rhs_0, y_k = rhs_k - A2 (Dinv_{k-1} y_{k-1}).
             std::copy(rhs, rhs + nb_modes * Dim, y);

@@ -276,10 +276,8 @@ template <typename T>
 promoted_t<T> vecdot_host(const TypedField<T, HostSpace>& a,
                           const TypedField<T, HostSpace>& b) {
     // one source for host and device, if asked for (kokkos_linalg.hh)
-    if constexpr (kokkos::linalg::is_ported<T>) {
-      if (kokkos::linalg::enabled()) {
+    if (kokkos::linalg::enabled()) {
         return kokkos::linalg::vecdot(a, b);
-      }
     }
     if (&a.get_collection() != &b.get_collection()) {
         throw FieldError("vecdot: fields must belong to the same collection");
@@ -312,11 +310,9 @@ template <typename T>
 void axpy_host(T alpha, const TypedField<T, HostSpace>& x,
                TypedField<T, HostSpace>& y) {
     // one source for host and device, if asked for (kokkos_linalg.hh)
-    if constexpr (kokkos::linalg::is_ported<T>) {
-      if (kokkos::linalg::enabled()) {
+    if (kokkos::linalg::enabled()) {
         kokkos::linalg::axpy(alpha, x, y);
         return;
-      }
     }
     if (&x.get_collection() != &y.get_collection()) {
         throw FieldError("axpy: fields must belong to the same collection");
@@ -332,11 +328,9 @@ void axpy_host(T alpha, const TypedField<T, HostSpace>& x,
 template <typename T>
 void scal_host(T alpha, TypedField<T, HostSpace>& x) {
     // one source for host and device, if asked for (kokkos_linalg.hh)
-    if constexpr (kokkos::linalg::is_ported<T>) {
-      if (kokkos::linalg::enabled()) {
+    if (kokkos::linalg::enabled()) {
         kokkos::linalg::scal(alpha, x);
         return;
-      }
     }
     // Operate on full buffer using Eigen
     x.eigen_vec() *= alpha;
@@ -346,11 +340,9 @@ template <typename T>
 void axpby_host(T alpha, const TypedField<T, HostSpace>& x, T beta,
                 TypedField<T, HostSpace>& y) {
     // one source for host and device, if asked for (kokkos_linalg.hh)
-    if constexpr (kokkos::linalg::is_ported<T>) {
-      if (kokkos::linalg::enabled()) {
+    if (kokkos::linalg::enabled()) {
         kokkos::linalg::axpby(alpha, x, beta, y);
         return;
-      }
     }
     if (&x.get_collection() != &y.get_collection()) {
         throw FieldError("axpby: fields must belong to the same collection");
@@ -367,11 +359,9 @@ template <typename T>
 void copy_host(const TypedField<T, HostSpace>& src,
                TypedField<T, HostSpace>& dst) {
     // one source for host and device, if asked for (kokkos_linalg.hh)
-    if constexpr (kokkos::linalg::is_ported<T>) {
-      if (kokkos::linalg::enabled()) {
+    if (kokkos::linalg::enabled()) {
         kokkos::linalg::copy(src, dst);
         return;
-      }
     }
     if (&src.get_collection() != &dst.get_collection()) {
         throw FieldError("copy: fields must belong to the same collection");
@@ -387,10 +377,8 @@ void copy_host(const TypedField<T, HostSpace>& src,
 template <typename T>
 promoted_t<T> norm_sq_host(const TypedField<T, HostSpace>& x) {
     // one source for host and device, if asked for (kokkos_linalg.hh)
-    if constexpr (kokkos::linalg::is_ported<T>) {
-      if (kokkos::linalg::enabled()) {
+    if (kokkos::linalg::enabled()) {
         return kokkos::linalg::norm_sq(x);
-      }
     }
     const auto& coll = x.get_collection();
     if (coll.get_domain() == FieldCollection::ValidityDomain::Global) {
@@ -420,10 +408,8 @@ template <typename T>
 promoted_t<T> axpy_norm_sq_host(T alpha, const TypedField<T, HostSpace>& x,
                                 TypedField<T, HostSpace>& y) {
     // one source for host and device, if asked for (kokkos_linalg.hh)
-    if constexpr (kokkos::linalg::is_ported<T>) {
-      if (kokkos::linalg::enabled()) {
+    if (kokkos::linalg::enabled()) {
         return kokkos::linalg::axpy_norm_sq(alpha, x, y);
-      }
     }
     if (&x.get_collection() != &y.get_collection()) {
         throw FieldError("axpy_norm_sq: fields must belong to the same collection");
@@ -461,6 +447,10 @@ template <typename TA, typename TX>
 void scal_field_host(const TypedField<TA, HostSpace>& alpha,
                      TypedField<TX, HostSpace>& x) {
     check_field_alpha(alpha, x);
+    if (kokkos::linalg::enabled()) {
+        kokkos::linalg::scal_field(alpha, x);
+        return;
+    }
 
     const Index_t npix = x.get_nb_entries();
     const Index_t ncomp = x.get_nb_components();
@@ -751,6 +741,10 @@ static void cross_host(const TypedField<T, HostSpace>& a,
         throw FieldError(
             "cross: output must be a field distinct from both inputs");
     }
+    if (kokkos::linalg::enabled()) {
+        kokkos::linalg::cross(a, b, out);
+        return;
+    }
     internal::cross_buffers<T>(a.view().data(), b.view().data(),
                                out.view().data(), npix);
 }
@@ -792,6 +786,10 @@ void leray_project<HostSpace>(const TypedField<Real, HostSpace>& k,
     internal::check_three_vector("leray_project", invk, out);
     internal::check_three_vector("leray_project", N, out);
     internal::check_three_vector("leray_project", out, out);
+    if (kokkos::linalg::enabled()) {
+        kokkos::linalg::leray_project(k, invk, N, out);
+        return;
+    }
     const Index_t npix = out.get_nb_entries();
     internal::leray_buffers(k.view().data(), invk.view().data(),
                             N.view().data(), out.view().data(), npix);
@@ -806,6 +804,10 @@ void leray_project<HostSpace>(const TypedField<Real32, HostSpace>& k,
     internal::check_three_vector("leray_project", invk, out);
     internal::check_three_vector("leray_project", N, out);
     internal::check_three_vector("leray_project", out, out);
+    if (kokkos::linalg::enabled()) {
+        kokkos::linalg::leray_project(k, invk, N, out);
+        return;
+    }
     const Index_t npix = out.get_nb_entries();
     internal::leray_buffers(k.view().data(), invk.view().data(),
                             N.view().data(), out.view().data(), npix);
@@ -911,6 +913,9 @@ Real interior_max_abs(const T* a_data, const GlobalFieldCollection& coll,
 
 template <typename T>
 Real norm_inf_host(const TypedField<T, HostSpace>& x) {
+    if (kokkos::linalg::enabled()) {
+        return kokkos::linalg::norm_inf(x);
+    }
     const auto& coll = x.get_collection();
     if (coll.get_domain() == FieldCollection::ValidityDomain::Global) {
         const auto& global_coll =
@@ -995,6 +1000,10 @@ void mask_bound_active_host(const TypedField<T, HostSpace>& gradient,
     void axpy_clip<T, HostSpace>(T alpha, const TypedField<T, HostSpace>& d,   \
                                  const TypedField<T, HostSpace>& x, T lower,   \
                                  T upper, TypedField<T, HostSpace>& out) {     \
+        if (kokkos::linalg::enabled()) {                                       \
+            kokkos::linalg::axpy_clip(alpha, d, x, lower, upper, out);         \
+            return;                                                            \
+        }                                                                      \
         internal::axpy_clip_host(alpha, d, x, lower, upper, out);              \
     }                                                                          \
     template <>                                                                \
@@ -1003,6 +1012,10 @@ void mask_bound_active_host(const TypedField<T, HostSpace>& gradient,
                                  const TypedField<T, HostSpace>& lower,        \
                                  const TypedField<T, HostSpace>& upper,        \
                                  TypedField<T, HostSpace>& out) {              \
+        if (kokkos::linalg::enabled()) {                                       \
+            kokkos::linalg::axpy_clip(alpha, d, x, lower, upper, out);         \
+            return;                                                            \
+        }                                                                      \
         internal::check_same_layout("axpy_clip", x, lower);                    \
         internal::check_same_layout("axpy_clip", x, upper);                    \
         internal::axpy_clip_host(alpha, d, x, lower.eigen_vec().array(),       \
@@ -1013,6 +1026,10 @@ void mask_bound_active_host(const TypedField<T, HostSpace>& gradient,
         const TypedField<T, HostSpace>& gradient,                              \
         const TypedField<T, HostSpace>& x, T lower, T upper,                   \
         const TypedField<T, HostSpace>& v, TypedField<T, HostSpace>& out) {    \
+        if (kokkos::linalg::enabled()) {                                       \
+            kokkos::linalg::mask_bound_active(gradient, x, lower, upper, v, out);\
+            return;                                                            \
+        }                                                                      \
         internal::mask_bound_active_host(                                      \
             gradient, x, [lower](Index_t) { return lower; },                   \
             [upper](Index_t) { return upper; }, v, out);                       \
@@ -1024,6 +1041,10 @@ void mask_bound_active_host(const TypedField<T, HostSpace>& gradient,
         const TypedField<T, HostSpace>& lower,                                 \
         const TypedField<T, HostSpace>& upper,                                 \
         const TypedField<T, HostSpace>& v, TypedField<T, HostSpace>& out) {    \
+        if (kokkos::linalg::enabled()) {                                       \
+            kokkos::linalg::mask_bound_active(gradient, x, lower, upper, v, out);\
+            return;                                                            \
+        }                                                                      \
         internal::check_same_layout("mask_bound_active", x, lower);            \
         internal::check_same_layout("mask_bound_active", x, upper);            \
         const T* lower_values{lower.data()};                                   \
@@ -1081,6 +1102,10 @@ void masked_axpy_host(T alpha, const TypedField<T, HostSpace>& mask,
                       TypedField<T, HostSpace>& y) {
     check_same_layout("masked_axpy", y, mask);
     check_same_layout("masked_axpy", y, x);
+    if (kokkos::linalg::enabled()) {
+        kokkos::linalg::masked_axpy(alpha, mask, x, y);
+        return;
+    }
     y.eigen_vec().array() +=
         alpha * mask.eigen_vec().array() * x.eigen_vec().array();
 }
@@ -1092,6 +1117,9 @@ std::array<Real, 4> masked_pair_dots_host(
     check_same_layout("masked_pair_dots", mask, s);
     check_same_layout("masked_pair_dots", mask, y);
     check_same_layout("masked_pair_dots", mask, q);
+    if (kokkos::linalg::enabled()) {
+        return kokkos::linalg::masked_pair_dots(mask, s, y, q);
+    }
     const T* mask_values{mask.data()};
     const T* s_values{s.data()};
     const T* y_values{y.data()};
@@ -1204,6 +1232,10 @@ void block_outward_host(const TypedField<T, HostSpace>& x,
                                      T lower, T upper,                         \
                                      TypedField<T, HostSpace>& d,              \
                                      TypedField<T, HostSpace>& mask) {         \
+        if (kokkos::linalg::enabled()) {                                       \
+            kokkos::linalg::block_outward(x, lower, upper, d, mask);           \
+            return;                                                            \
+        }                                                                      \
         internal::block_outward_host(                                          \
             x, [lower](Index_t) { return lower; },                             \
             [upper](Index_t) { return upper; }, d, mask);                      \
@@ -1214,6 +1246,10 @@ void block_outward_host(const TypedField<T, HostSpace>& x,
                                      const TypedField<T, HostSpace>& upper,    \
                                      TypedField<T, HostSpace>& d,              \
                                      TypedField<T, HostSpace>& mask) {         \
+        if (kokkos::linalg::enabled()) {                                       \
+            kokkos::linalg::block_outward(x, lower, upper, d, mask);           \
+            return;                                                            \
+        }                                                                      \
         internal::check_same_layout("block_outward", x, lower);                \
         internal::check_same_layout("block_outward", x, upper);                \
         const T* lower_values{lower.data()};                                   \

@@ -1010,10 +1010,8 @@ template <typename T>
 reduction_result_t<T> vecdot_device(const TypedField<T, DeviceSpace>& a,
                                     const TypedField<T, DeviceSpace>& b) {
     // one source for host and device, if asked for (kokkos_linalg.hh)
-    if constexpr (kokkos::linalg::is_ported<T>) {
-      if (kokkos::linalg::enabled()) {
+    if (kokkos::linalg::enabled()) {
         return kokkos::linalg::vecdot(a, b);
-      }
     }
     DeviceGuard device_guard{a.get_device_id()};
     if (&a.get_collection() != &b.get_collection()) {
@@ -1051,10 +1049,8 @@ reduction_result_t<T> vecdot_device(const TypedField<T, DeviceSpace>& a,
 template <typename T>
 reduction_result_t<T> norm_sq_device(const TypedField<T, DeviceSpace>& x) {
     // one source for host and device, if asked for (kokkos_linalg.hh)
-    if constexpr (kokkos::linalg::is_ported<T>) {
-      if (kokkos::linalg::enabled()) {
+    if (kokkos::linalg::enabled()) {
         return kokkos::linalg::norm_sq(x);
-      }
     }
     DeviceGuard device_guard{x.get_device_id()};
     internal::check_contiguous("norm_sq", x);
@@ -1080,11 +1076,9 @@ template <typename T>
 void axpy_device(T alpha, const TypedField<T, DeviceSpace>& x,
                  TypedField<T, DeviceSpace>& y) {
     // one source for host and device, if asked for (kokkos_linalg.hh)
-    if constexpr (kokkos::linalg::is_ported<T>) {
-      if (kokkos::linalg::enabled()) {
+    if (kokkos::linalg::enabled()) {
         kokkos::linalg::axpy(alpha, x, y);
         return;
-      }
     }
     DeviceGuard device_guard{x.get_device_id()};
     if (&x.get_collection() != &y.get_collection()) {
@@ -1116,11 +1110,9 @@ void axpy_device(T alpha, const TypedField<T, DeviceSpace>& x,
 template <typename T>
 void scal_device(T alpha, TypedField<T, DeviceSpace>& x) {
     // one source for host and device, if asked for (kokkos_linalg.hh)
-    if constexpr (kokkos::linalg::is_ported<T>) {
-      if (kokkos::linalg::enabled()) {
+    if (kokkos::linalg::enabled()) {
         kokkos::linalg::scal(alpha, x);
         return;
-      }
     }
     DeviceGuard device_guard{x.get_device_id()};
     internal::check_contiguous("scal", x);
@@ -1141,11 +1133,9 @@ template <typename T>
 void axpby_device(T alpha, const TypedField<T, DeviceSpace>& x, T beta,
                   TypedField<T, DeviceSpace>& y) {
     // one source for host and device, if asked for (kokkos_linalg.hh)
-    if constexpr (kokkos::linalg::is_ported<T>) {
-      if (kokkos::linalg::enabled()) {
+    if (kokkos::linalg::enabled()) {
         kokkos::linalg::axpby(alpha, x, beta, y);
         return;
-      }
     }
     DeviceGuard device_guard{x.get_device_id()};
     if (&x.get_collection() != &y.get_collection()) {
@@ -1175,11 +1165,9 @@ template <typename T>
 void copy_device(const TypedField<T, DeviceSpace>& src,
                  TypedField<T, DeviceSpace>& dst) {
     // one source for host and device, if asked for (kokkos_linalg.hh)
-    if constexpr (kokkos::linalg::is_ported<T>) {
-      if (kokkos::linalg::enabled()) {
+    if (kokkos::linalg::enabled()) {
         kokkos::linalg::copy(src, dst);
         return;
-      }
     }
     DeviceGuard device_guard{src.get_device_id()};
     if (&src.get_collection() != &dst.get_collection()) {
@@ -1278,10 +1266,8 @@ reduction_result_t<T> axpy_norm_sq_device(T alpha,
                                           const TypedField<T, DeviceSpace>& x,
                                           TypedField<T, DeviceSpace>& y) {
     // one source for host and device, if asked for (kokkos_linalg.hh)
-    if constexpr (kokkos::linalg::is_ported<T>) {
-      if (kokkos::linalg::enabled()) {
+    if (kokkos::linalg::enabled()) {
         return kokkos::linalg::axpy_norm_sq(alpha, x, y);
-      }
     }
     DeviceGuard device_guard{x.get_device_id()};
     if (&x.get_collection() != &y.get_collection()) {
@@ -1364,6 +1350,10 @@ void cross_device(const TypedField<T, DeviceSpace>& a,
         out.view().data() == b.view().data()) {
         throw FieldError(
             "cross: output must be a field distinct from both inputs");
+    }
+    if (kokkos::linalg::enabled()) {
+        kokkos::linalg::cross(a, b, out);
+        return;
     }
     using DS = DeviceScalar<T>;
     // Every space stores fields as a structure of arrays
@@ -1620,6 +1610,10 @@ void scal_complex_field_device(const TypedField<RT, DeviceSpace>& alpha,
                                TypedField<CT, DeviceSpace>& x) {
     DeviceGuard device_guard{alpha.get_device_id()};
     internal::check_field_alpha(alpha, x);
+    if (kokkos::linalg::enabled()) {
+        kokkos::linalg::scal_field(alpha, x);
+        return;
+    }
 
     const Index_t npix = x.get_nb_entries();
     const Index_t ncomp = x.get_nb_components();
@@ -1648,6 +1642,10 @@ void scal_real_field_device(const TypedField<RT, DeviceSpace>& alpha,
                             TypedField<RT, DeviceSpace>& x) {
     DeviceGuard device_guard{alpha.get_device_id()};
     internal::check_field_alpha(alpha, x);
+    if (kokkos::linalg::enabled()) {
+        kokkos::linalg::scal_field(alpha, x);
+        return;
+    }
 
     const Index_t npix = x.get_nb_entries();
     const Index_t ncomp = x.get_nb_components();
@@ -1709,6 +1707,10 @@ void leray_project_device(const TypedField<RT, DeviceSpace>& k,
     internal::check_three_vector("leray_project", invk, out);
     internal::check_three_vector("leray_project", N, out);
     internal::check_three_vector("leray_project", out, out);
+    if (kokkos::linalg::enabled()) {
+        kokkos::linalg::leray_project(k, invk, N, out);
+        return;
+    }
     const Index_t npix = out.get_nb_entries();
     if (npix <= 0) {
         // e.g. an MPI rank with no local pixels; a zero-block kernel launch
@@ -1923,6 +1925,9 @@ inline int elementwise_blocks(Index_t n) {
 
 template <typename T>
 Real norm_inf_device(const TypedField<T, DeviceSpace>& x) {
+    if (kokkos::linalg::enabled()) {
+        return kokkos::linalg::norm_inf(x);
+    }
     DeviceGuard device_guard{x.get_device_id()};
     internal::check_contiguous("norm_inf", x);
 
@@ -1968,6 +1973,10 @@ void axpy_clip_device(T alpha, const TypedField<T, DeviceSpace>& d,
     internal::check_contiguous("axpy_clip", x);
     check_same_layout("axpy_clip", x, d);
     check_same_layout("axpy_clip", x, out);
+    if (kokkos::linalg::enabled()) {
+        kokkos::linalg::axpy_clip(alpha, d, x, lower, upper, out);
+        return;
+    }
     const Index_t n = nb_buffer_values(x);
     if (n <= 0) {
         return;
@@ -1990,6 +1999,10 @@ void axpy_clip_field_device(T alpha, const TypedField<T, DeviceSpace>& d,
         check_same_layout("axpy_clip", x, *f);
     }
     check_same_layout("axpy_clip", x, out);
+    if (kokkos::linalg::enabled()) {
+        kokkos::linalg::axpy_clip(alpha, d, x, lower, upper, out);
+        return;
+    }
     const Index_t n = nb_buffer_values(x);
     if (n <= 0) {
         return;
@@ -2011,6 +2024,10 @@ void mask_bound_active_device(const TypedField<T, DeviceSpace>& gradient,
         check_same_layout("mask_bound_active", x, *f);
     }
     check_same_layout("mask_bound_active", x, out);
+    if (kokkos::linalg::enabled()) {
+        kokkos::linalg::mask_bound_active(gradient, x, lower, upper, v, out);
+        return;
+    }
     const Index_t n = nb_buffer_values(x);
     if (n <= 0) {
         return;
@@ -2035,6 +2052,10 @@ void mask_bound_active_field_device(
         check_same_layout("mask_bound_active", x, *f);
     }
     check_same_layout("mask_bound_active", x, out);
+    if (kokkos::linalg::enabled()) {
+        kokkos::linalg::mask_bound_active(gradient, x, lower, upper, v, out);
+        return;
+    }
     const Index_t n = nb_buffer_values(x);
     if (n <= 0) {
         return;
@@ -2245,6 +2266,10 @@ void masked_axpy_device(T alpha, const TypedField<T, DeviceSpace>& mask,
     internal::check_contiguous("masked_axpy", y);
     check_same_layout("masked_axpy", y, mask);
     check_same_layout("masked_axpy", y, x);
+    if (kokkos::linalg::enabled()) {
+        kokkos::linalg::masked_axpy(alpha, mask, x, y);
+        return;
+    }
     const Index_t n = nb_buffer_values(y);
     if (n <= 0) {
         return;
@@ -2264,6 +2289,9 @@ std::array<Real, 4> masked_pair_dots_device(
     internal::check_contiguous("masked_pair_dots", mask);
     for (const auto* f : {&s, &y, &q}) {
         check_same_layout("masked_pair_dots", mask, *f);
+    }
+    if (kokkos::linalg::enabled()) {
+        return kokkos::linalg::masked_pair_dots(mask, s, y, q);
     }
 
     // As in norm_inf_device: the interior box of a global collection, or the
@@ -2311,6 +2339,10 @@ void block_outward_device(const TypedField<T, DeviceSpace>& x, T lower,
     internal::check_contiguous("block_outward", x);
     check_same_layout("block_outward", x, d);
     check_same_layout("block_outward", x, mask);
+    if (kokkos::linalg::enabled()) {
+        kokkos::linalg::block_outward(x, lower, upper, d, mask);
+        return;
+    }
     const Index_t n = nb_buffer_values(x);
     if (n <= 0) {
         return;
@@ -2335,6 +2367,10 @@ void block_outward_field_device(const TypedField<T, DeviceSpace>& x,
     }
     check_same_layout("block_outward", x, d);
     check_same_layout("block_outward", x, mask);
+    if (kokkos::linalg::enabled()) {
+        kokkos::linalg::block_outward(x, lower, upper, d, mask);
+        return;
+    }
     const Index_t n = nb_buffer_values(x);
     if (n <= 0) {
         return;
