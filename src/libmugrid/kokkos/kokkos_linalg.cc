@@ -685,6 +685,18 @@ namespace muGrid {
                     operator()(const Index_t i) const { x[i] *= alpha[i]; }
                 };
 
+                //! x *= alpha with the same `block` factors per component
+                template <typename T, typename Factor>
+                struct ScalBlocks {
+                    const Factor * alpha;
+                    T * x;
+                    Index_t block;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t i) const {
+                        x[i] *= alpha[i % block];
+                    }
+                };
+
                 /**
                  * out = a x b. The three components of a vector are
                  * `stride` entries apart.
@@ -1378,9 +1390,17 @@ namespace muGrid {
                     }
                     // the same factors for the block of each component
                     const Index_t block{box.nb_pixels * x.get_nb_sub_pts()};
-                    for (Index_t c{0}; c < x.get_nb_components(); ++c) {
-                        for_each("muGrid::scal_field", x, block,
-                                 Op{factors, values + c * block});
+                    if constexpr (is_device_space_v<MemorySpace>) {
+                        // a single launch
+                        for_each("muGrid::scal_field", x, box.size(),
+                                 ScalBlocks<value_t<T>, real_of_t<T>>{
+                                     factors, values, block});
+                    } else {
+                        // a loop without a remainder is vectorised
+                        for (Index_t c{0}; c < x.get_nb_components(); ++c) {
+                            for_each("muGrid::scal_field", x, block,
+                                     Op{factors, values + c * block});
+                        }
                     }
                 }
 

@@ -166,6 +166,9 @@ def elastic_stencil(dim, nb_grid_pts):
         block = -(np.outer(d, d) + 0.5 * np.eye(dim)) / (d @ d) ** 2
         stencil[tuple(i + 1 for i in offset)] = block
         stencil[(1,) * dim] -= block
+    # Real coefficients add up to zero only within rounding: the symbol at
+    # zero frequency then has an inverse, of huge entries
+    stencil[(1,) * dim] *= 1 + 8 * np.finfo(float).eps
     return stencil
 
 
@@ -175,12 +178,17 @@ def elastic_stencil(dim, nb_grid_pts):
 @pytest.mark.parametrize("nb_modes", [(1, 7), (3, 200), (65, 128), (300, 5),
                                       (1, 1, 3), (2, 40, 9), (33, 64, 12),
                                       (129, 8, 8)])
-def test_green_symbol(kernels, nb_modes, dtype, device):
+# The tables may list the frequencies in any order, zero anywhere
+@pytest.mark.parametrize("shift", [0, 1])
+def test_green_symbol(kernels, shift, nb_modes, dtype, device):
     skip_if_gpu_unavailable(device)
     dim = len(nb_modes)
     nb_grid_pts = [max(2 * (nb_modes[0] - 1), 1)] + list(nb_modes[1:])
     q = [np.arange(nb_modes[0]) / nb_grid_pts[0]]
     q += [np.fft.fftfreq(n) for n in nb_modes[1:]]
+    q = [np.roll(table, shift) for table in q]
+    zero = np.ravel_multi_index([shift % n for n in nb_modes], nb_modes,
+                                order="F")
     nb = int(np.prod(nb_modes))
     field = random_complex(np.random.default_rng(5), (dim, nb), dtype)
     stencil = elastic_stencil(dim, nb_grid_pts)
@@ -195,7 +203,7 @@ def test_green_symbol(kernels, nb_modes, dtype, device):
 
     native, kokkos = run_both(kernels, device, kernel, [field, *q], (0,))
     # zero frequency is projected out
-    np.testing.assert_array_equal(kokkos[0][:, 0], 0)
+    np.testing.assert_array_equal(kokkos[0][:, zero], 0)
     # Against each mode's own magnitude: a wrong long wavelength does not
     # hide behind, nor spoil, the others. Single precision is accurate to
     # 1e-4 on a device, which both sides use.
@@ -205,7 +213,7 @@ def test_green_symbol(kernels, nb_modes, dtype, device):
                  2e-7 if device == "cpu" else 2e-4)
     assert np.all(error <= tolerance * scale)
     if nb > 1:
-        assert scale[1:].min() > 0
+        assert np.delete(scale, zero).min() > 0
 
 
 @pytest.mark.parametrize("device",

@@ -746,9 +746,10 @@ namespace muGrid {
                         sum_lines(team, line, nb_lines, sums);
 
                         // The mode of zero frequency is the null space of
-                        // the operator, and projected out
+                        // the operator, and projected out. The tables may
+                        // have it at any index.
                         const auto is_zero{[&](const int i, const int j) {
-                            bool zero{j == 0 && load_constant(q[0] + j) == Real(0) &&
+                            bool zero{load_constant(q[0] + j) == Real(0) &&
                                       load_constant(q[1] + i % n1) == Real(0)};
                             if constexpr (Dim > 2) {
                                 zero = zero && load_constant(q[2] + i / n1) == Real(0);
