@@ -241,6 +241,28 @@ def test_fields_that_do_not_fit_are_refused(kernels):
             operation(x, z)
 
 
+@pytest.mark.parametrize("name", ["native", "kokkos"])
+def test_collections_must_be_initialised(kernels, name):
+    """There is no memory to work on before"""
+    collection = muGrid.LocalFieldCollection(2, "m")
+    x = collection.real_field("x")
+    y = collection.real_field("y")
+    kernels(name)
+    for operation in (lambda: linalg.axpy(1.0, x, y),
+                      lambda: linalg.scal(2.0, x),
+                      lambda: linalg.axpby(1.0, x, 2.0, y),
+                      lambda: linalg.copy(x, y),
+                      lambda: linalg.vecdot(x, y),
+                      lambda: linalg.norm_sq(x),
+                      lambda: linalg.axpy_norm_sq(1.0, x, y),
+                      lambda: linalg.pipelined_cg_dots(x, y, y)):
+        # the second wording is that of the native scal and axpby
+        with pytest.raises(RuntimeError, match="not been initialised" if
+                           name == "kokkos" else
+                           "not been initialised|unknown number of entries"):
+            operation()
+
+
 def test_the_switch(kernels):
     kernels("kokkos")
     assert muGrid.kokkos.linalg_enabled()

@@ -65,7 +65,12 @@ namespace muGrid {
                     const char * asked{std::getenv("MUGRID_LINALG_BACKEND")};
                     state = is_built() && asked != nullptr &&
                             std::string{asked} == "kokkos";
-                    switch_state.store(state, std::memory_order_relaxed);
+                    // a choice made with set_enabled in the meantime stays
+                    int current{-1};
+                    if (!switch_state.compare_exchange_strong(
+                            current, state, std::memory_order_relaxed)) {
+                        state = current;
+                    }
                 }
                 return state == 1;
             }
@@ -119,6 +124,13 @@ namespace muGrid {
                 };
 
                 Box box_of(const char * name, const Field & field) {
+                    if (!field.get_collection().is_initialised()) {
+                        // it has no pixels yet, and no memory
+                        throw FieldError(
+                            std::string(name) +
+                            ": the FieldCollection for field '" +
+                            field.get_name() + "' has not been initialised");
+                    }
                     Box box{};
                     box.nb_dof =
                         field.get_nb_components() * field.get_nb_sub_pts();
