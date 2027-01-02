@@ -43,22 +43,21 @@
 #include "core/exception.hh"
 #include "memory/gpu_runtime.hh"
 #include "memory/allocation_profiler.hh"
+#include "memory/memory_plan.hh"
 
 namespace muGrid {
 
-    namespace {
-        //! Canonical device-pool key for the active device, matching the space
-        //! string a device Field uses (see Field::get_device_string), so
-        //! chokepoint-recorded allocations land in the same profiler pool.
-        std::string current_device_space() {
+    std::string current_device_space() {
 #if defined(MUGRID_ENABLE_CUDA)
-            return "cuda:" + std::to_string(gpu_get_device());
+        return "cuda:" + std::to_string(gpu_get_device());
 #elif defined(MUGRID_ENABLE_HIP)
-            return "rocm:" + std::to_string(gpu_get_device());
+        return "rocm:" + std::to_string(gpu_get_device());
 #else
-            return "device";
+        return "device";
 #endif
-        }
+    }
+
+    namespace {
 
         //! One set_device_allocator() call. Shared by the allocator state
         //! (while current) and by every pointer it produced, so `ctx` is
@@ -129,6 +128,11 @@ namespace muGrid {
         if (bytes == 0) {
             return nullptr;
         }
+        // Labelled buffers are work areas, which the memory plan sees
+        // here; the buffer of a field is seen by its Array
+        if (label != nullptr) {
+            memory::before_allocate(label, current_device_space(), bytes);
+        }
         void * ptr{nullptr};
         auto & state{allocator_state()};
         std::shared_ptr<Registration> registration{};
@@ -146,8 +150,14 @@ namespace muGrid {
                     "External device allocator failed to allocate " +
                     std::to_string(bytes) + " bytes");
             }
-            std::lock_guard<std::mutex> lock{state.mutex};
-            state.external_ptrs.emplace(ptr, std::move(registration));
+            try {
+                std::lock_guard<std::mutex> lock{state.mutex};
+                state.external_ptrs.emplace(ptr, registration);
+            } catch (...) {
+                registration->allocator.deallocate(registration->allocator.ctx,
+                                                   ptr);
+                throw;
+            }
         }
         if (ptr == nullptr) {
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
@@ -167,8 +177,17 @@ namespace muGrid {
         // here outside the allocator-state lock to avoid nesting; recording is
         // a cheap no-op when disabled.
         if (label != nullptr) {
-            AllocationProfiler::instance().record_alloc(
-                ptr, label, current_device_space(), bytes);
+            try {
+                AllocationProfiler::instance().record_alloc(
+                    ptr, label, current_device_space(), bytes);
+                memory::after_allocate(ptr, label, current_device_space(),
+                                       bytes);
+            } catch (...) {
+                // the caller gets no pointer that it could free; this also
+                // takes back what is recorded
+                device_deallocate(ptr);
+                throw;
+            }
         }
         return ptr;
     }
@@ -178,6 +197,7 @@ namespace muGrid {
             return;
         }
         AllocationProfiler::instance().record_free(ptr);
+        memory::before_free(ptr);
         auto & state{allocator_state()};
         std::shared_ptr<Registration> owner{};
         {

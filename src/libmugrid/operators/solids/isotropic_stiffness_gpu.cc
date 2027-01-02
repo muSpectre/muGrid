@@ -952,6 +952,9 @@ Real * average_scratch(Index_t n_reals) {
     if (n_reals > cap) {
         if (ptr) {
             device_deallocate(ptr);
+            // Before allocating: the memory plan may refuse the larger one
+            ptr = nullptr;
+            cap = 0;
         }
         ptr = static_cast<Real *>(device_allocate(
             n_reals * sizeof(Real), "stiffness-average-scratch"));

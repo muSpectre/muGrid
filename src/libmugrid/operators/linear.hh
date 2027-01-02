@@ -441,18 +441,18 @@ namespace muGrid {
      */
     const GlobalFieldCollection &
     check_fields(const Field & input, const Field & output,
-                 const std::string & operator_name,
+                 const char * operator_name,
                  const bool is_transpose = false) const {
       const auto & input_collection = input.get_collection();
       if (&input_collection != &output.get_collection()) {
-        throw RuntimeError(operator_name +
+        throw RuntimeError(std::string{operator_name} +
                            ": input and output fields must belong to the same "
                            "field collection");
       }
       const auto * global_fc =
           dynamic_cast<const GlobalFieldCollection *>(&input_collection);
       if (global_fc == nullptr) {
-        throw RuntimeError(operator_name + " requires GlobalFieldCollection");
+        throw RuntimeError(std::string{operator_name} + " requires GlobalFieldCollection");
       }
       if (global_fc->get_spatial_dim() != this->get_spatial_dim()) {
         throw RuntimeError(
@@ -477,10 +477,10 @@ namespace muGrid {
      * @param operator_name Name used in the error message.
      */
     void check_transpose_weights(const std::vector<Real> & weights,
-                                 const std::string & operator_name) const {
+                                 const char * operator_name) const {
       if (!weights.empty() &&
           static_cast<Index_t>(weights.size()) != this->get_nb_quad_pts()) {
-        throw RuntimeError(operator_name + ": transpose weights must have one "
+        throw RuntimeError(std::string{operator_name} + ": transpose weights must have one "
                            "entry per quadrature point (" +
                            std::to_string(this->get_nb_quad_pts()) +
                            "), got " + std::to_string(weights.size()));
@@ -501,7 +501,7 @@ namespace muGrid {
      */
     void check_ghost_requirement(const GlobalFieldCollection & collection,
                                  const bool & is_transpose,
-                                 const std::string & operator_name) const {
+                                 const char * operator_name) const {
       const GhostRequirement requirement{
           is_transpose ? this->get_transpose_ghost_requirement()
                        : this->get_apply_ghost_requirement()};

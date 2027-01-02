@@ -125,6 +125,7 @@ install(FILES
     muGrid/DeviceMemory.py
     muGrid/Field.py
     muGrid/linalg.py
+    muGrid/memory.py
     muGrid/MemoryProfiler.py
     muGrid/Multigrid.py
     muGrid/MultigridCoarsening.py

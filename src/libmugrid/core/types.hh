@@ -39,6 +39,10 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
+#include <iterator>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 
 // Compiler compatibility macros
@@ -140,8 +144,226 @@ namespace muGrid {
     //! constant used to explicitly denote unknown positive integers
     constexpr static Dim_t Unknown{-1};
 
-    //! Type used for shapes and strides
-    using Shape_t = std::vector<Index_t>;
+    /**
+     * Type used for shapes and strides: a short list of indices that lives
+     * in the object itself. It is what std::vector<Index_t> was here
+     * before, without the allocation from the heap that every shape and
+     * every set of strides cost when a kernel asked a field for them, and
+     * it converts from and to that vector. It holds up to `max_size`
+     * entries; more is a std::length_error.
+     */
+    class Shape_t {
+       public:
+        using value_type = Index_t;
+        using size_type = std::size_t;
+        using difference_type = std::ptrdiff_t;
+        using reference = Index_t &;
+        using const_reference = const Index_t &;
+        using pointer = Index_t *;
+        using const_pointer = const Index_t *;
+        using iterator = Index_t *;
+        using const_iterator = const Index_t *;
+        using reverse_iterator = std::reverse_iterator<iterator>;
+        using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+
+        //! Component axes, sub-points and grid axes of a field come to
+        //! eight at most
+        static constexpr size_type max_size{16};
+
+        Shape_t() = default;
+        explicit Shape_t(size_type count, Index_t value = 0) {
+            this->resize(count, value);
+        }
+        Shape_t(std::initializer_list<Index_t> values) {
+            this->assign(values.begin(), values.end());
+        }
+        template <class Iterator,
+                  class = typename std::iterator_traits<
+                      Iterator>::iterator_category>
+        Shape_t(Iterator first, Iterator last) {
+            this->assign(first, last);
+        }
+        // NOLINTNEXTLINE: shapes come as vectors from many places
+        Shape_t(const std::vector<Index_t> & values) {
+            this->assign(values.begin(), values.end());
+        }
+        //! From grid indices and coordinates (DynCoord), entry by entry
+        template <class Coord,
+                  class = decltype(std::declval<const Coord &>().get_dim())>
+        explicit Shape_t(const Coord & coord) {
+            for (int i{0}; i < static_cast<int>(coord.get_dim()); ++i) {
+                this->push_back(static_cast<Index_t>(coord[i]));
+            }
+        }
+        // NOLINTNEXTLINE: and go to them
+        operator std::vector<Index_t>() const {
+            return std::vector<Index_t>(this->begin(), this->end());
+        }
+
+        size_type size() const { return this->count; }
+        bool empty() const { return this->count == 0; }
+        void reserve(size_type count) const { check(count); }
+        void clear() { this->count = 0; }
+        void resize(size_type new_count, Index_t value = 0) {
+            check(new_count);
+            for (size_type i{this->count}; i < new_count; ++i) {
+                this->values[i] = value;
+            }
+            this->count = new_count;
+        }
+
+        reference operator[](size_type i) { return this->values[i]; }
+        const_reference operator[](size_type i) const {
+            return this->values[i];
+        }
+        reference at(size_type i) {
+            if (i >= this->count) {
+                throw std::out_of_range("Shape_t::at");
+            }
+            return this->values[i];
+        }
+        const_reference at(size_type i) const {
+            if (i >= this->count) {
+                throw std::out_of_range("Shape_t::at");
+            }
+            return this->values[i];
+        }
+        reference front() { return this->values[0]; }
+        const_reference front() const { return this->values[0]; }
+        reference back() { return this->values[this->count - 1]; }
+        const_reference back() const { return this->values[this->count - 1]; }
+        pointer data() { return this->values; }
+        const_pointer data() const { return this->values; }
+
+        iterator begin() { return this->values; }
+        const_iterator begin() const { return this->values; }
+        const_iterator cbegin() const { return this->values; }
+        iterator end() { return this->values + this->count; }
+        const_iterator end() const { return this->values + this->count; }
+        const_iterator cend() const { return this->values + this->count; }
+        reverse_iterator rbegin() { return reverse_iterator(this->end()); }
+        const_reverse_iterator rbegin() const {
+            return const_reverse_iterator(this->end());
+        }
+        reverse_iterator rend() { return reverse_iterator(this->begin()); }
+        const_reverse_iterator rend() const {
+            return const_reverse_iterator(this->begin());
+        }
+
+        void push_back(Index_t value) {
+            check(this->count + 1);
+            this->values[this->count++] = value;
+        }
+        template <class... Args>
+        reference emplace_back(Args &&... args) {
+            this->push_back(Index_t(std::forward<Args>(args)...));
+            return this->back();
+        }
+        void pop_back() { --this->count; }
+
+        template <class Iterator>
+        void assign(Iterator first, Iterator last) {
+            this->count = 0;
+            for (; first != last; ++first) {
+                this->push_back(static_cast<Index_t>(*first));
+            }
+        }
+
+        //! Insert `value` before `position`
+        iterator insert(const_iterator position, Index_t value) {
+            return this->insert(position, size_type{1}, value);
+        }
+        //! Insert `nb` copies of `value` before `position`
+        iterator insert(const_iterator position, size_type nb,
+                        Index_t value) {
+            const size_type at{this->open(position, nb)};
+            for (size_type i{0}; i < nb; ++i) {
+                this->values[at + i] = value;
+            }
+            return this->values + at;
+        }
+        //! Insert a range before `position`
+        template <class Iterator,
+                  class = typename std::iterator_traits<
+                      Iterator>::iterator_category>
+        iterator insert(const_iterator position, Iterator first,
+                        Iterator last) {
+            // a range may allow one pass only, so it is not counted first
+            Shape_t entries{};
+            entries.assign(first, last);
+            const size_type at{this->open(position, entries.size())};
+            for (size_type i{0}; i < entries.size(); ++i) {
+                this->values[at + i] = entries[i];
+            }
+            return this->values + at;
+        }
+        iterator insert(const_iterator position,
+                        std::initializer_list<Index_t> list) {
+            return this->insert(position, list.begin(), list.end());
+        }
+        iterator erase(const_iterator position) {
+            return this->erase(position, position + 1);
+        }
+        iterator erase(const_iterator first, const_iterator last) {
+            const size_type at{static_cast<size_type>(first - this->values)};
+            const size_type nb{static_cast<size_type>(last - first)};
+            for (size_type i{at}; i + nb < this->count; ++i) {
+                this->values[i] = this->values[i + nb];
+            }
+            this->count -= nb;
+            return this->values + at;
+        }
+
+        friend bool operator==(const Shape_t & a, const Shape_t & b) {
+            if (a.count != b.count) {
+                return false;
+            }
+            for (size_type i{0}; i < a.count; ++i) {
+                if (a.values[i] != b.values[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        friend bool operator!=(const Shape_t & a, const Shape_t & b) {
+            return !(a == b);
+        }
+
+       protected:
+        static void check(size_type count) {
+            if (count > max_size) {
+                throw std::length_error(
+                    "A shape holds at most 16 entries");
+            }
+        }
+        //! Make room for `nb` entries before `position`; returns its index
+        size_type open(const_iterator position, size_type nb) {
+            const size_type at{static_cast<size_type>(position - this->values)};
+            // in this order nothing overflows
+            check(nb);
+            check(this->count + nb);
+            for (size_type i{this->count}; i-- > at;) {
+                this->values[i + nb] = this->values[i];
+            }
+            this->count += nb;
+            return at;
+        }
+
+        Index_t values[max_size];
+        size_type count{0};
+    };
+
+    //! Shapes print as "(3, 3, 2)"
+    template <class Stream,
+              class = decltype(std::declval<Stream &>() << Index_t{})>
+    Stream & operator<<(Stream & os, const Shape_t & shape) {
+        os << "(";
+        for (std::size_t i{0}; i < shape.size(); ++i) {
+            os << (i ? ", " : "") << shape[i];
+        }
+        os << ")";
+        return os;
+    }
 
 }  // namespace muGrid
 

@@ -846,6 +846,9 @@ Real* reduction_scratch(int slot, Index_t n_reals) {
     if (n_reals > scratch.cap[slot]) {
         if (scratch.ptr[slot]) {
             device_deallocate(scratch.ptr[slot]);
+            // Before allocating: the memory plan may refuse the larger one
+            scratch.ptr[slot] = nullptr;
+            scratch.cap[slot] = 0;
         }
         // Route through the device allocator chokepoint so this scratch shares
         // the single owner/pool and is visible to the allocation profiler.

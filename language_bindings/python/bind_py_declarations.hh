@@ -37,6 +37,18 @@
 #define LANGUAGE_BINDINGS_LIBMUGRID_PYTHON_BIND_PY_DECLARATIONS_HH_
 
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+
+#include "core/types.hh"
+
+namespace pybind11 {
+  namespace detail {
+    //! A shape is a Python sequence of integers, as the vector it was
+    template <>
+    struct type_caster<muGrid::Shape_t>
+        : list_caster<muGrid::Shape_t, muGrid::Index_t> {};
+  }  // namespace detail
+}  // namespace pybind11
 
 namespace py = pybind11;
 

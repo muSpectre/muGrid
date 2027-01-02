@@ -46,6 +46,7 @@
 #define SRC_LIBMUGRID_MEMORY_DEVICE_ALLOC_HH_
 
 #include <cstddef>
+#include <string>
 
 namespace muGrid {
 
@@ -104,6 +105,12 @@ namespace muGrid {
      * "fft-nd-scratch").
      */
     void * device_allocate(std::size_t bytes, const char * label = nullptr);
+
+    /**
+     * Name of the memory of the active device ("cuda:0"), as in the device
+     * string of a field. The memory plan and the profiler know it by this.
+     */
+    std::string current_device_space();
 
     //! Free memory obtained from device_allocate().
     void device_deallocate(void * ptr);

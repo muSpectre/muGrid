@@ -33,6 +33,7 @@
  *
  */
 
+#include "bind_py_declarations.hh"
 #include "core/types.hh"
 #include "field/field_typed.hh"
 #include "linalg/linalg.hh"

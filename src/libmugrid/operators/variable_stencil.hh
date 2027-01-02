@@ -270,32 +270,32 @@ namespace muGrid {
         variable_stencil::Geometry validate(const Field & stencil,
                                             const Field & x, const Field & y,
                                             bool device) const {
-            const std::string op{operator_name()};
+            const auto op{[]() { return std::string{operator_name()}; }};
             const auto * fc = dynamic_cast<const GlobalFieldCollection *>(
                 &x.get_collection());
             if (fc == nullptr) {
-                throw RuntimeError{op + ": the fields must live on a "
+                throw RuntimeError{op() + ": the fields must live on a "
                                         "GlobalFieldCollection"};
             }
             if (fc->get_spatial_dim() != Dim) {
                 std::stringstream err{};
-                err << op << ": the fields are " << fc->get_spatial_dim()
+                err << op() << ": the fields are " << fc->get_spatial_dim()
                     << "-dimensional";
                 throw RuntimeError{err.str()};
             }
             if (&stencil.get_collection() != fc ||
                 &y.get_collection() != fc) {
-                throw RuntimeError{op + ": stencil, x and y must live on the "
+                throw RuntimeError{op() + ": stencil, x and y must live on the "
                                         "same field collection"};
             }
             if (&x == &y) {
-                throw RuntimeError{op + ": x and y must be different fields"};
+                throw RuntimeError{op() + ": x and y must be different fields"};
             }
             for (const Field * f : {&x, &y}) {
                 if (f->get_nb_sub_pts() != 1 ||
                     f->get_nb_components() != this->nb_components) {
                     std::stringstream err{};
-                    err << op << ": field '" << f->get_name() << "' has "
+                    err << op() << ": field '" << f->get_name() << "' has "
                         << f->get_nb_components() << " component(s) on "
                         << f->get_nb_sub_pts() << " sub-point(s); expected "
                         << this->nb_components
@@ -307,7 +307,7 @@ namespace muGrid {
             if (stencil.get_nb_sub_pts() != 1 ||
                 stencil.get_nb_components() != nb_entries) {
                 std::stringstream err{};
-                err << op << ": the stencil field '" << stencil.get_name()
+                err << op() << ": the stencil field '" << stencil.get_name()
                     << "' has " << stencil.get_nb_components()
                     << " component(s) on " << stencil.get_nb_sub_pts()
                     << " sub-point(s); expected " << nb_entries
@@ -338,7 +338,7 @@ namespace muGrid {
             for (Dim_t a{Dim - 1}; a >= 0; --a) {
                 if (ghosts_left[a] < 1 || ghosts_right[a] < 1) {
                     std::stringstream err{};
-                    err << op << ": the collection needs at least one ghost "
+                    err << op() << ": the collection needs at least one ghost "
                         << "layer on each side of axis " << a << " (has "
                         << ghosts_left[a] << " left, " << ghosts_right[a]
                         << " right)";

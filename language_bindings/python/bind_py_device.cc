@@ -33,12 +33,14 @@
  *
  */
 
+#include "bind_py_declarations.hh"
 #include <cstdint>
 
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
 #include "memory/allocation_profiler.hh"
+#include "memory/memory_plan.hh"
 #include "memory/device.hh"
 #include "memory/device_alloc.hh"
 #include "memory/memory_info.hh"
@@ -176,6 +178,66 @@ void add_device_classes(py::module & mod) {
             muGrid::device_deallocate(reinterpret_cast<void *>(ptr));
         },
         "ptr"_a, "Free a pointer previously returned by device_allocate().");
+
+    // --- Memory plan ------------------------------------------------------
+    {
+        namespace memory = muGrid::memory;
+        auto sub{mod.def_submodule(
+            "memory",
+            "Plan and commit: every buffer of muGrid is requested while the "
+            "problem is set up. After commit() a new buffer raises a "
+            "MemoryError, or is recorded if not strict.")};
+        auto to_list{[](const std::vector<memory::Request> & requests) {
+            py::list result{};
+            for (auto & request : requests) {
+                py::dict entry{};
+                entry["label"] = request.label;
+                entry["space"] = request.space;
+                entry["bytes"] = request.bytes;
+                entry["recommit"] = request.recommit;
+                result.append(entry);
+            }
+            return result;
+        }};
+        sub.def("commit", &memory::commit,
+                "End the set-up: from now on a new buffer is refused (or "
+                "recorded, if not strict).");
+        sub.def("reset", &memory::reset,
+                "Back to the set-up, with an empty record of late "
+                "allocations.");
+        sub.def("is_committed", &memory::is_committed);
+        sub.def("is_strict", &memory::is_strict);
+        sub.def("set_strict", &memory::set_strict, "strict"_a,
+                "Whether a buffer asked for after the commit is refused "
+                "(True, the default) or granted and recorded.");
+        sub.def(
+            "plan", [to_list]() { return to_list(memory::get_plan()); },
+            "The buffers that are alive, largest first: a list of dicts "
+            "with 'label', 'space' and 'bytes'.");
+        sub.def("nb_bytes", &memory::get_nb_bytes, "space"_a = "cpu",
+                "Bytes alive in a space ('cpu', 'cuda:0', ...).");
+        sub.def(
+            "late_allocations",
+            [to_list]() { return to_list(memory::get_late_allocations()); },
+            "The buffers asked for after the commit: inside recommit(), "
+            "or while not strict.");
+        sub.def("nb_heap_allocations", &memory::get_nb_heap_allocations,
+                "Allocations from the heap by muGrid since the process "
+                "started, or -1 unless built with "
+                "MUGRID_COUNT_HEAP_ALLOCATIONS.");
+        py::class_<memory::Recommit>(sub, "_Recommit")
+            .def(py::init<const std::string &>(), "reason"_a);
+        // Python has an exception for this
+        py::register_exception_translator([](std::exception_ptr pointer) {
+            try {
+                if (pointer) {
+                    std::rethrow_exception(pointer);
+                }
+            } catch (const muGrid::MemoryError & error) {
+                PyErr_SetString(PyExc_MemoryError, error.what());
+            }
+        });
+    }
 
     // --- Field allocation profiling --------------------------------------
     using muGrid::AllocationProfiler;

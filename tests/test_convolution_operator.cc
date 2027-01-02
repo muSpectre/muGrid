@@ -43,9 +43,14 @@
 #include "collection/field_collection_global.hh"
 #include "field/field_typed.hh"
 
+#include "memory/array.hh"
 
-#include <random>
+#include <array>
 #include <cmath>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
 
 namespace muGrid {
 
@@ -1258,6 +1263,60 @@ namespace muGrid {
       CHECK_LT(std::abs(result - expected), 1e-10);
     }
   }
+
+#if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
+  /* ---------------------------------------------------------------------- */
+  /* The weights of a transpose are in a device buffer that is kept. Each    */
+  /* thread needs its own, or it computes with the weights of another one.   */
+  /* ---------------------------------------------------------------------- */
+  TEST_CASE("device_transpose_with_weights_on_several_threads") {
+    constexpr int nb_threads{4};
+    constexpr int nb_repetitions{200};
+    std::array<Index_t, nb_threads> nb_wrong{};
+    std::array<std::string, nb_threads> errors{};
+    std::vector<std::thread> threads{};
+    for (int id{0}; id < nb_threads; ++id) {
+      threads.emplace_back([id, &nb_wrong, &errors]() {
+        try {
+          GlobalFieldCollection collection{
+              DynGridIndex{6, 6},       DynGridIndex{8, 8},
+              DynGridIndex{-1, -1},     {{"quad", 2}},
+              DynGridIndex{1, 1},       DynGridIndex{1, 1},
+              Device::gpu()};
+          auto & quad{dynamic_cast<TypedField<Real, DefaultDeviceSpace> &>(
+              collection.real_field("quad", 1, "quad"))};
+          auto & nodal{dynamic_cast<TypedField<Real, DefaultDeviceSpace> &>(
+              collection.real_field("nodal", 1))};
+          const std::vector<Real> ones(quad.get_buffer_size(), 1.);
+          deep_copy<Real, DefaultDeviceSpace, HostSpace>(
+              quad.view().data(), ones.data(), ones.size());
+          // every quadrature point takes the value of its own node
+          const std::vector<Real> coefficients{1., 1.};
+          const GenericLinearOperator op{Shape_t{0, 0}, coefficients,
+                                         Shape_t{1, 1}, 1, 2, 1};
+          std::vector<Real> result(nodal.get_buffer_size());
+          for (int repetition{0}; repetition < nb_repetitions; ++repetition) {
+            const Real weight{static_cast<Real>(1 + id + 10 * repetition)};
+            op.transpose(quad, nodal, {weight, weight});
+            deep_copy<Real, HostSpace, DefaultDeviceSpace>(
+                result.data(), nodal.view().data(), result.size());
+            // the first pixel that is not a ghost
+            nb_wrong[id] += result[9] != 2. * weight;
+          }
+        } catch (const std::exception & error) {
+          errors[id] = error.what();
+        }
+      });
+    }
+    for (auto & thread : threads) {
+      thread.join();
+    }
+    for (int id{0}; id < nb_threads; ++id) {
+      CHECK_EQ(errors[id], "");
+      CHECK_EQ(nb_wrong[id], 0);
+    }
+  }
+#endif
 
   }  // namespace convolution_operator
   TEST_SUITE_END();

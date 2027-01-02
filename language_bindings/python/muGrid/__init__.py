@@ -88,6 +88,7 @@ has_gpu = _muGrid.has_gpu
 has_netcdf = _muGrid.has_netcdf
 has_kokkos = _muGrid.has_kokkos
 kokkos = _muGrid.kokkos
+from . import memory  # noqa: E402, F401
 host_arch = _muGrid.host_arch
 device_arch = _muGrid.device_arch
 
@@ -360,6 +361,7 @@ __all__ = [
     "has_netcdf",
     "has_kokkos",
     "kokkos",
+    "memory",
     "netcdf_backend",
     "netcdf_version",
     "version_string",

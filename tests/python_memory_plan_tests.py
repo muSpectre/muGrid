@@ -1,0 +1,385 @@
+"""
+The memory plan: every buffer is requested while the problem is set up.
+
+After `muGrid.memory.commit()` a request for a buffer is an error. The tests
+run kernels and solves with the plan committed and strict, and, in a build
+with MUGRID_COUNT_HEAP_ALLOCATIONS, count what they take from the heap.
+"""
+
+import numpy as np
+import pytest
+
+import muGrid
+from muGrid import linalg, memory
+from muGrid.Solvers import conjugate_gradients
+
+comm = muGrid.Communicator.world() if muGrid.has_mpi else muGrid.Communicator()
+
+counts_heap = pytest.mark.skipif(
+    memory.nb_heap_allocations() < 0,
+    reason="muGrid was built without MUGRID_COUNT_HEAP_ALLOCATIONS")
+
+
+@pytest.fixture(autouse=True)
+def fresh_plan():
+    """Every test starts in the set-up and leaves it so"""
+    memory.reset()
+    memory.set_strict(True)
+    yield
+    memory.reset()
+    memory.set_strict(True)
+
+
+def make_problem(nb_grid_pts=(8, 6, 5), dtype=np.float64):
+    dim = len(nb_grid_pts)
+    decomposition = muGrid.CartesianDecomposition(
+        comm, [nb_grid_pts[0] * comm.size] + list(nb_grid_pts[1:]),
+        [comm.size] + [1] * (dim - 1), (1,) * dim, (1,) * dim,
+        nb_sub_pts={"quad": 8 if dim == 3 else 4})
+    fields = {
+        "x": decomposition.real_field("x", dtype=dtype),
+        "y": decomposition.real_field("y", dtype=dtype),
+        "z": decomposition.real_field("z", dtype=dtype),
+        "v": decomposition.real_field("v", (dim,), dtype=dtype),
+        "w": decomposition.real_field("w", (dim,), dtype=dtype),
+        "g": decomposition.real_field("g", (dim,), "quad", dtype=dtype),
+        "lam": decomposition.real_field("lam", dtype=dtype),
+        "mu": decomposition.real_field("mu", dtype=dtype),
+    }
+    rng = np.random.default_rng(7 + comm.rank)
+    for field in fields.values():
+        field.sg[...] = rng.random(field.sg.shape)
+    return decomposition, fields
+
+
+def test_the_plan_lists_the_buffers():
+    before = memory.nb_bytes("cpu")
+    collection = muGrid.GlobalFieldCollection((16, 8))
+    field = collection.real_field("a field with a name", (3,))
+    plan = memory.plan()
+    mine = [entry for entry in plan
+            if entry["label"] == "a field with a name"]
+    assert len(mine) == 1
+    assert mine[0]["bytes"] == 8 * 3 * 16 * 8 == field.s.nbytes
+    assert mine[0]["space"] == "cpu"
+    assert memory.nb_bytes("cpu") == before + 8 * 3 * 16 * 8
+    # largest first
+    sizes = [entry["bytes"] for entry in plan]
+    assert sizes == sorted(sizes, reverse=True)
+    assert "a field with a name" in memory.format_plan()
+    del field, collection
+    assert memory.nb_bytes("cpu") == before
+
+
+def test_a_buffer_after_the_commit_is_refused():
+    collection = muGrid.GlobalFieldCollection((8, 8))
+    early = collection.real_field("early")
+    assert not memory.is_committed()
+    memory.commit()
+    assert memory.is_committed()
+    with pytest.raises(MemoryError, match="'late'.*after the memory plan"):
+        collection.real_field("late")
+    # what exists is used as before, and freeing is not asking
+    early.s[...] = 1.0
+    assert linalg.norm_sq(early) == 64.0
+    assert memory.late_allocations() == []
+
+    # changing the problem is said, and recorded
+    with memory.recommit("one more field"):
+        collection.real_field("added")
+    late = memory.late_allocations()
+    assert [entry["bytes"] for entry in late] == [8 * 64]
+    assert late[0]["recommit"] and "one more field" in late[0]["label"]
+    with pytest.raises(MemoryError):
+        collection.real_field("later still")
+
+    memory.reset()
+    assert not memory.is_committed() and memory.late_allocations() == []
+    collection.real_field("after the reset")
+
+
+def test_a_buffer_has_the_reason_of_the_scope_it_is_in():
+    collection = muGrid.GlobalFieldCollection((8, 8))
+    memory.commit()
+    with memory.recommit("outer"):
+        collection.real_field("a")
+        with memory.recommit("inner"):
+            collection.real_field("b")
+        collection.real_field("c")
+    with pytest.raises(MemoryError):
+        collection.real_field("d")
+    assert [entry["label"] for entry in memory.late_allocations()] == [
+        "a (outer)", "b (inner)", "c (outer)"]
+
+
+def test_not_strict_records_instead():
+    collection = muGrid.GlobalFieldCollection((8, 8))
+    memory.set_strict(False)
+    assert not memory.is_strict()
+    memory.commit()
+    collection.real_field("tolerated", (2,))
+    late = memory.late_allocations()
+    assert [(entry["label"], entry["bytes"], entry["recommit"])
+            for entry in late] == [("tolerated", 2 * 8 * 64, False)]
+
+
+def kernels(decomposition, f):
+    dim = len(decomposition.nb_domain_grid_pts)
+    laplace = muGrid.LaplaceOperator(dim, -1.0)
+    gradient = muGrid.FEMGradientOperator(dim, [1.0] * dim)
+    stiffness = (muGrid.IsotropicStiffnessOperator3D if dim == 3
+                 else muGrid.IsotropicStiffnessOperator2D)([1.0] * dim)
+    return {
+        "axpy": lambda: linalg.axpy(0.5, f["x"], f["y"]),
+        "scal": lambda: linalg.scal(0.999, f["x"]),
+        "axpby": lambda: linalg.axpby(0.5, f["x"], 0.5, f["y"]),
+        "copy": lambda: linalg.copy(f["x"], f["z"]),
+        "vecdot": lambda: linalg.vecdot(f["v"], f["w"]),
+        "norm_sq": lambda: linalg.norm_sq(f["v"]),
+        "norm_inf": lambda: linalg.norm_inf(f["v"]),
+        "axpy_norm_sq": lambda: linalg.axpy_norm_sq(0.1, f["x"], f["y"]),
+        "pipelined_cg_dots": lambda: linalg.pipelined_cg_dots(
+            f["x"], f["y"], f["z"]),
+        "ghost exchange": lambda: decomposition.communicate_ghosts(f["v"]),
+        "laplace": lambda: laplace.apply(f["x"], f["y"]),
+        "gradient": lambda: gradient.apply(f["x"], f["g"]),
+        "divergence": lambda: gradient.transpose(f["g"], f["x"]),
+        "stiffness": lambda: stiffness.apply(
+            f["v"], f["lam"], f["mu"], f["w"]),
+    }
+
+
+@pytest.mark.parametrize("dim", [2, 3])
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_kernels_ask_for_nothing(dim, dtype):
+    """With the plan committed and strict, every kernel runs: none asks
+    for a buffer, at its first call or later. (What they take from the
+    heap is counted in the C++ tests: from here, every call through a
+    binding allocates on its own.)"""
+    decomposition, fields = make_problem((8, 6, 5)[:dim], dtype)
+    operations = kernels(decomposition, fields)
+    if dtype == np.float32:  # the gradient operator is double only
+        del operations["gradient"], operations["divergence"]
+    memory.commit()
+    for operation in operations.values():
+        for call in range(2):
+            operation()
+    assert memory.late_allocations() == []
+
+
+def solve(decomposition, fields, maxiter=500):
+    laplace = muGrid.LaplaceOperator(len(decomposition.nb_domain_grid_pts),
+                                     -1.0)
+
+    def hessp(x, ax):
+        decomposition.communicate_ghosts(x)
+        laplace.apply(x, ax)
+
+    fields["y"].sg[...] = 0
+    rhs = fields["x"]
+    rhs.s[...] -= comm.sum(float(rhs.s.sum())) / comm.sum(rhs.s.size)
+    iterations = []
+    conjugate_gradients(comm, decomposition, rhs, fields["y"], hessp=hessp,
+                        rtol=1e-6, maxiter=maxiter,
+                        callback=lambda it, *args: iterations.append(it))
+    return len(iterations)
+
+
+def test_a_solve_asks_for_nothing_after_its_work_fields_exist():
+    """The work fields of a solver are made by its first solve, which so
+    belongs to the set-up; every later solve runs with the plan committed"""
+    decomposition, fields = make_problem()
+    first = solve(decomposition, fields)
+    assert first > 3
+    labels = [entry["label"] for entry in memory.plan()]
+    assert any(label.startswith("cg-work") for label in labels)
+    memory.commit()
+    assert solve(decomposition, fields) == first
+    assert memory.late_allocations() == []
+
+
+def test_a_first_solve_after_the_commit_names_what_it_lacks():
+    decomposition, fields = make_problem()
+    memory.commit()
+    with pytest.raises(MemoryError, match="cg-work"):
+        solve(decomposition, fields)
+
+
+def test_transforms_ask_for_no_buffer_after_the_first():
+    """The work areas of a transform grow with the first transform of the
+    largest field, which so belongs to the set-up. (Its backend still takes
+    small work areas from the heap per call; they become part of the plan
+    with the exchange buffers.)"""
+    engine = muGrid.FFTEngine([8 * comm.size, 6, 4], comm)
+    real = engine.real_space_field("real")
+    fourier = engine.fourier_space_field("fourier")
+    real.s[...] = np.random.default_rng(3).random(real.s.shape)
+    reference = np.array(real.s)
+    engine.fft(real, fourier)
+    engine.ifft(fourier, real)
+    real.s[...] = reference
+    memory.commit()
+    for call in range(2):
+        engine.fft(real, fourier)
+        engine.ifft(fourier, real)
+        real.s[...] *= engine.normalisation
+        np.testing.assert_allclose(real.s, reference, atol=1e-12)
+    assert memory.late_allocations() == []
+
+
+@pytest.mark.skipif(comm.size == 1,
+                    reason="one process transforms without work areas")
+def test_a_first_transform_after_the_commit_names_its_work_area():
+    engine = muGrid.FFTEngine([8 * comm.size, 6, 4], comm)
+    real = engine.real_space_field("real")
+    fourier = engine.fourier_space_field("fourier")
+    memory.commit()
+    with pytest.raises(MemoryError, match="fft-work-area"):
+        engine.fft(real, fourier)
+
+
+@counts_heap
+def test_the_heap_counter_counts():
+    collection = muGrid.GlobalFieldCollection((4, 4))
+    before = memory.nb_heap_allocations()
+    collection.real_field("counted")
+    assert memory.nb_heap_allocations() > before
+
+
+def test_stiffness_takes_long_rows_in_pieces():
+    """The fused stiffness kernel accumulates a row in a buffer on the
+    stack, 256 nodes at a time. A grid with 300 nodes along the row gives
+    what the same problem gives with that axis as a slow one."""
+    if comm.size > 1:
+        pytest.skip("one process: the two grids are decomposed differently")
+    rng = np.random.default_rng(5)
+    displacement = rng.random((3, 4, 5, 300))
+    lam, mu = rng.random((4, 5, 300)) + 1, rng.random((4, 5, 300)) + 1
+    forces = []
+    for long_last in (True, False):
+        shape = (4, 5, 300) if long_last else (300, 5, 4)
+        decomposition = muGrid.CartesianDecomposition(
+            comm, shape, (1, 1, 1), (1, 1, 1), (1, 1, 1))
+        u = decomposition.real_field("u", (3,))
+        f = decomposition.real_field("f", (3,))
+        lam_field = decomposition.real_field("lam")
+        mu_field = decomposition.real_field("mu")
+        if long_last:
+            u.s[:, 0] = displacement
+            lam_field.s[0], mu_field.s[0] = lam, mu
+        else:  # the same body with its axes, and its components, reversed
+            u.s[:, 0] = displacement.transpose(0, 3, 2, 1)[::-1]
+            lam_field.s[0] = lam.transpose(2, 1, 0)
+            mu_field.s[0] = mu.transpose(2, 1, 0)
+        for field in (u, lam_field, mu_field):
+            decomposition.communicate_ghosts(field)
+        muGrid.IsotropicStiffnessOperator3D([1.0, 1.0, 1.0]).apply(
+            u, lam_field, mu_field, f)
+        force = np.array(f.s[:, 0])
+        forces.append(force if long_last
+                      else force[::-1].transpose(0, 3, 2, 1))
+    assert np.abs(forces[0]).max() > 0.1
+    np.testing.assert_allclose(forces[1], forces[0], rtol=1e-11, atol=1e-12)
+
+
+@pytest.fixture
+def cupy():
+    """CuPy, in a process with a GPU of muGrid's own backend"""
+    if not muGrid.has_gpu:
+        pytest.skip("needs a GPU build")
+    module = pytest.importorskip("cupy")
+    try:
+        if not module.is_available():
+            pytest.skip("needs a GPU")
+    except Exception:
+        pytest.skip("needs a GPU")
+    return module
+
+
+def test_device_buffers_name_their_device(cupy):
+    """Those of operators and transforms too, which belong to no field"""
+    device = muGrid.Device.gpu()
+    collection = muGrid.GlobalFieldCollection(
+        (8, 8), nb_ghosts_left=(1, 1), nb_ghosts_right=(1, 1), device=device)
+    x, y = collection.real_field("x"), collection.real_field("y")
+    muGrid.GenericLinearOperator([0, 0], np.ones((1, 1, 1, 2, 2))).apply(x, y)
+    engine = muGrid.FFTEngine((16, 16, 16), comm, device=device)
+    real = engine.real_space_field("r")
+    engine.fft(real, engine.fourier_space_field("f"))
+    buffers = memory.plan()
+    if comm.size > 1:
+        assert "fft-work-area" in [entry["label"] for entry in buffers]
+    spaces = {entry["space"] for entry in buffers} - {"cpu"}
+    assert spaces and all(":" in space for space in spaces), spaces
+
+
+@pytest.mark.parametrize("work_area", ["linalg-reduction-scratch",
+                                       "stiffness-average-scratch"])
+def test_a_refused_device_work_area_is_forgotten(cupy, work_area):
+    """A work area that has to grow is freed first. If the larger one was
+    refused, its address was used nevertheless by the next smaller call,
+    which then wrote into whatever had been allocated there since."""
+    def problem(nb_grid_pts):
+        collection = muGrid.GlobalFieldCollection(
+            (nb_grid_pts,) * 3, nb_ghosts_left=(1,) * 3,
+            nb_ghosts_right=(1,) * 3, device=muGrid.Device.gpu())
+        u = collection.real_field("u", (3,))
+        lam, mu = collection.real_field("lam"), collection.real_field("mu")
+        for field in (u, lam, mu):
+            field.sg[...] = 1.0
+        return u, lam, mu
+
+    stiffness = muGrid.IsotropicStiffnessOperator3D([1.0] * 3)
+
+    def run(u, lam, mu):
+        if work_area.startswith("linalg"):
+            return linalg.norm_sq(u)
+        return np.array(stiffness.average_stress(
+            u, lam, mu, [1.0] + [0.0] * 8))
+
+    def sizes():
+        return [entry["bytes"] for entry in memory.plan()
+                if entry["label"] == work_area]
+
+    small = problem(8)
+    expected = run(*small)
+    # the reductions have two areas, of which an earlier test may have left
+    # the one that this does not use
+    nb_areas = len(sizes())
+    # a grid whose work area is larger than any an earlier test left
+    nb_grid_pts = 16
+    while True:
+        large = problem(nb_grid_pts)
+        memory.commit()
+        try:
+            run(*large)
+        except MemoryError:
+            break
+        memory.reset()
+        nb_grid_pts *= 2
+        assert nb_grid_pts <= 256
+    assert len(sizes()) == nb_areas - 1
+    memory.reset()
+    np.testing.assert_allclose(run(*small), expected)
+    assert len(sizes()) == nb_areas  # a new one, not the address of the old one
+
+
+def test_device_transpose_with_weights_asks_once(cupy):
+    """The weights go to the device in a buffer that is kept: it was a new
+    one in every call, all of which the committed plan refused"""
+    collection = muGrid.GlobalFieldCollection(
+        (6, 6), sub_pts={"quad": 2}, nb_ghosts_left=(1, 1),
+        nb_ghosts_right=(1, 1), device=muGrid.Device.gpu())
+    operator = muGrid.GenericLinearOperator(
+        [0, 0], np.arange(1.0, 17.0).reshape((2, 2, 2, 2)))
+    nodal = collection.real_field("nodal")
+    quad = collection.real_field("quad", (2,), "quad")
+    quad.sg[...] = 1.0
+    operator.transpose(quad, nodal, [0.5, 2.0])
+    memory.commit()
+    for weights in ([0.5, 2.0], [3.0, 1.0]):
+        operator.transpose(quad, nodal, weights)
+        stencil = np.arange(1.0, 17.0).reshape((2, 2, 2, 2))
+        expected = np.einsum("cqij,q->", stencil, weights)
+        np.testing.assert_allclose(nodal.s.get(), expected)
+    assert memory.late_allocations() == []

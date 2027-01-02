@@ -39,13 +39,44 @@
 
 // Include cassert first as some headers use assert
 #include <cassert>
+#include <map>
 
 #include "operators/generic.hh"
 #include "collection/field_collection_global.hh"
 #include "memory/array.hh"
+#include "memory/device_alloc.hh"
 #include "memory/gpu_runtime.hh"
 
 namespace muGrid {
+
+    namespace {
+        /**
+         * Device buffer for the quadrature weights of a transpose, one per
+         * thread and device: threads that shared one would compute with the
+         * weights of each other. Kept between calls, so that only the first
+         * one of a thread (or one with more weights) asks the memory plan for
+         * it; never freed, like the other device scratch buffers.
+         */
+        Real * weights_scratch(std::size_t nb_weights) {
+            struct Scratch {
+                Real * ptr{nullptr};
+                std::size_t size{0};
+            };
+            thread_local std::map<int, Scratch> per_device;
+            Scratch & scratch{per_device[gpu_get_device()]};
+            if (nb_weights > scratch.size) {
+                if (scratch.ptr != nullptr) {
+                    device_deallocate(scratch.ptr);
+                    scratch.ptr = nullptr;
+                    scratch.size = 0;
+                }
+                scratch.ptr = static_cast<Real *>(device_allocate(
+                    nb_weights * sizeof(Real), "transpose-weights-scratch"));
+                scratch.size = nb_weights;
+            }
+            return scratch.ptr;
+        }
+    }  // namespace
 
     /* ---------------------------------------------------------------------- */
     void GenericLinearOperator::apply(
@@ -169,16 +200,13 @@ namespace muGrid {
             this->transpose_on_device<DefaultDeviceSpace, T>(
                 quad_data, nodal_data, alpha, params, nullptr);
         } else {
-            Array<Real, DefaultDeviceSpace> d_weights(weights.size());
+            Real * d_weights{weights_scratch(weights.size())};
             deep_copy<Real, DefaultDeviceSpace, HostSpace>(
-                d_weights.data(), weights.data(), weights.size());
+                d_weights, weights.data(), weights.size());
             this->transpose_on_device<DefaultDeviceSpace, T>(
-                quad_data, nodal_data, alpha, params, d_weights.data());
-            // The kernel launch is asynchronous; synchronize before
-            // d_weights is destroyed. With an external device allocator
-            // (e.g. a cupy memory pool) deallocation does not synchronize
-            // the device, so the in-flight kernel would read recycled
-            // memory.
+                quad_data, nodal_data, alpha, params, d_weights);
+            // The kernel launch is asynchronous, and the next call
+            // overwrites or replaces the buffer
             GPU_STREAM_SYNCHRONIZE_DEFAULT();
         }
     }

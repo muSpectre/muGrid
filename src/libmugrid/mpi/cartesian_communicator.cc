@@ -354,7 +354,7 @@ namespace muGrid {
                 buffer = nullptr;
                 current_size = 0;
             }
-            buffer = device_allocate(size);
+            buffer = device_allocate(size, "halo-buffer");
             current_size = size;
         }
         return static_cast<char *>(buffer);

@@ -277,16 +277,16 @@ namespace muGrid {
                  const TypedFieldBase<T, Space> & moments,
                  const TypedFieldBase<T, Space> & grads,
                  std::array<Index_t, Dim> & nb_with_ghosts) const {
-            const std::string op{operator_name()};
+            const auto op{[]() { return std::string{operator_name()}; }};
             auto * fc = dynamic_cast<const GlobalFieldCollection *>(
                 &rho.get_collection());
             if (!fc) {
-                throw RuntimeError{op + " requires GlobalFieldCollection"};
+                throw RuntimeError{op() + " requires GlobalFieldCollection"};
             }
             if (&moments.get_collection() != &rho.get_collection() ||
                 &grads.get_collection() != &rho.get_collection()) {
                 throw RuntimeError{
-                    op + ": rho, moments and moment_gradients must live on the "
+                    op() + ": rho, moments and moment_gradients must live on the "
                          "same field collection"};
             }
             const auto left = fc->get_nb_ghosts_left();
@@ -296,7 +296,7 @@ namespace muGrid {
             for (Dim_t d = 0; d < Dim; ++d) {
                 if (left[d] < 1 || right[d] < 1) {
                     throw RuntimeError{
-                        op + " requires at least 1 ghost cell on each side of "
+                        op() + " requires at least 1 ghost cell on each side of "
                              "every axis"};
                 }
                 // Handed out per axis of the kernels: the grid axes in
@@ -305,21 +305,21 @@ namespace muGrid {
                 interior[Dim - 1 - d] = with_ghosts[d] - 2;
             }
             auto check_components = [&op](const TypedFieldBase<T, Space> & f,
-                                          const std::string & what) {
+                                          const char * what) {
                 if (f.get_nb_components() != NB_NODAL_MOMENTS) {
                     throw RuntimeError{
-                        op + ": " + what + " must have " +
+                        op() + ": " + what + " must have " +
                         std::to_string(NB_NODAL_MOMENTS) + " components, got " +
                         std::to_string(f.get_nb_components())};
                 }
                 if (f.get_nb_sub_pts() != 1) {
                     throw RuntimeError{
-                        op + ": " + what + " must have one sub-point per "
+                        op() + ": " + what + " must have one sub-point per "
                         "pixel, got " + std::to_string(f.get_nb_sub_pts())};
                 }
             };
             if (rho.get_nb_components() != 1 || rho.get_nb_sub_pts() != 1) {
-                throw RuntimeError{op +
+                throw RuntimeError{op() +
                                    ": rho must be a scalar (1-component) field "
                                    "on one sub-point per pixel"};
             }

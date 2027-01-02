@@ -204,7 +204,7 @@ namespace muGrid {
     }
 
     void CartesianDecomposition::check_field_is_of_this_collection(
-        const Field & field, const std::string & operation) const {
+        const Field & field, const char * operation) const {
         if (&field.get_collection() != &this->collection) {
             std::stringstream s;
             s << "Field `" << field.get_name() << "` does not belong to this "

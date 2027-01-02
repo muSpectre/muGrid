@@ -33,6 +33,7 @@
  *
  */
 
+#include "bind_py_declarations.hh"
 #include "mpi/communicator.hh"
 
 #include <pybind11/pybind11.h>

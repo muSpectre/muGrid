@@ -33,6 +33,7 @@
  *
  */
 
+#include "bind_py_declarations.hh"
 #include <sstream>
 
 #include <pybind11/pybind11.h>

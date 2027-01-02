@@ -249,7 +249,7 @@ namespace muGrid {
         //! without ghost regions) would have interior data scrambled;
         //! reject them up front.
         void check_field_is_of_this_collection(
-            const Field & field, const std::string & operation) const;
+            const Field & field, const char * operation) const;
     };
 }  // namespace muGrid
 

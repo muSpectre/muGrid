@@ -647,6 +647,54 @@ muGrid.fft_normalization(nb_grid_pts)      # -> 1 / prod(nb_grid_pts)
 muGrid.get_hermitian_grid_pts(nb_grid_pts) # -> half-complex grid size (last axis halved)
 ```
 
+## Memory plan
+
+```python
+muGrid.memory.plan()              # live buffers: [{"label", "space", "bytes"}, ...]
+muGrid.memory.format_plan()       # the same as a table with totals
+muGrid.memory.nb_bytes("cpu")     # bytes alive in a space ("cpu", "cuda:0", ...)
+muGrid.memory.commit()            # end of the set-up
+muGrid.memory.recommit(reason)    # context manager: change the problem
+muGrid.memory.late_allocations()  # buffers asked for after the commit
+muGrid.memory.set_strict(False)   # record them instead of raising
+muGrid.memory.reset()             # back to the set-up
+```
+
+Every buffer of µGrid, on the host and on a GPU, is requested while the
+problem is set up: the buffers of fields, and the work areas of operators,
+exchanges and transforms. `plan()` lists them with the name of the field or
+work area, so a job can be sized against the memory of a node.
+
+After `commit()` a request for a new buffer raises a `MemoryError` that names
+the buffer. Nothing is enforced before `commit()` is called, so interactive
+work is not affected.
+
+```python
+decomposition = muGrid.CartesianDecomposition(...)
+fields = ...
+conjugate_gradients(...)          # the first solve makes the work fields
+muGrid.memory.commit()
+for step in steps:
+    conjugate_gradients(...)      # allocates nothing; a new buffer raises
+with muGrid.memory.recommit("refine the grid"):
+    finer = muGrid.CartesianDecomposition(...)
+```
+
+Some work areas take their size from the first call and so belong to the
+set-up: the work fields of a solver (made by its first solve), and the work
+areas of a distributed FFT (made by the first transform of the largest
+field).
+
+The kernels of an iteration (`muGrid.linalg`, the stencil, gradient and
+stiffness operators, the ghost exchange) also take nothing from the heap
+behind the plan: shapes and strides live in the object that asks for them,
+and the stiffness kernel accumulates a row on the stack. A build with
+`-DMUGRID_COUNT_HEAP_ALLOCATIONS=ON` counts allocations from the heap
+(`muGrid.memory.nb_heap_allocations()`, `-1` otherwise), and the tests use it
+to hold that line (not on Windows). Two things are outside it for now: the FFT backend takes
+small work areas from the heap per transform, and pybind11 takes a few small
+blocks to find a single-precision overload.
+
 ## File I/O
 
 ### FileIONetCDF

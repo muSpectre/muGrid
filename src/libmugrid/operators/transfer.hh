@@ -285,19 +285,19 @@ namespace muGrid {
         static std::array<internal::TransferGridInfo<Dim>, 2>
         validate(const Field & coarse_field, const Field & fine_field,
                  bool device = false) {
-            const std::string op{operator_name()};
+            const auto op{[]() { return std::string{operator_name()}; }};
 
             auto as_global = [&op](const Field & field, const char * which) {
                 const auto * fc = dynamic_cast<const GlobalFieldCollection *>(
                     &field.get_collection());
                 if (fc == nullptr) {
-                    throw RuntimeError{op + ": the " + which +
+                    throw RuntimeError{op() + ": the " + which +
                                        " field must live on a "
                                        "GlobalFieldCollection"};
                 }
                 if (fc->get_spatial_dim() != Dim) {
                     std::stringstream err{};
-                    err << op << ": the " << which << " field is "
+                    err << op() << ": the " << which << " field is "
                         << fc->get_spatial_dim() << "-dimensional";
                     throw RuntimeError{err.str()};
                 }
@@ -312,7 +312,7 @@ namespace muGrid {
                                       fine_field.get_nb_sub_pts()};
             if (nb_dof != fine_nb_dof) {
                 std::stringstream err{};
-                err << op << ": the coarse field carries " << nb_dof
+                err << op() << ": the coarse field carries " << nb_dof
                     << " scalar(s) per pixel but the fine field carries "
                     << fine_nb_dof
                     << "; a grid transfer acts component-wise and cannot "
@@ -350,7 +350,7 @@ namespace muGrid {
                     const Dim_t kernel_dir{Dim - 1 - dir};
                     if (ghosts_left[dir] < 1 or ghosts_right[dir] < 1) {
                         std::stringstream err{};
-                        err << op << ": the " << names[side]
+                        err << op() << ": the " << names[side]
                             << " collection needs at least one ghost layer on "
                                "each side of axis "
                             << dir << " (has " << ghosts_left[dir] << " left, "
@@ -374,7 +374,7 @@ namespace muGrid {
                 if (info[1].nb_interior[kernel_dir] !=
                     2 * info[0].nb_interior[kernel_dir]) {
                     std::stringstream err{};
-                    err << op << ": grids are not nested on axis " << dir
+                    err << op() << ": grids are not nested on axis " << dir
                         << " — the fine subdomain has "
                         << info[1].nb_interior[kernel_dir]
                         << " points where twice the coarse subdomain's "
@@ -387,7 +387,7 @@ namespace muGrid {
                 }
                 if (fine_loc[dir] != 2 * coarse_loc[dir]) {
                     std::stringstream err{};
-                    err << op << ": grids are not nested on axis " << dir
+                    err << op() << ": grids are not nested on axis " << dir
                         << " — the fine subdomain starts at global index "
                         << fine_loc[dir] << " where twice the coarse "
                         << "subdomain's start " << coarse_loc[dir] << " is "
