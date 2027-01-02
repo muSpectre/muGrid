@@ -635,6 +635,11 @@ namespace muGrid {
                     Index_t rs[3], ms[3];
                     Index_t mom_stride_c;
                     T cell_volume;
+                    // The quadrature in the precision of the kernel, held
+                    // by the kernel: the tables of the element are host
+                    // data that a device cannot read
+                    T N[Q::NbQuad][Q::NbNodes];
+                    T W[Q::NbQuad];
                     //! Offset of corner n of a cell from its first corner
                     KOKKOS_INLINE_FUNCTION Index_t
                     shift(const Index_t n) const {
@@ -665,10 +670,9 @@ namespace muGrid {
                                     T rho_q{};
                                     for (Index_t n{0}; n < Q::NbNodes; ++n) {
                                         rho_q +=
-                                            static_cast<T>(Q::shape(q, n)) *
-                                            rho[e0 + shift(n)];
+                                            N[q][n] * rho[e0 + shift(n)];
                                     }
-                                    const T w{static_cast<T>(Q::weight(q))};
+                                    const T w{W[q]};
                                     if (c == 0) {
                                         T pv{rho_q * rho_q};
                                         for (Index_t j{0};
@@ -677,8 +681,7 @@ namespace muGrid {
                                             pv *= rho_q;
                                         }
                                     }
-                                    const T wN{
-                                        w * static_cast<T>(Q::shape(q, c))};
+                                    const T wN{w * N[q][c]};
                                     T p{rho_q};
                                     for (Index_t j{0}; j < NB_NODAL_MOMENTS;
                                          ++j) {
@@ -711,7 +714,8 @@ namespace muGrid {
                     Index_t rho_stride_z, Index_t mom_stride_x,
                     Index_t mom_stride_y, Index_t mom_stride_z,
                     Index_t mom_stride_c, T cell_volume) {
-                    const NodalMoments<T, Element> body{
+                    using Q = MomentQuadrature<Element>;
+                    NodalMoments<T, Element> body{
                         rho,
                         moments,
                         moment_gradients,
@@ -719,7 +723,15 @@ namespace muGrid {
                         {rho_stride_x, rho_stride_y, rho_stride_z},
                         {mom_stride_x, mom_stride_y, mom_stride_z},
                         mom_stride_c,
-                        cell_volume};
+                        cell_volume,
+                        {},
+                        {}};
+                    for (Index_t q{0}; q < Q::NbQuad; ++q) {
+                        body.W[q] = static_cast<T>(Q::weight(q));
+                        for (Index_t n{0}; n < Q::NbNodes; ++n) {
+                            body.N[q][n] = static_cast<T>(Q::shape(q, n));
+                        }
+                    }
                     run_on(device, [&](const auto & execution) {
                         for_lines(execution, "muGrid::nodal_moments", ny * nz,
                                   0, nx, body);
