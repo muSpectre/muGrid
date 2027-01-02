@@ -1291,9 +1291,9 @@ class FFTEngine:
         largest field it has transformed. This sizes them during the set-up,
         so that transforms of such fields ask for no buffer once
         ``muGrid.memory.commit()`` was called. It transforms a pair of
-        temporary fields once and frees them. On one process it does nothing
-        on the host, where a transform needs no work areas; on a device the
-        transform has a scratch buffer there too.
+        temporary fields once and frees them. It does nothing where a
+        transform needs no work areas: on one process, on the host. (On a
+        device, the transform has a scratch buffer there too.)
 
         Parameters
         ----------
@@ -1304,8 +1304,10 @@ class FFTEngine:
         sub_pt : str, optional
             Their sub-point type. Default: "pixel".
         """
-        if self.communicator.size == 1 and not (
-                self.real_space_collection.is_on_device):
+        on_device = self.real_space_collection.is_on_device
+        # The axis-by-axis variant of the backend does need them
+        if (self.communicator.size == 1 and not on_device
+                and self.backend_name == "PocketFFT"):
             return
         real_dtype = np.dtype(dtype)
         complex_dtype = (np.complex64 if real_dtype == np.float32
@@ -1320,6 +1322,11 @@ class FFTEngine:
             self.fft(real, fourier)
             self.ifft(fourier, real)
         finally:
+            if on_device:
+                # The transforms may still run, and an external allocator can
+                # hand out the memory of the fields as soon as it is freed
+                _muGrid.device_synchronize(
+                    self.real_space_collection.device.device_id)
             del real, fourier
             self.real_space_collection.pop_field(name)
             self.fourier_space_collection.pop_field(name)

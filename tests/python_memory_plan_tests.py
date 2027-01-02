@@ -347,8 +347,33 @@ def test_a_prepared_engine_transforms_without_a_new_buffer():
     before = Counter(entry["label"] for entry in memory.plan())
     engine.prepare((3,))
     added = Counter(entry["label"] for entry in memory.plan()) - before
-    # only work areas came, and on one process, which needs none, nothing
-    assert set(added) == (set() if comm.size == 1 else {"fft-work-area"})
+    # only work areas came, and nothing on one process, which needs none
+    # unless the backend transforms axis by axis (MUGRID_FFT_NO_ND)
+    needs_none = comm.size == 1 and engine.backend_name == "PocketFFT"
+    assert set(added) == (set() if needs_none else {"fft-work-area"})
+    real.s[...] = np.random.default_rng(3).random(real.s.shape)
+    reference = np.array(real.s)
+    memory.commit()
+    engine.fft(real, fourier)
+    engine.ifft(fourier, real)
+    np.testing.assert_allclose(real.s * engine.normalisation, reference,
+                               atol=1e-12)
+    assert memory.late_allocations() == []
+
+
+@pytest.mark.parametrize("nb_grid_pts", [(8,), (8, 6), (8, 6, 4)])
+def test_a_prepared_axis_by_axis_engine_asks_for_nothing(monkeypatch,
+                                                         nb_grid_pts):
+    """A backend without transforms of several axes needs the work areas on
+    one process too"""
+    monkeypatch.setenv("MUGRID_FFT_NO_ND", "1")
+    shape = (nb_grid_pts[0] * comm.size,) + nb_grid_pts[1:]
+    if len(shape) == 1 and comm.size > 1:
+        pytest.skip("1D transforms are serial")
+    engine = muGrid.FFTEngine(shape, comm)
+    real = engine.real_space_field("real", (3,))
+    fourier = engine.fourier_space_field("fourier", (3,))
+    engine.prepare((3,))
     real.s[...] = np.random.default_rng(3).random(real.s.shape)
     reference = np.array(real.s)
     memory.commit()
@@ -692,3 +717,30 @@ def test_a_prepared_block_preconditioner_asks_for_nothing(request, device,
     prec.apply(r, z)
     assert float(abs(z.s).max()) > 0
     assert memory.late_allocations() == []
+
+
+def test_preparing_an_engine_frees_no_field_in_use(cupy):
+    """On one process a transform on a device returns before it is done. An
+    allocator with a pool could hand out the memory of the temporary fields
+    while the transform still writes them."""
+    idle = []
+    blocks = {}
+
+    def allocate(nb_bytes):
+        block = cupy.cuda.Memory(nb_bytes)
+        blocks[block.ptr] = block
+        return block.ptr
+
+    def deallocate(ptr):
+        idle.append(cupy.cuda.Stream.null.done)
+        cupy.cuda.Stream.null.synchronize()
+        del blocks[ptr]
+
+    engine = muGrid.FFTEngine([128] * 3, comm, device=muGrid.Device.gpu())
+    engine.prepare((3,))  # makes the scratch and the plans, which may wait
+    muGrid.set_device_allocator(allocate, deallocate)
+    try:
+        engine.prepare((3,))
+    finally:
+        muGrid.clear_device_allocator()
+    assert len(idle) >= 2 and all(idle), idle

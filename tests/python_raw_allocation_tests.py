@@ -33,6 +33,23 @@ def test_the_sources_allocate_only_where_the_plan_sees_it():
     ("GPU_MALLOC(&p, bytes);", "device allocation"),
     ("auto * values = new Real[n];", "array new"),
     ("T * values{new std::complex<double>[n]};", "array new"),
+    ("auto ** rows = new double*[n];", "array new"),
+    ("auto ** rows = new const Real * [n];", "array new"),
+    ("auto * values = new(std::nothrow) Real[n];", "array new"),
+    # markers of comments and strings that are none
+    ('const char * url = "https://example.org"; auto * p = malloc(8);',
+     "malloc"),
+    ('auto a = "/*"; auto * p = malloc(8); auto b = "*/";', "malloc"),
+    ("char quote = '\"'; auto * p = malloc(8); char other = '\"';",
+     "malloc"),
+    ('auto raw = R"(a " quote)"; auto * p = malloc(8); auto b = "";',
+     "malloc"),
+    ("auto n = 1'000; auto * p = malloc(8); auto m = 1'000;", "malloc"),
+    # one allocation on several lines is reported where it starts
+    ("auto * p = malloc\n    (8);", "malloc"),
+    ("cudaMalloc\n    (&p, bytes);", "device allocation"),
+    ("auto * values = new\n    Real[n];", "array new"),
+    ("auto * values = new Real\n    [n];", "array new"),
 ])
 def test_a_raw_allocation_is_found(tmp_path, line, kind):
     source = tmp_path / "src" / "libmugrid" / "operators"
@@ -53,6 +70,11 @@ def test_a_raw_allocation_is_found(tmp_path, line, kind):
     "void * p{device_allocate(bytes, \"halo-buffer\")};",
     "std::array<Real, 3> renewed[2];",
     "this->my_malloc_count(n);",
+    "// it's gone: malloc(bytes), isn't it",
+    'auto text = R"(one " quote and malloc(8))";',
+    "auto * one = new Real{values[0]};",
+    "auto * one = new Real(values[0]);",
+    "auto * one = new Real;\n    values[0] = 1;",
 ])
 def test_what_is_no_raw_allocation_passes(tmp_path, line):
     source = tmp_path / "src" / "libmugrid" / "operators"

@@ -43,21 +43,27 @@ PATTERNS = {
     "device allocation": re.compile(
         r"\b(?:cudaMalloc\w*|hipMalloc\w*|cudaHostAlloc|hipHostMalloc|"
         r"GPU_MALLOC)\s*\("),
-    "array new": re.compile(r"\bnew\s+(?:\(std::nothrow\)\s*)?[\w:<>, ]+\["),
+    "array new": re.compile(
+        r"\bnew(?:\s*\(\s*std::nothrow\s*\)\s*|\s+)[\w:<>,*\s]+\["),
 }
+
+#: Comments and literals. They are matched together, as the marker of one
+#: means nothing inside another. The quote in 1'000 starts no literal.
+COMMENT_OR_LITERAL = re.compile(
+    r"/\*.*?\*/"
+    r"|//[^\n]*"
+    r'|R"(?P<delimiter>[^()\\\s]*)\(.*?\)(?P=delimiter)"'
+    r'|"(?:\\.|[^"\\\n])*"'
+    r"|(?<![0-9a-fA-F])'(?:\\.|[^'\\\n])+'", re.S)
 
 SOURCES = ("src/libmugrid", "language_bindings/python")
 SUFFIXES = {".hh", ".cc", ".cu", ".hip", ".cpp", ".h"}
 
 
 def strip_comments_and_strings(text):
-    """Blank out comments and string literals, keeping the line structure"""
-    def blank(match):
-        return re.sub(r"[^\n]", " ", match.group(0))
-
-    text = re.sub(r"/\*.*?\*/", blank, text, flags=re.S)
-    text = re.sub(r"//[^\n]*", blank, text)
-    return re.sub(r'"(?:\\.|[^"\\\n])*"', blank, text)
+    """Blank out comments and literals, keeping all positions in the text"""
+    return COMMENT_OR_LITERAL.sub(
+        lambda match: re.sub(r"[^\n]", " ", match.group(0)), text)
 
 
 def find_raw_allocations(root):
@@ -70,13 +76,14 @@ def find_raw_allocations(root):
             if path.suffix not in SUFFIXES or relative in ALLOWED:
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
-            code = strip_comments_and_strings(text).split("\n")
-            for number, (line, original) in enumerate(
-                    zip(code, text.split("\n")), start=1):
-                for kind, pattern in PATTERNS.items():
-                    if pattern.search(line):
-                        found.append((relative, number, kind,
-                                      original.strip()))
+            code = strip_comments_and_strings(text)
+            lines = text.split("\n")
+            # in the whole text, as a call may continue on the next line
+            matches = {(code.count("\n", 0, match.start()) + 1, kind)
+                       for kind, pattern in PATTERNS.items()
+                       for match in pattern.finditer(code)}
+            found.extend((relative, number, kind, lines[number - 1].strip())
+                         for number, kind in sorted(matches))
     return found
 
 
