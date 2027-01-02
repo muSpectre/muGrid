@@ -633,10 +633,6 @@ namespace muGrid {
                 throw RuntimeError(err_msg.str());
             }
 
-            // The traversal kernels are given dense row-major pixel
-            // strides.
-            this->check_pixel_storage_order(global_fc, operator_name());
-
             const Index_t nb_nodal_components = nodal_field.get_nb_components();
             const Index_t nb_grad_components =
                 gradient_field.get_nb_components();

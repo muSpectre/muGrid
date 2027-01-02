@@ -894,68 +894,6 @@ namespace muGrid {
     }
   }  // namespace
 
-  // A field whose pixels are stored with the last axis fastest must write a
-  // *canonical* NetCDF file, i.e. one that a field with the usual pixel
-  // order (first axis fastest) reads back correctly. Both fields are filled
-  // and checked by coordinate, so the comparison is about the layout on disk,
-  // not the layout in memory.
-  TEST_CASE("ColumnMajorPixelCanonical") {
-    auto & comm{MPIContext::get_context().comm};
-    const muGrid::FieldCollection::SubPtMap_t nb_sub_pts{{"quad", 2}};
-    const DynGridIndex nb_domain_grid_pts{3, 4};
-    const DynGridIndex nb_subdomain_grid_pts{3, 4};
-    const DynGridIndex subdomain_locations{0, 0};
-    const std::string quad{"quad"};
-    const Index_t nb_components{4};
-    const std::vector<std::string> field_names{"f"};
-
-    // Pixel (ix, iy) at ix + 3 * iy: the first axis is the fastest, which
-    // is not how collections are laid out unless told so
-    const DynGridIndex column_major_strides{1, 3};
-    muGrid::GlobalFieldCollection row_fc{
-        nb_domain_grid_pts, nb_subdomain_grid_pts, subdomain_locations,
-        column_major_strides, nb_sub_pts};
-    CHECK_EQ(row_fc.get_index(DynGridIndex{1, 2}), 7);
-    auto & row_field{dynamic_cast<muGrid::TypedField<Real> &>(
-        row_fc.register_real_field(field_names[0], nb_components, quad))};
-    fill_by_coordinate(row_fc, row_field);
-
-    const std::string file_name{"test_rowmajor_io.nc"};
-    {
-      muGrid::FileIONetCDF w(file_name,
-                             muGrid::FileIOBase::OpenMode::Overwrite, comm);
-      w.register_field_collection(row_fc, field_names);
-      w.append_frame().write(field_names);
-    }
-    muGrid::GlobalFieldCollection chk_fc{nb_domain_grid_pts,
-                                         nb_subdomain_grid_pts,
-                                         subdomain_locations, nb_sub_pts};
-    CHECK_EQ(chk_fc.get_index(DynGridIndex{1, 2}), 6);
-    auto & chk_field{dynamic_cast<muGrid::TypedField<Real> &>(
-        chk_fc.register_real_field(field_names[0], nb_components, quad))};
-    {
-      muGrid::FileIONetCDF r(file_name, muGrid::FileIOBase::OpenMode::Read,
-                             comm);
-      r.register_field_collection(chk_fc, field_names);
-      r.read(0, field_names);
-    }
-    check_by_coordinate(chk_fc, chk_field);
-
-    // ... and back: the canonical file into the other pixel order
-    muGrid::GlobalFieldCollection back_fc{
-        nb_domain_grid_pts, nb_subdomain_grid_pts, subdomain_locations,
-        column_major_strides, nb_sub_pts};
-    auto & back_field{dynamic_cast<muGrid::TypedField<Real> &>(
-        back_fc.register_real_field(field_names[0], nb_components, quad))};
-    {
-      muGrid::FileIONetCDF r(file_name, muGrid::FileIOBase::OpenMode::Read,
-                             comm);
-      r.register_field_collection(back_fc, field_names);
-      r.read(0, field_names);
-    }
-    check_by_coordinate(back_fc, back_field);
-  }
-
   // Reading a variable into a field of a different scalar type must
   // *convert* between the file's external type and the memory type -- the
   // PnetCDF flexible API does so natively and the serial backend dispatches

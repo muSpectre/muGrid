@@ -4,7 +4,7 @@ The memory layout of fields: structure of arrays, in every memory space.
 Each entry of a field (one component on one sub-point) is a block of all
 buffer pixels of its own. The blocks follow each other with the sub-points
 fastest and the component indices after them, last index fastest. Within a
-block the pixels are ordered with their first index fastest. The array views
+block the pixels are ordered with their last index fastest. The array views
 of a field (``.s``, ``.sg``, ...) index (components, sub-point, pixels); the
 layout is in their strides.
 
@@ -118,6 +118,12 @@ def test_there_is_no_choice_of_layout(comm):
         muGrid.GlobalFieldCollection([4, 4], storage_order="soa")
     with pytest.raises(TypeError):
         muGrid.FFTEngine([4, 4], comm, storage_order="soa")
+    # Nor is there one of the pixel order
+    with pytest.raises(TypeError):
+        muGrid.GlobalFieldCollection([4, 3], [4, 3], [0, 0], [1, 4], {})
+    with pytest.raises(TypeError):
+        muGrid.GlobalFieldCollection(
+            [4, 3], [4, 3], [0, 0], pixels_strides=[1, 4], sub_pts={})
     decomposition = _decomposition(comm, [4, 4 * comm.size])
     field = decomposition.real_field("u", (2,))
     assert not hasattr(field._cpp, "storage_order")
@@ -137,27 +143,3 @@ def test_fourier_fields_have_the_layout_too(comm):
     # the half-complex axis last, as the output of numpy.fft.rfftn
     assert view.flags.c_contiguous
     assert engine.nb_fourier_grid_pts[-1] == engine.nb_domain_grid_pts[-1] // 2 + 1
-
-
-def test_stiffness_operator_refuses_first_axis_fastest_pixels():
-    """A collection made directly can be given pixel strides. The kernels
-    would read fields with the first axis fastest at the wrong pixels."""
-
-    def collection(strides):
-        return muGrid.GlobalFieldCollection(
-            [5, 4], [7, 6], [-1, -1], strides, {}, [1, 1], [1, 1])
-
-    operator = muGrid.IsotropicStiffnessOperator2D((1.0, 1.0))
-    macro = [0.0] * 4
-    good, bad = collection([6, 1]), collection([1, 7])
-    fields = {name: (fc.real_field("u", (2,)), fc.real_field("f", (2,)),
-                     fc.real_field("g_shear"), fc.real_field("g_vol"))
-              for name, fc in (("good", good), ("bad", bad))}
-    u, f, g_shear, g_vol = fields["good"]
-    operator.apply_uniform(u, 1.0, 1.0, f)
-    operator.compute_sensitivity(u, macro, u, macro, g_shear, g_vol)
-    u, f, g_shear, g_vol = fields["bad"]
-    with pytest.raises(RuntimeError, match="last axis fastest"):
-        operator.apply_uniform(u, 1.0, 1.0, f)
-    with pytest.raises(RuntimeError, match="last axis fastest"):
-        operator.compute_sensitivity(u, macro, u, macro, g_shear, g_vol)

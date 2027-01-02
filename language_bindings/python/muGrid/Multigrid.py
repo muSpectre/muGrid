@@ -2012,10 +2012,9 @@ def _contiguous_view(field, dim):
 
     muGrid stores a field component by component with the grid points
     innermost and the last axis fastest, so ``field.sg`` is a C-contiguous
-    array ``[components..., sub-points, *grid]`` unless the collection was
-    given pixel strides of its own. Elementwise kernels on it run at memory
-    bandwidth; use it for pointwise operations whose result on the ghosts
-    does not matter."""
+    array ``[components..., sub-points, *grid]``. Elementwise kernels on it run
+    at memory bandwidth; use it for pointwise operations whose result on the
+    ghosts does not matter."""
     del dim  # the view is contiguous as it is
     values = field.sg
     if _array_module(field) is np:
