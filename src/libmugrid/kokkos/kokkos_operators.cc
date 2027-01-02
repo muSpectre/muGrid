@@ -122,23 +122,32 @@ namespace muGrid {
                     kernel(HostExecution{});
                 }
 
-                //! Calls `body(line, x0, x1)` for a whole line, or for one
-                //! entry of one
+                //! Calls `body(line, x0, x1)` for a whole line
                 template <typename Body>
-                struct Lines {
+                struct WholeLine {
                     Body body;
-                    Index_t x_lo, nx;
-                    bool whole;
+                    Index_t x_lo, x_hi;
                     KOKKOS_INLINE_FUNCTION void
-                    operator()(const Index_t i) const {
-                        if (whole) {
-                            body(i, x_lo, x_lo + nx);
-                        } else {
-                            const Index_t x{x_lo + i % nx};
-                            body(i / nx, x, x + 1);
-                        }
+                    operator()(const Index_t line) const {
+                        body(line, x_lo, x_hi);
                     }
                 };
+
+                //! Calls `body(line, x0, x1)` for one entry of a line
+                template <typename Body>
+                struct LineEntry {
+                    Body body;
+                    KOKKOS_INLINE_FUNCTION void
+                    operator()(const Index_t line, const Index_t x) const {
+                        body(line, x, x + 1);
+                    }
+                };
+
+                //! Lines, and entries of each, in a block of device threads:
+                //! the kernels read neighbouring lines, which the threads
+                //! of a block then find in the cache
+                constexpr Index_t BLOCK_LINES{8};
+                constexpr Index_t BLOCK_ENTRIES{32};
 
                 /**
                  * `body(line, x0, x1)` for the entries x_lo <= x < x_hi of
@@ -149,18 +158,32 @@ namespace muGrid {
                 void for_lines(const Execution & execution, const char * name,
                                Index_t nb_lines, Index_t x_lo, Index_t x_hi,
                                const Body & body) {
-                    const Index_t nx{x_hi - x_lo};
-                    if (nb_lines <= 0 || nx <= 0) {
+                    if (nb_lines <= 0 || x_hi <= x_lo) {
                         return;
                     }
-                    const bool whole{Kokkos::SpaceAccessibility<
-                        Execution, Kokkos::HostSpace>::accessible};
-                    Kokkos::parallel_for(
-                        name,
-                        Kokkos::RangePolicy<Execution,
-                                            Kokkos::IndexType<Index_t>>(
-                            execution, 0, whole ? nb_lines : nb_lines * nx),
-                        Lines<Body>{body, x_lo, nx, whole});
+                    if constexpr (Kokkos::SpaceAccessibility<
+                                      Execution,
+                                      Kokkos::HostSpace>::accessible) {
+                        Kokkos::parallel_for(
+                            name,
+                            Kokkos::RangePolicy<Execution,
+                                                Kokkos::IndexType<Index_t>>(
+                                execution, 0, nb_lines),
+                            WholeLine<Body>{body, x_lo, x_hi});
+                    } else {
+                        using Bounds = Kokkos::Array<Index_t, 2>;
+                        Kokkos::parallel_for(
+                            name,
+                            Kokkos::MDRangePolicy<
+                                Execution,
+                                Kokkos::Rank<2, Kokkos::Iterate::Right,
+                                             Kokkos::Iterate::Right>,
+                                Kokkos::IndexType<Index_t>>(
+                                execution, Bounds{0, x_lo},
+                                Bounds{nb_lines, x_hi},
+                                Bounds{BLOCK_LINES, BLOCK_ENTRIES}),
+                            LineEntry<Body>{body});
+                    }
                     execution.fence(name);
                 }
 
