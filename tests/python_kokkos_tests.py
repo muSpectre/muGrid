@@ -170,11 +170,6 @@ def test_kernels_check_their_fields(comm):
     with pytest.raises(RuntimeError, match="ghost layer"):
         muGrid.kokkos.laplace(no_ghosts.real_field("a"),
                               no_ghosts.real_field("b"))
-    first_axis_fastest = muGrid.GlobalFieldCollection(
-        [6, 4], [8, 6], [-1, -1], [1, 8], {}, [1, 1], [1, 1])
-    with pytest.raises(RuntimeError, match="last axis fastest"):
-        muGrid.kokkos.laplace(first_axis_fastest.real_field("a"),
-                              first_axis_fastest.real_field("b"))
 
 
 @with_kokkos

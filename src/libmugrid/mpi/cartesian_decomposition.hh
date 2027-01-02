@@ -39,9 +39,6 @@ namespace muGrid {
      * A ghost layer may be wider than a neighbour's interior; the missing
      * slices are then relayed over several sendrecv steps through the
      * intermediate ranks (see recv_right_sequence).
-     *
-     * The ghost exchange requires row-major pixel storage (last axis
-     * fastest).
      */
     //! State of a ghost exchange in flight (cartesian_decomposition.cc)
     struct PendingGhostExchange;
@@ -88,17 +85,14 @@ namespace muGrid {
         ~CartesianDecomposition() override = default;
 
         //! initialise with known subdomains (e.g. as dictated by an FFT
-        //! library). Locations and sizes exclude ghosts. An empty
-        //! `subdomain_strides` selects row-major pixel strides (last
-        //! axis fastest). Collective: negotiates the ghost
-        //! exchange schedule with the neighbours.
+        //! library). Locations and sizes exclude ghosts. Collective:
+        //! negotiates the ghost exchange schedule with the neighbours.
         void initialise(const DynGridIndex & nb_domain_grid_pts,
                         const DynGridIndex & nb_subdivisions,
                         const DynGridIndex & nb_subdomain_grid_pts_without_ghosts,
                         const DynGridIndex & subdomain_locations_without_ghosts,
                         const DynGridIndex & nb_ghosts_left,
-                        const DynGridIndex & nb_ghosts_right,
-                        const DynGridIndex & subdomain_strides = DynGridIndex{});
+                        const DynGridIndex & nb_ghosts_right);
 
         //! initialise and determine subdomains from subdivisions (balanced
         //! block distribution, see class documentation). Collective.
@@ -256,11 +250,6 @@ namespace muGrid {
         //! reject them up front.
         void check_field_is_of_this_collection(
             const Field & field, const char * operation) const;
-
-        //! Throw unless the field's pixels are row-major (last axis
-        //! fastest, possibly padded), the layout the ghost exchange slices.
-        void check_ghost_layout(const Field & field,
-                                const char * operation) const;
     };
 }  // namespace muGrid
 

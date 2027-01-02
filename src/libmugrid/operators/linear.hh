@@ -524,45 +524,6 @@ namespace muGrid {
         }
       }
     }
-
-    /**
-     * @brief Throws if the collection's pixels are not stored densely in
-     *        row-major (last index fastest) order.
-     *
-     * All stencil traversal code in the concrete operators addresses pixels
-     * of an (n0, n1, n2) buffer, ghosts included, as (i0 * n1 + i1) * n2 +
-     * i2. A collection constructed with custom pixel strides is laid out
-     * differently and would silently produce wrong results, so it must be
-     * rejected.
-     *
-     * @param collection The field collection holding the operator's fields.
-     * @param operator_name Name used in the error message.
-     */
-    void
-    check_pixel_storage_order(const GlobalFieldCollection & collection,
-                              const char * operator_name) const {
-      const auto & pixel_strides{
-          collection.get_pixels_with_ghosts().get_strides()};
-      const auto & nb_pts{
-          collection.get_nb_subdomain_grid_pts_with_ghosts()};
-      Index_t expected_stride{1};
-      for (Dim_t direction{collection.get_spatial_dim() - 1}; direction >= 0;
-           --direction) {
-        if (pixel_strides[direction] != expected_stride) {
-          std::stringstream err_msg{};
-          err_msg << operator_name
-                  << " requires dense row-major (last index fastest) "
-                     "pixel storage, but the field collection has pixel "
-                     "stride "
-                  << pixel_strides[direction] << " on axis " << direction
-                  << " where " << expected_stride
-                  << " was expected. (Collections constructed with custom "
-                     "pixel strides are not supported by this operator.)";
-          throw RuntimeError{err_msg.str()};
-        }
-        expected_stride *= nb_pts[direction];
-      }
-    }
   };
 
 }  // namespace muGrid

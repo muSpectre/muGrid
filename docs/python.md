@@ -247,9 +247,6 @@ flat = a.reshape(-1)
 assert np.shares_memory(flat, a)
 ```
 
-A collection made with pixel strides of its own is laid out as those strides
-say; the operators refuse such fields.
-
 Two things changed since version 1.7. Host fields were arrays of structures
 (components of a pixel next to each other), and the pixels of all fields were
 ordered with their first index fastest. Results, array shapes and NetCDF

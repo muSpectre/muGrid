@@ -640,16 +640,6 @@ void add_global_field_collection(py::module & mod) {
              "nb_ghosts_left"_a = DynGridIndex{},
              "nb_ghosts_right"_a = DynGridIndex{},
              "device"_a = Device::cpu())
-        // Constructor with explicit pixel strides
-        .def(
-            py::init<const DynGridIndex &, const DynGridIndex &, const DynGridIndex &,
-                     const DynGridIndex &, const FieldCollection::SubPtMap_t &,
-                     const DynGridIndex &, const DynGridIndex &, Device>(),
-            "nb_domain_grid_pts"_a, "nb_subdomain_grid_pts"_a,
-            "subdomain_locations"_a, "pixels_strides"_a, "sub_pts"_a,
-            "nb_ghosts_left"_a = DynGridIndex{},
-            "nb_ghosts_right"_a = DynGridIndex{},
-            "device"_a = Device::cpu())
         .def_property_readonly("pixels", &GlobalFieldCollection::get_pixels_with_ghosts)
         .def_property_readonly(
             "nb_ghosts_left",
