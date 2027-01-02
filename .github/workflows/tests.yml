@@ -195,6 +195,17 @@ jobs:
           cd build
           ctest --output-on-failure
 
+      - name: Linear algebra and solvers on the Kokkos kernels
+        run: |
+          source venv/bin/activate
+          export PYTHONPATH=$PWD/build/language_bindings/python:$PWD/language_bindings/python
+          export TESTS_BUILDDIR=$PWD/build/tests
+          export MUGRID_LINALG_BACKEND=kokkos
+          python3 -c "import muGrid; assert muGrid.kokkos.linalg_enabled()"
+          python3 -m pytest -q tests/python_linalg_tests.py \
+            tests/python_linalg_host_tests.py tests/python_solvers_tests.py \
+            tests/python_cg_energy_tests.py tests/python_kokkos_linalg_tests.py
+
   # CUDA compile-only test (no GPU required)
   cuda-compile:
     # Pinned to 24.04 by the CUDA version below, not by preference: NVIDIA
@@ -422,7 +433,18 @@ jobs:
           export PYTHONPATH=$PWD/build/language_bindings/python:$PWD/language_bindings/python
           export TESTS_BUILDDIR=$PWD/build/tests
           python3 -m pytest -v -rs tests/python_kokkos_tests.py \
+            tests/python_kokkos_linalg_tests.py \
             tests/python_lifecycle_matrix_tests.py
+
+      - name: Linear algebra and solvers on the Kokkos kernels, with a GPU
+        run: |
+          source venv/bin/activate
+          export PYTHONPATH=$PWD/build/language_bindings/python:$PWD/language_bindings/python
+          export TESTS_BUILDDIR=$PWD/build/tests
+          export MUGRID_LINALG_BACKEND=kokkos
+          python3 -m pytest -q -rs tests/python_linalg_tests.py \
+            tests/python_linalg_host_tests.py tests/python_solvers_tests.py \
+            tests/python_cg_energy_tests.py
 
       - name: Kokkos kernels on two ranks sharing the GPU
         run: |

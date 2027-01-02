@@ -18,7 +18,9 @@ on:
 # wrapper layer (pytest-cov). The `coverage` job runs a serial and an
 # MPI-enabled build on CPU runners so MPI-only code (e.g. fft/transpose.cc, the
 # cartesian communicator/decomposition) is exercised rather than reported as a
-# false 0%. The `coverage-gpu` job runs on the GPU-equipped runner with MPI
+# false 0%. The MPI build also has Kokkos built in, with its Serial and OpenMP
+# backends; the serial build covers what muGrid does without Kokkos. The
+# `coverage-gpu` job runs on the GPU-equipped runner with MPI
 # enabled, so the device communication paths (contiguous staging in the
 # transposes and the halo exchange) are exercised by the multi-rank ctest runs
 # sharing the single GPU. The runner's stock OpenMPI is not GPU-aware; muGrid
@@ -36,6 +38,11 @@ jobs:
       fail-fast: false
       matrix:
         mpi: ['no', 'yes']
+
+    # Up to eight ranks share the cores of the runner; the Kokkos jobs of
+    # tests.yml run with several threads per rank
+    env:
+      OMP_NUM_THREADS: 1
 
     steps:
       - uses: actions/checkout@v6
@@ -82,6 +89,8 @@ jobs:
             -DMUGRID_ENABLE_COVERAGE=ON \
             -DMUGRID_COUNT_HEAP_ALLOCATIONS=ON \
             -DMUGRID_ENABLE_MPI=${{ matrix.mpi == 'yes' && 'ON' || 'OFF' }} \
+            -DMUGRID_ENABLE_KOKKOS=${{ matrix.mpi == 'yes' && 'ON' || 'OFF' }} \
+            -DMUGRID_KOKKOS_OPENMP=${{ matrix.mpi == 'yes' && 'ON' || 'OFF' }} \
             -DMUGRID_ENABLE_NETCDF=ON \
             -DMUGRID_ENABLE_PYTHON=ON \
             -DMUGRID_ENABLE_TESTS=ON \

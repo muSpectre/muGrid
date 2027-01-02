@@ -1,0 +1,115 @@
+/**
+ * @file   kokkos_detail.hh
+ *
+ * @author Lars Pastewka <lars.pastewka@imtek.uni-freiburg.de>
+ *
+ * @date   02 Jan 2027
+ *
+ * @brief  What the Kokkos kernels share. Includes Kokkos: for kokkos/*.cc only
+ *
+ * Copyright © 2027 Lars Pastewka
+ *
+ * µGrid is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public License as
+ * published by the Free Software Foundation, either version 3, or (at
+ * your option) any later version.
+ *
+ * µGrid is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with µGrid; see the file COPYING. If not, write to the
+ * Free Software Foundation, Inc., 59 Temple Place - Suite 330,
+ * Boston, MA 02111-1307, USA.
+ *
+ * Additional permission under GNU GPL version 3 section 7
+ *
+ * If you modify this Program, or any covered work, by linking or combining it
+ * with proprietary FFT implementations or numerical libraries, containing parts
+ * covered by the terms of those libraries' licenses, the licensors of this
+ * Program grant you additional permission to convey the resulting work.
+ *
+ */
+
+#ifndef SRC_LIBMUGRID_KOKKOS_KOKKOS_DETAIL_HH_
+#define SRC_LIBMUGRID_KOKKOS_KOKKOS_DETAIL_HH_
+
+#include "field/field_typed.hh"
+
+#ifdef MUGRID_WITH_KOKKOS
+#include <Kokkos_Core.hpp>
+
+namespace muGrid {
+    namespace kokkos {
+        namespace detail {
+
+            //! Where Kokkos finds and runs on the fields of a muGrid
+            //! memory space
+            template <typename MemorySpace>
+            struct Spaces;
+
+            template <>
+            struct Spaces<HostSpace> {
+                using memory = Kokkos::HostSpace;
+                // Not the default execution space, which is the device's
+                // in a build with a device backend
+                using execution = Kokkos::DefaultHostExecutionSpace;
+            };
+
+    #if defined(MUGRID_ENABLE_CUDA)
+    #if !defined(KOKKOS_ENABLE_CUDA)
+    #error "muGrid with CUDA needs a Kokkos with its Cuda backend"
+    #endif
+            template <>
+            struct Spaces<CUDASpace> {
+                using memory = Kokkos::CudaSpace;
+                using execution = Kokkos::Cuda;
+            };
+    #elif defined(MUGRID_ENABLE_HIP)
+    #if !defined(KOKKOS_ENABLE_HIP)
+    #error "muGrid with HIP needs a Kokkos with its HIP backend"
+    #endif
+            template <>
+            struct Spaces<ROCmSpace> {
+                using memory = Kokkos::HIPSpace;
+                using execution = Kokkos::HIP;
+            };
+    #endif
+
+            //! A view of memory that belongs to somebody else
+            template <typename T, typename MemorySpace>
+            using Unmanaged = Kokkos::View<
+                T *, typename Spaces<MemorySpace>::memory,
+                Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
+
+            /**
+             * Loops list the pixel indices slowest first, (z, y, x), and the
+             * last one is contiguous in memory. `MDRangePolicy` runs its
+             * first index fastest by default on a device (its default
+             * follows the array layout of the space), which would stride
+             * through memory: the order is named.
+             */
+            template <typename Execution, int Rank>
+            using PixelLoop = Kokkos::MDRangePolicy<
+                Execution, Kokkos::Rank<Rank, Kokkos::Iterate::Right,
+                                        Kokkos::Iterate::Right>>;
+
+            //! The device a field's kernel must run on; -1 for a host field
+            template <typename T, typename MemorySpace>
+            int device_of(const TypedFieldBase<T, MemorySpace> & field) {
+                if constexpr (is_device_space_v<MemorySpace>) {
+                    return field.get_device_id();
+                } else {
+                    (void)field;
+                    return -1;
+                }
+            }
+
+        }  // namespace detail
+    }  // namespace kokkos
+}  // namespace muGrid
+
+#endif  // MUGRID_WITH_KOKKOS
+#endif  // SRC_LIBMUGRID_KOKKOS_KOKKOS_DETAIL_HH_
