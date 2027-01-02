@@ -104,8 +104,8 @@ jobs:
           source venv/bin/activate
           python3 -m pip install .
 
-  # The Kokkos gate: muGrid with Kokkos built in (off by default). Every
-  # test runs in such a build; those of the lifecycle matrix start Kokkos in
+  # The Kokkos gate: every test on the Kokkos kernels, with each of Kokkos'
+  # host backends, and on the native kernels; the tests of the lifecycle matrix start Kokkos in
   # each of their processes and require it finalised, before MPI, however
   # the process starts and ends.
   kokkos:
@@ -195,25 +195,16 @@ jobs:
           cd build
           ctest --output-on-failure
 
-      - name: Linear algebra and solvers on the Kokkos kernels
+      # The native kernels are the way back while they exist
+      - name: Python suite on the native kernels
         run: |
           source venv/bin/activate
           export PYTHONPATH=$PWD/build/language_bindings/python:$PWD/language_bindings/python
           export TESTS_BUILDDIR=$PWD/build/tests
-          export MUGRID_LINALG_BACKEND=kokkos
-          python3 -c "import muGrid; assert muGrid.kokkos.linalg_enabled()"
-          python3 -m pytest -q tests/python_linalg_tests.py \
-            tests/python_linalg_host_tests.py tests/python_solvers_tests.py \
-            tests/python_cg_energy_tests.py tests/python_kokkos_linalg_tests.py
-
-      - name: Whole Python suite on the Kokkos kernels
-        run: |
-          source venv/bin/activate
-          export PYTHONPATH=$PWD/build/language_bindings/python:$PWD/language_bindings/python
-          export TESTS_BUILDDIR=$PWD/build/tests
-          export MUGRID_KERNEL_BACKEND=kokkos
-          python3 -c "import muGrid; assert muGrid.kokkos.kernels_enabled()"
-          python3 -c "import muGrid; assert muGrid.kokkos.linalg_enabled()"
+          python3 -c "import muGrid; assert muGrid.kokkos.kernels_enabled() and muGrid.kokkos.linalg_enabled()"
+          export MUGRID_KERNEL_BACKEND=native
+          python3 -c "import muGrid; assert not muGrid.kokkos.kernels_enabled()"
+          python3 -c "import muGrid; assert not muGrid.kokkos.linalg_enabled()"
           python3 -m pytest -q \
             --deselect tests/python_lifecycle_matrix_tests.py tests
 
@@ -257,6 +248,7 @@ jobs:
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DMUGRID_ENABLE_CUDA=ON \
+            -DMUGRID_ENABLE_KOKKOS=OFF \
             -DMUGRID_ENABLE_PYTHON=OFF \
             -DMUGRID_ENABLE_MPI=OFF \
             -DMUGRID_ENABLE_NETCDF=OFF \
@@ -336,6 +328,7 @@ jobs:
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DMUGRID_ENABLE_HIP=ON \
+            -DMUGRID_ENABLE_KOKKOS=OFF \
             -DMUGRID_ENABLE_PYTHON=OFF \
             -DMUGRID_ENABLE_MPI=OFF \
             -DMUGRID_ENABLE_NETCDF=OFF \

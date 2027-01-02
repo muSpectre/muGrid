@@ -224,23 +224,25 @@ namespace muGrid {
                 const T centre{static_cast<T>(-2 * dim) * scale};
 
                 if (dim == 2) {
-                    Kokkos::parallel_for(
+                    launch_for(
                         "muGrid::laplace_2d",
-                        PixelLoop<Execution, 2>({Index_t{1}, Index_t{1}},
+                        PixelLoop<Execution, 2>(here<Execution>(),
+                                                {Index_t{1}, Index_t{1}},
                                                 {ny - 1, nx - 1}),
                         Laplace2d<T, MemorySpace>{in, out, nx, scale, centre,
                                                   increment});
                 } else {
-                    Kokkos::parallel_for(
+                    launch_for(
                         "muGrid::laplace_3d",
                         PixelLoop<Execution, 3>(
+                            here<Execution>(),
                             {Index_t{1}, Index_t{1}, Index_t{1}},
                             {nz - 1, ny - 1, nx - 1}),
                         Laplace3d<T, MemorySpace>{in, out, nx, nx * ny, scale,
                                                   centre, increment});
                 }
                 // The caller reads the result next: nothing is left running
-                Execution().fence("muGrid::laplace");
+                fence(here<Execution>(), "muGrid::laplace");
             }
 
             template <typename T, typename MemorySpace>
@@ -303,9 +305,10 @@ namespace muGrid {
 
                 // In double also for single precision, as linalg::vecdot
                 Real result{0};
-                Kokkos::parallel_reduce(
+                launch_reduce(
                     "muGrid::vecdot",
-                    PixelLoop<Execution, 3>({lo[2], lo[1], lo[0]},
+                    PixelLoop<Execution, 3>(here<Execution>(),
+                                            {lo[2], lo[1], lo[0]},
                                             {hi[2], hi[1], hi[0]}),
                     Dot<T, MemorySpace>{va, vb, nx, nxy, nb_dof, dof_stride},
                     result);

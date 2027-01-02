@@ -97,10 +97,9 @@ void add_kokkos(py::module & mod) {
           once per process.
 
           In a build with a device backend, `device_id` is the GPU Kokkos
-          starts on (default: device 0) and stays on. A process whose
-          fields are on another GPU calls this with that device before
-          the first Kokkos kernel on a host field, which would otherwise
-          start Kokkos on device 0.
+          starts on and allocates some memory on (default: the current
+          device). Kernels run on the GPU of their fields, whichever that
+          is.
           )pbdoc");
   sub.def("backend", &kokkos::get_backend,
           "Name of the default execution space, e.g. \"OpenMP\" or, in a "
@@ -108,8 +107,9 @@ void add_kokkos(py::module & mod) {
   sub.def("host_backend", &kokkos::get_host_backend,
           "Name of the execution space of host fields, e.g. \"OpenMP\".");
   sub.def("device_id", &kokkos::get_device_id,
-          "The device Kokkos runs on, or -1 if it does not run or has no "
-          "device backend. Kokkos runs on one device per process.");
+          "The device Kokkos was started on, or -1 if it does not run or "
+          "has no device backend. Kernels run on the device of their "
+          "fields.");
   sub.def("version", &kokkos::get_version,
           "Version of the Kokkos that is built in.");
   sub.def("concurrency", &kokkos::get_concurrency,

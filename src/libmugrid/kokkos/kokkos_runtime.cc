@@ -33,6 +33,7 @@
 
 #include "core/exception.hh"
 #include "core/runtime.hh"
+#include "kokkos/kokkos_detail.hh"
 #if defined(MUGRID_ENABLE_CUDA) || defined(MUGRID_ENABLE_HIP)
 #include "memory/gpu_runtime.hh"
 #endif
@@ -40,6 +41,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <map>
 #include <mutex>
 #include <shared_mutex>
 #include <sstream>
@@ -181,31 +183,37 @@ namespace muGrid {
                 return count;
             }
 
-            //! Kokkos runs on one device per process. Throws if it runs
-            //! and `device_id` names another one.
+            //! Throws if this process does not see device `device_id`
             void check_device(int device_id) {
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
-                if (device_id < 0) {
-                    return;
-                }
-                const int running{Kokkos::device_id()};
-                if (running != device_id) {
+                const int count{nb_devices()};
+                if (device_id >= count) {
                     std::stringstream error{};
-                    error << "Kokkos runs on device " << running
-                          << " of this process, and a kernel on device "
-                          << device_id << " is asked for. muGrid's Kokkos "
-                          << "kernels use one GPU per process: the one "
-                          << "Kokkos was started on, by its first use. A "
-                          << "host field as first use starts it on device "
-                          << "0; a process that computes on another "
-                          << "device calls kokkos::ensure_initialized("
-                          << "device_id) first.";
+                    error << "Kokkos cannot run on device " << device_id
+                          << ": this process sees " << count
+                          << " device(s)";
                     throw RuntimeError(error.str());
                 }
 #else
                 (void)device_id;
 #endif
             }
+
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+            using DeviceExecution = Kokkos::DefaultExecutionSpace;
+
+            //! Instances on devices other than the one Kokkos was started
+            //! on, by device; guarded by `instances_mutex`
+            std::map<int, DeviceExecution> & instances() {
+                static auto * map{new std::map<int, DeviceExecution>{}};
+                return *map;  // leaked; emptied by the teardown
+            }
+
+            std::mutex & instances_mutex() {
+                static auto * mutex{new std::mutex{}};  // leaked
+                return *mutex;
+            }
+#endif
 
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
             //! `std::atexit` handler of a device build, see `start`
@@ -225,7 +233,6 @@ namespace muGrid {
                 auto & runtime{Runtime::get()};
                 std::lock_guard<std::mutex> lock{start_mutex()};
                 if (Kokkos::is_initialized()) {
-                    check_device(device_id);
                     return;
                 }
                 if (Kokkos::is_finalized()) {
@@ -254,6 +261,13 @@ namespace muGrid {
                         const DeviceGuard device_guard{Kokkos::device_id()};
 #endif
                         Kokkos::fence("muGrid teardown");
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+                        {
+                            std::lock_guard<std::mutex> lock{
+                                instances_mutex()};
+                            instances().clear();
+                        }
+#endif
                         Kokkos::finalize();
                     }
                 });
@@ -295,24 +309,21 @@ namespace muGrid {
                 settings.set_disable_warnings(true);
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
                 // Kokkos aborts the process on a device it cannot use
-                const int count{nb_devices()};
-                if (count < 1) {
+                if (nb_devices() < 1) {
                     throw RuntimeError(
                         "Kokkos was built with a device backend, but no "
                         "device is available to this process. Kokkos "
                         "cannot start without one, also not for host "
-                        "fields; muGrid's own kernels do not need it.");
+                        "fields. MUGRID_KERNEL_BACKEND=native selects "
+                        "kernels that do not need one.");
                 }
-                if (device_id >= count) {
-                    std::stringstream error{};
-                    error << "Kokkos cannot start on device " << device_id
-                          << ": this process sees " << count
-                          << " device(s)";
-                    throw RuntimeError(error.str());
-                }
-                // The first device unless a kernel names another one; not
-                // Kokkos' own choice, which depends on the MPI rank
-                const int kokkos_device{device_id >= 0 ? device_id : 0};
+                check_device(device_id);
+                // The current device unless a kernel names another one: a
+                // rank that has selected its GPU takes no memory on the
+                // first one. Not Kokkos' own choice, which depends on the
+                // MPI rank.
+                const int kokkos_device{device_id >= 0 ? device_id
+                                                       : gpu_get_device()};
                 settings.set_device_id(kokkos_device);
                 // Kokkos leaves its device selected; the caller's is
                 // restored
@@ -347,7 +358,43 @@ namespace muGrid {
                 Runtime::get().cancel(token);
                 throw;
             }
+            check_device(device_id);
         }
+
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+        /* ---------------------------------------------------------------- */
+        DeviceExecution detail::instance_on_current_device() {
+            const int device_id{gpu_get_device()};
+            if (device_id == Kokkos::device_id()) {
+                return DeviceExecution();
+            }
+            std::lock_guard<std::mutex> lock{instances_mutex()};
+            auto found{instances().find(device_id)};
+            if (found == instances().end()) {
+#if defined(KOKKOS_ENABLE_CUDA)
+                cudaStream_t stream{};
+                const bool created{cudaStreamCreate(&stream) == cudaSuccess};
+#else
+                hipStream_t stream{};
+                const bool created{hipStreamCreate(&stream) == hipSuccess};
+#endif
+                if (!created) {
+                    std::stringstream error{};
+                    error << "Kokkos cannot run on device " << device_id
+                          << ": no stream could be created there";
+                    throw RuntimeError(error.str());
+                }
+                // the instance destroys its stream
+                found = instances()
+                            .emplace(device_id,
+                                     DeviceExecution(
+                                         stream,
+                                         Kokkos::Impl::ManageStream::yes))
+                            .first;
+            }
+            return found->second;
+        }
+#endif
 
         /* ---------------------------------------------------------------- */
         ScopedUse::ScopedUse(int device_id) {

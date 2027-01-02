@@ -55,8 +55,10 @@ namespace muGrid {
 
    private:
     MPIContext() : comm() {
-      // MPI_Init must be called before creating a Communicator with MPI_COMM_WORLD
-      MPI_Init(nullptr, nullptr);
+      // MPI must be up before creating a Communicator with MPI_COMM_WORLD; a
+      // build whose kernels use threads asks for this level
+      int provided{};
+      MPI_Init_thread(nullptr, nullptr, MPI_THREAD_FUNNELED, &provided);
       comm = Communicator(MPI_COMM_WORLD);
     }
     ~MPIContext() {

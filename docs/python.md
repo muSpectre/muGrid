@@ -265,16 +265,21 @@ muGrid.kokkos.host_backend()  # backend for host fields in a GPU build
 muGrid.kokkos.device_id()     # GPU Kokkos runs on; -1 before it starts or without one
 muGrid.kokkos.laplace(u, f, scale)
 muGrid.kokkos.vecdot(a, b)
-muGrid.kokkos.linalg_enabled()          # whether muGrid.linalg runs on Kokkos
-muGrid.kokkos.set_linalg_enabled(True)  # or MUGRID_LINALG_BACKEND=kokkos
+muGrid.kokkos.kernels_enabled()          # whether the operators run on Kokkos
+muGrid.kokkos.linalg_enabled()           # whether muGrid.linalg runs on Kokkos
+muGrid.kokkos.set_kernels_enabled(False)  # native kernels for the operators
+muGrid.kokkos.set_linalg_enabled(False)   # native kernels for muGrid.linalg
 ```
 
-A build with `-DMUGRID_ENABLE_KOKKOS=ON` has [Kokkos](https://kokkos.org)
-built into muGrid (`-DMUGRID_KOKKOS_OPENMP=ON` adds its OpenMP backend to the
-serial one). It is off by default. Two kernels are called directly: the
-Laplace stencil and an interior dot product, which give what
-`LaplaceOperator` and `linalg.vecdot` give. They exist to prove how Kokkos is
-started and stopped:
+The kernels of muGrid are written once for the host and the GPU, with
+[Kokkos](https://kokkos.org), which is built into muGrid. The older native
+kernels, one version for the host and one for the GPU, are still there and will
+be removed. The environment variable `MUGRID_KERNEL_BACKEND=native` selects
+them for a process, `MUGRID_LINALG_BACKEND=native` for the linear algebra
+alone; please report what makes you need them. A build with
+`-DMUGRID_ENABLE_KOKKOS=OFF` has nothing else.
+
+How Kokkos is started and stopped:
 
 - Kokkos is started by the first kernel that uses it, never by `import
   muGrid`. In a build with MPI, MPI is started first if nobody has.
@@ -290,57 +295,30 @@ started and stopped:
 - With the OpenMP backend, an MPI that was started by somebody else needs at
   least the thread level `funneled`.
 
-The linear algebra is the first family of kernels that Kokkos can take over:
-all operations of `muGrid.linalg`, for the same fields as the native kernels
-(real and complex, either precision, global and local collections), and the
-per-mode kernels of the spectral preconditioners (the block-Thomas sweep, the
-inverse symbol evaluated per mode, and on a GPU the products with a block per
-mode and the cyclic reduction). They are one source for the host and the GPU.
-`muGrid.linalg`, the solvers and the preconditioners use them after
-`muGrid.kokkos.set_linalg_enabled(True)`, or when the environment variable
-`MUGRID_LINALG_BACKEND` is `kokkos` at the first call; the native kernels are
-the default. Results agree with the native kernels: the updates entry by entry
-up to the rounding of a fused product, the sums to rounding. With the OpenMP
-backend these operations run on all threads (`OMP_NUM_THREADS`), which the
-native host kernels do not.
-
-The kernels of the operators are the second family: the Laplacian, the generic
-stencil (`GenericLinearOperator`), the variable stencil, the nodal moments,
-the grid transfer, the FEM gradient with its transpose and the isotropic
-stiffness operator (`apply` with fields or uniform constants, increments and
-plane ranges, `apply_macro_rhs`, `assemble_diagonal`, `average_stress` and
-`compute_sensitivity`), each written once for the host and the GPU. The
-operators use them after `muGrid.kokkos.set_kernels_enabled(True)`. The
-environment variable `MUGRID_KERNEL_BACKEND=kokkos` switches these and the
-linear algebra above. The native kernels are the default. Native only is what
-moves data: the ghost exchange and copies between buffers.
-`muGrid.kokkos.nb_kernel_launches()` counts the operator kernels that went
-through Kokkos.
+Kokkos runs all operations of `muGrid.linalg`, the per-mode kernels of the
+spectral preconditioners and the operators. What only moves data does not go
+through it: the ghost exchange and copies between buffers. Results agree with
+those of the native kernels to rounding. With the OpenMP backend
+(`-DMUGRID_KOKKOS_OPENMP=ON`) host kernels run on all threads
+(`OMP_NUM_THREADS`). `muGrid.kokkos.nb_kernel_launches()` counts the operator
+kernels that went through Kokkos. Two kernels, `muGrid.kokkos.laplace` and
+`muGrid.kokkos.vecdot`, are called directly.
 
 In a build with `-DMUGRID_ENABLE_CUDA=ON` or `-DMUGRID_ENABLE_HIP=ON` Kokkos
-gets the matching device backend, and the two kernels also take fields of a
-device collection. Fields in one call live in one memory space.
+gets the matching device backend, and the kernels also take fields of a device
+collection. Fields in one call live in one memory space.
 
-- Kokkos runs on one GPU per process. It starts on the device of the first
-  field that uses it (device 0 if that is a host field); a field on another
-  device is refused with a `RuntimeError`. Ranks that use different GPUs are
-  different processes.
-- A process that puts its fields on another GPU than device 0 and uses a
-  Kokkos kernel on a host field first calls
-  `muGrid.kokkos.ensure_initialized(device_id)` before that.
+- A kernel runs on the GPU that holds its fields, and a process can have
+  fields on several GPUs. Fields in one call live on one GPU.
+- Kokkos starts at the first kernel, on the GPU of its fields or, for host
+  fields, on the current one. It allocates some memory there.
+  `muGrid.kokkos.ensure_initialized(device_id)` starts it on another one.
 - Kokkos with a device backend does not start in a process that sees no
   GPU (for example with `CUDA_VISIBLE_DEVICES=`), also not for host fields:
-  the kernels raise a `RuntimeError`. muGrid's own kernels are not affected.
+  the kernels raise a `RuntimeError`. Use a build without a GPU there, or
+  `MUGRID_KERNEL_BACKEND=native`.
 - Kokkos is compiled for exactly one GPU architecture, and with it all of
-  muGrid's device code: `CMAKE_CUDA_ARCHITECTURES`/`CMAKE_HIP_ARCHITECTURES`
-  are ignored for the muGrid library. Kokkos detects the architecture of the
-  GPU of the machine it is configured on; elsewhere name it, for example
-  `-DKokkos_ARCH_HOPPER90=ON` or `-DKokkos_ARCH_AMD_GFX942=ON`.
-- This needs CMake 3.25.2, and CUDA 12.2 or ROCm 6.2, or newer.
-
-Kokkos is fetched when the build is configured. Without network access,
-unpack the Kokkos sources and pass
-`-DFETCHCONTENT_SOURCE_DIR_KOKKOS=<directory>`.
+  muGrid's device code, see the [installation](installation.md#gpu-support).
 
 ### Communicator
 

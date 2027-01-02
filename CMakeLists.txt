@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.18)
+cmake_minimum_required(VERSION 3.22)
 
 # Version discovery from git
 find_package(Git QUIET)
@@ -190,7 +190,7 @@ endif()
 option(MUGRID_ENABLE_MPI "Enable MPI support" ON)
 option(MUGRID_ENABLE_KOKKOS
        "Build Kokkos into muGrid (fetched at configure time unless FETCHCONTENT_SOURCE_DIR_KOKKOS points at a copy)"
-       OFF)
+       ON)
 option(MUGRID_KOKKOS_OPENMP
        "With MUGRID_ENABLE_KOKKOS: enable Kokkos' OpenMP backend next to Serial"
        OFF)
@@ -252,9 +252,6 @@ include(FetchContent)
 # -DFETCHCONTENT_SOURCE_DIR_KOKKOS=<that directory>.
 set(MUGRID_KOKKOS_FETCH_VERSION 5.3.1)
 if(MUGRID_ENABLE_KOKKOS)
-    if(CMAKE_VERSION VERSION_LESS 3.22)
-        message(FATAL_ERROR "MUGRID_ENABLE_KOKKOS needs CMake 3.22 or newer")
-    endif()
     # EXCLUDE_FROM_ALL: Kokkos is part of muGrid's binaries and is not
     # installed next to them (its headers, its archives, its CMake package)
     if(CMAKE_VERSION VERSION_LESS 3.28)
@@ -278,8 +275,9 @@ if(MUGRID_ENABLE_KOKKOS)
     # A device backend next to muGrid's own: Kokkos is then compiled as the
     # CUDA or HIP language of CMake, like muGrid's device sources (and not
     # through a compiler wrapper), for exactly one GPU architecture. Kokkos
-    # detects the architecture of the GPU it is configured on; on a machine
-    # without one, name it (e.g. -DKokkos_ARCH_AMPERE80=ON).
+    # takes it from CMAKE_CUDA_ARCHITECTURES or CMAKE_HIP_ARCHITECTURES if that
+    # names one (below), or from -DKokkos_ARCH_...=ON, and otherwise detects
+    # that of the GPU it is configured on.
     set(MUGRID_KOKKOS_DEVICE_LANGUAGE "")
     if(MUGRID_ENABLE_CUDA)
         set(MUGRID_KOKKOS_DEVICE_LANGUAGE CUDA)
@@ -294,8 +292,8 @@ if(MUGRID_ENABLE_KOKKOS)
     if(MUGRID_KOKKOS_DEVICE_LANGUAGE)
         if(CMAKE_VERSION VERSION_LESS 3.25.2)
             message(FATAL_ERROR
-                    "MUGRID_ENABLE_KOKKOS with CUDA or HIP needs CMake 3.25.2 "
-                    "or newer")
+                    "Kokkos with CUDA or HIP needs CMake 3.25.2 or newer; "
+                    "-DMUGRID_ENABLE_KOKKOS=OFF builds without Kokkos")
         endif()
         set(Kokkos_ENABLE_${MUGRID_KOKKOS_DEVICE_LANGUAGE} ON
             CACHE BOOL "" FORCE)
@@ -308,6 +306,7 @@ if(MUGRID_ENABLE_KOKKOS)
                 "Kokkos algorithms use rocThrust")
         endif()
     endif()
+    include(KokkosArchitecture)
     set(Kokkos_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
     set(Kokkos_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(Kokkos_ENABLE_BENCHMARKS OFF CACHE BOOL "" FORCE)
@@ -357,7 +356,18 @@ if(MUGRID_ENABLE_KOKKOS)
         if(NOT MUGRID_KOKKOS_DEVICE_ARCHITECTURES)
             message(FATAL_ERROR
                     "Kokkos did not settle on a GPU architecture; name one, "
-                    "e.g. -DKokkos_ARCH_AMPERE80=ON")
+                    "e.g. -DCMAKE_CUDA_ARCHITECTURES=80 or "
+                    "-DKokkos_ARCH_AMPERE80=ON")
+        endif()
+        string(TOUPPER "${MUGRID_KOKKOS_DEVICE_ARCHITECTURES}" _settled)
+        if(MUGRID_KOKKOS_ASKED_ARCHITECTURES MATCHES "[0-9]" AND
+           NOT MUGRID_KOKKOS_ASKED_ARCHITECTURES STREQUAL _settled)
+            message(WARNING
+                    "GPU architecture ${MUGRID_KOKKOS_ASKED_ARCHITECTURES} is "
+                    "asked for, but Kokkos is configured for "
+                    "${MUGRID_KOKKOS_DEVICE_ARCHITECTURES}, by an option "
+                    "Kokkos_ARCH_... or an earlier run of CMake in this build "
+                    "directory. Start from an empty one to change it")
         endif()
         message(STATUS
                 "Kokkos ${MUGRID_KOKKOS_DEVICE_LANGUAGE} backend for "
